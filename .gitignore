@@ -1,0 +1,18 @@
+# Logs, findings and recorded sessions (synced from the game PC)
+data/
+
+# Local copy of the game's own Lua source (reference only, not ours to commit)
+reference/
+
+# Per-machine settings for the sync scripts (PC address, user, paths)
+tools/local.env
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# macOS
+.DS_Store
+dist/

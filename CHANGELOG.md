@@ -1,0 +1,295 @@
+# Changelog
+
+Semantic versioning; newest first. Development versions are marked with their in-game test status.
+
+## 0.4.16 — 2026-12-05 (alpha, not yet tested in game)
+
+- Per-frame cost profiling: `cost` log rows every 10 s from the GE and vehicle Lua VMs (frame time, fps, per-section ms, log volume); report `python3 -m brain.acceptance.cost`.
+- Gentler pass return: a calm return limits its curvature request like the lane entry when the oncoming lane is clear or the meeting is at least 3 s away; urgent returns stay immediate.
+
+## 0.4.15 — 2026-12-05 (development version, not yet tested in game)
+
+- The Earth route gets an identifier: the log records `route` rows, and the lap report `python3 -m brain.acceptance.laps data/pc/logs` groups laps by route (time, progress, best and median over the shared distance).
+- Lane changes are logged as `maneuver` rows (moving into the lane, starting a pass, return, evasion, peak lateral acceleration), and `python3 -m brain.acceptance.maneuvers data/pc/logs` lists the 10 sharpest.
+- The coordinate system shift (`rebase`) preserves the traffic clock, so passes continue after the shift.
+- A full-road-width line is used only when the clear view is enough to return to the own lane at driving speed; when entering the lane, the meeting is measured from the car's current lateral position.
+- The speed cap for meeting a fast car relaxes between a hull gap of 0.6 and 0.8 m, is placed at the meeting point matching the cap's speed, and loosens only after the wider gap has held. The tolerance of the narrow-spot stop is 0.1 m.
+- Grazing the shoulder during a pass or an evasion waits before the `off_road` stop, so a loose surface no longer stops the car over a few centimetres.
+- A dead end at an intersection tries reversing again once both cars have stood still for about 6 s, at most three times per car.
+- Moving to the own lane because of an oncoming car is gentler when the meeting is at least 3 s away: the steering curvature is limited (in simulation the peak lateral acceleration 4.2 → 2.8 m/s² at 60 fps). The outward and return movement of a pass is not yet softened.
+
+## 0.4.14 — 2026-12-05 (development version, not yet tested in game)
+
+- Earth 1.11.0 (API 1.13) has been checked for compatibility. [API notes, section 11c](docs/api-notes.md#11c-beamngearth-1110-beta-2026-12-04-api-113-tarkistettu-2026-12-05).
+- The weather log records a `wx` event at the start of the log, at the start of every AI run, and when rain, snow, temperature or weather code changes. `on = 0` means the weather is off. The experimental Winter setting cannot be read through the API. The training data gets `wx_*` columns (`c47db0b`).
+- Shifting Earth's coordinate origin (`rebase`, a coordinate jump of about 15 km) no longer ends the AI run with the reason `off_road`. The car brakes without steering for a moment until the route window arrives in the new coordinate system. The game engine (GE) side sends a new window immediately on the shift notice and logs a `rebase` event. The bug was found in Junker's run on 5 Dec on a dirt road (log `_095313`, fix `828e7f8`).
+- The own manual-gearbox control opens the clutch when slowing to a stop, when waiting still with the handbrake on, or when revs fall toward idle. This leaves more margin in hard braking when the wheels lock without ABS. When braking to a stop the gear does not shift up, and the car starts moving again in first gear. The stall fallback remains the last resort. Junker stalled twice in the run on 5 Dec (`6e2973f`, `ad024bc`).
+
+## 0.4.13 — 2026-12-05 (development version, not yet tested in game)
+
+- The closed corridor of a narrow road is measured from the real space: from the road edge (hard limit) to the nearest side of the oncoming car. Previously the centre limit closed the corridor by calculation (0.23 m on a 3.8 m road) and the car stopped needlessly from 37 m/s for 5.6 s.
+- The tracking p95 window: stop, pass and return frames are not logged, old samples expire (window + 1 s), and a return ends only after the car has stayed within 0.5 s of the line (previously the value froze for 70 s of standing, and on a 7.6 m road there was a stop from 35 m/s).
+- Truly closed gaps (kerb, island kerb between the car and the oncoming car) still stop the car; verified by Codex review over three rounds.
+- A car respawned with the same identifier is no longer marked as crossing (generation).
+- The price of hanging behind: 2 s free, then 0.5 s/s per continuous stretch; `brain.acceptance.score` shows the raw figure and the price.
+- `brain.acceptance.meets` flags a needless stop (`needless_stop`): decision stop/slow, v_min < 5 m/s, no contact, and gap ≥ 0.8 m or the meeting fitted.
+- Decision log for the neural network: pass and meeting decisions are logged as `dec` rows (features, binding limit, action) and the outcome of passes as a `dec_out` row with the same identifier; does not change driving.
+- Dataset builder `python3 -m brain.dataset <logs> --out data/learn`: logs → training rows (AI decisions, shadow manual passes), session/car split, manifest.
+
+## 0.4.12 — 2026-12-04 (development version, not yet tested in game)
+
+- Meeting in the lane: the hull gap is measured from the driving route, with no fall back to the `narrowMeet` fallback cap (12 m/s); in the test about 30 m/s (previously 11 m/s). Meeting on the edge strip of a truly narrow road (own hull more than 0.5 m over the edge, `MEET_STRIP_OVER`) stays at 12 m/s.
+- The drive-safety guard's release for a standing nose-to-nose car is tied to the live meeting and the car's generation (previously ~3 s of lingering persistence, inherited again by a respawned car; finding from Codex review).
+- Self-tuning (c): the GE classifies `meet_sample`/`stand_sample` into the tuning store and sends the values in the start command (fixed for the duration of the run). `stand_wait_s` (1–6 s) and `standoff_s` (0.8–5 s) are in use; `meet_free_gap` only in shadow (`k_fgap_t`).
+- Only runs of the own AI tune; an interruption of the queue is counted only after the cycle has started; the safety layers do not tune.
+- Report `brain.acceptance.tune`; reset from the menu with "Forget tuning".
+
+## 0.4.11 — 2026-12-04 (development version, not yet tested in game)
+
+- Meeting on a wide two-lane road: the corridor opens within the hard limit and the edge-probing limit, and the car meets at speed (previously a needless stop "room 0", 133 → 55 km/h on a 7.6 m road). A truly narrow road stops as before.
+- Return of a pass into a gap: the braking of the car ahead is included in the speed target of the return gap, so the car brakes earlier (previously a 1.9 m gap). Boldness does not change.
+- Starting passes gets faster: the measured decision time carries over from one leader to another, and the first preparation is no longer rejected almost always ("rebuild").
+- Learning: the shadow log of 4 Dec (22 manual passes, 41 meetings) was analysed.
+- Self-tuning plan: `docs/self-tune-plan.md`.
+
+## 0.4.10 — 2026-12-04 (development version, not yet tested in game)
+
+- Stopped queue: in bold mode a standing queue is passed or circumvented after 3 s (including cars queuing at an intersection); the safety limits for oncoming and crossing traffic remain.
+- Narrow road: the meeting is driven in the road's own space, with no needless stop ("room 0").
+- The nose-to-nose situation is resolved: both have stood still for ~2 s → a slow pass past the own edge or reversing (0.4.4).
+- Obstacle: a confirmed obstacle stops the car for certain; accelerating toward the obstacle after an evasion has been rejected is prevented.
+- A sharp turn is planned as soon as traffic is visible; the car waits where needed at a spot from which a wide arc succeeds. The wide arc of the lane state and L3b (cutting the intersection corner) are off (`TURN_LANE_WIDE`, `L3B_CUT`).
+- The parking message gives the reason ("sharp turn does not fit …", "stopped (<reason>)"); "arrived" only when at the destination.
+- L2b learning: new log samples `stand_sample`, `meet_sample`, `turn_sample`, `obstacle_sample`; meeting report `brain.acceptance.meets`.
+- Codex reviews: every package, with fix rounds; L3b and the lane-state wide arc were left out because of critical findings.
+
+## 0.4.9 — 2026-12-04 (development version, not yet tested in game)
+
+- L1 metrics: raw run figures from the log (`brain.acceptance.score`): time, average speed, slides and the time lost to them, spins, near misses (`near_n`), time spent in the opposite lane (`opp_s`, new log `opp`).
+- The full-throttle acceleration curve is stored in the car's profile (learned while driving, "forget car" resets it).
+- L4a bend shadow log `bend` and report `brain.acceptance.bends`; does not change driving.
+- L3a road width: on an empty road the line may widen by up to about 3 m beyond the given width, only onto the same terrain material as the road (the game proves it) and onto probed flat ground; no bridges, no mesh, and not in lane state.
+- L3a: a hit in the widened area or a pole in the lane is marked and the line narrows; if the rebuild fails, the car brakes and moves to the centre line (`edge_unclear`). The new `mats` log reports the load of the material lookup.
+- Tests: Lua 2108/0, Python 84/84. L3a received Codex's critical review and 4 fix rounds.
+
+## 0.4.8 — 2026-11-30 (development version, not yet tested in game)
+
+- After a failed pass the car returns immediately behind the car being passed; a car left in the opposite lane returns to its own lane when it is clear and waits for a fast car coming from behind (29 Nov 23:15 the car was left standing in the opposite lane in front of an oncoming car).
+- Passing more readily: the acceleration estimate does not extrapolate from the launch acceleration alone, but the real power of a weak car is still taken into account.
+- The first zero speed of a respawning car is not a standing car; a really stopped car is taken into account according to the own braking ability.
+- No needless full braking when a slow car comes into view far away: braking of about 4 m/s² to the following gap (29 Nov 23:15:12 full braking for about 2 s).
+- On a road without lanes, the return of a bold pass to the own lane; no full braking because of the car ahead after returning between cars.
+- The return from the opposite lane predicts the own speed behind the car ahead (no free acceleration); the longer the car stands, the harder braking it assumes from the car behind (3 → 8 m/s², reaction 0.5 s: the game AI slows readily; for a car coming at 140 km/h, after 8 s of standing a gap of about 100 m is enough, previously about 125 m; the reaction of a car noticed only during the escape is computed from the observation, and from a stop the car continues after two free observations), and the return is checked again all the way to the centre line: if a fast car appears from behind, the car stops immediately before the centre line and continues when it has passed.
+- If the car ahead brakes while the car brakes behind it, braking tightens smoothly and there is no full braking (in test drives the leader brakes at 2–4 m/s²: peak braking 9.2–9.8 → 6.0–6.7 m/s²).
+- Review fixes: a hard return does not drive into an oncoming car on the lane boundary, and a car that reappears does not inherit the old exception.
+- A bold pass allows 160 m of reduced visibility (was 100 m; passing a standing car or a queue keeps 40 m) according to the owner's clean shadow passes (30 Nov); the reason for a visibility hold (`boldWhy`) is logged and the hold is repeated in the log at 2 s intervals.
+- Handing over the steering at speed no longer narrows the lane in meetings; when blocked in the middle of a pass, the car returns to the gap when the gap behind grows and does not stay in the opposite lane, also when the car ahead of the gap is close (the gap estimate counts the car's own hard braking).
+- Visibility probing continues between cars: at high speed, consecutive passes do not wait for the measurement (30 Nov shadow run 46–86 m/s).
+- The ground check of the passing line follows a hilly road: crests and dips no longer prevent a pass (the road height is measured from the line every 10 m; a ditch or a step still prevents it); on a two-lane road a pass does not move to the target lane in front of a faster car coming from behind with a gap under 0.5 s; before a hill crest a bold pass can start already before the crest when the measured visibility is enough for the bold pass.
+- A pass no longer aborts when the car being passed accelerates from a crawl (the prediction takes its acceleration into account up to the speed of the platoon; 30 Nov 15:56:20); the next pass of the same car does not inherit old probing reservations (they are reset when the pass starts and ends), and when the reservation of a long decision is already at its maximum, the measured shortfall is added to the next probing so the rebuild does not stall.
+- The visibility limit of a bold pass according to the owner's clean passes (30 Nov): the minimum visibility is 1.6 s at the current speed (no longer the stopping distance from top speed; weak grip or a downhill lengthens it, on sand about 2.4 s), and the visibility requirement of a long pass (platoon, small speed difference) is at most 10 % of the need; of his clean passes held for visibility, 8/9 on asphalt and 4/7 on sand are now accepted (previously 0).
+- Shadow-run pass analysis: a pass no longer originated from a reset or from a car on another road, the crossing time is measured from the own car's crossing of the centre line, the nearest oncoming car is really the nearest, and crashes, passes on the right and passes of a standing car are marked as their own categories (the summary counts clean passes and the AI's attempts among them).
+- On a dirt road a pass is driven in a racing-driver style: the plan of the pass and the pass itself use about 0.8 × the surface grip on a loose surface (the owner's clean gravel passes 30 Nov: lateral acceleration about 0.9 × grip), not the 0.7 × cautious estimate, so a slower car is passed and no longer trailed; a pass is driven in a racing style on asphalt too, at about 0.7 × the surface grip (the owner's clean asphalt passes 30 Nov: braking 0.65–0.71 × grip), so gravel never plans faster bends than asphalt; the pass entries of the log (`horizon`, `gain`) record the reach of the own desired speed and the minimum speed (`trkD`, `trkV`, `trkMin`, `trkMinD`).
+- The narrow-road stop does not fire in a lane the car fits into with the road's own space past an oncoming car, even if the extra edge margin would close the lane (30 Nov 18:50:09 3.2 m lane, on sand 18:57:46–50).
+- Review fixes: when some tyres are on sand and some on asphalt, the racing-style grip of a pass is computed per surface before choosing the minimum, so the limiting asphalt stays the limit (the sand boost no longer raises braking above the asphalt limit); the fit check of the narrow-road stop reads the road's own space only in a lane closed by the edge margin, not one closed by a kerb or another hard limit (the hard limit keeps the stop).
+- After giving up a pass, the return behind a moving car ahead no longer brakes to a crawl in the opposite lane when no oncoming car is near: the return speed stays at the speed of the car ahead (30 Nov 18:50:01–07 the car braked in the opposite lane 22 → 12 m/s).
+- The return of a standing-car pass from the opposite lane to the own lane creeps along the arc the car actually drives (the steering turns more sharply at crawl speed than the planned line), so stopping for a car that unexpectedly appears from behind ends before the centre line.
+
+## 0.4.7 — 2026-11-29 (development version, game-tested 29 Nov)
+
+- Bold passing at the owner's level: smaller margins, a pass reach of 600 m and full throttle for the whole pass until the car returns to its own lane.
+- Shoulder on probed ground: on a narrow road the passing line may go on flat, checked ground up to about 0.5 m beyond the road edge; a ditch or a kerb is not entered.
+- Group passing of a platoon comes first; returning between cars is the fallback when the platoon is long, an oncoming car approaches or the passing line is not clean.
+- No needless stops in an open lane: in a free lane an oncoming car does not stop the car, and the vehicle guard does not brake fully without cause.
+- Intersections and bends are cut in good time; the wait for a closed bend is done outside the cross roads, and a side road joining at an angle is taken into account correctly.
+- Sand learning: slides are classified as controlled and uncontrolled, acceleration is measured per surface class and confidence grows faster; the menu shows confirmed limits per surface class.
+
+## 0.4.6 — 2026-11-29 (development version, not yet tested in game)
+
+- Bolder driving according to the owner's feedback: on a dirt road an oncoming car is met at speed along the own edge, and the narrow-road stop does not flicker between two oncoming cars.
+- Bolder passing: the opposite lane is reserved for 1 s after the pass (was 2 s), a bold pass allows 100 m of reduced visibility (was 40 m) and a speed difference of 1 m/s is enough (was 2 m/s).
+- A pass starts faster: a waiting pass is checked every cycle and the probed passing line is reused (delay about 1.1 s → 0.2–0.8 s); the start is confirmed with two cycles and the line is probed to the end in the background.
+- The passing line leaves the same 0.35 m at the road edge as the fit check; a car far away on a side road does not prevent a bold pass, but one soon joining the road does.
+- When the situation picture breaks, the car does not stay on the centre line next to the last observation of the car being passed.
+
+## 0.4.5 — 2026-11-29 (development version, not yet tested in game)
+
+- Bolder passing: starting is allowed even if the return stretch is not fully visible when no oncoming car has been seen (the lower limit is the own stopping distance); in a long platoon, returning between two cars when the gap is enough (at least 0.8 s behind).
+- An electric car does not switch to the arcade gearbox needlessly; the start of an intersection route does not stop without cause; a roadside stop does not fire from a single narrow estimate; a sharp turn does not look like a slide.
+- Sharp intersection (~110°): a wide turn onto the probed flat ground next to the road at about 4 m/s, or a controlled stop (`turn_room`) if the ground is not suitable.
+- Marker of a traffic island's nose (Junker without ABS): evasion via a flat shoulder; learning of the braking estimate; stopping for an obstacle at 80 % of the braking estimate; a confirmed obstacle does not disappear from tracking; a short patch of ice does not lower the braking estimate for a long time.
+
+## 0.4.4 — 2026-11-28 (development version, partly game-tested 28 Nov)
+
+- On a narrow road an oncoming car is met first via the probed shoulder; if the shoulder is not suitable, the car stops once in good time and far away.
+- Reversing as the last resort in a nose-to-nose situation: at most about 10 m and 1.5 m/s, only when the space behind has been verified empty.
+- On a wide road an oncoming or respawning car no longer stops the car needlessly.
+- A new bindable *shadow log* button records in manual driving what the own AI would see and decide about passes, without touching the steering.
+
+## 0.4.3 — 2026-11-28 (development version, not yet fully tested in game)
+
+- Narrow roads and kerbs:
+  - A narrow kerbed street no longer stops the car: the driving line stays within the road's own space (width minus half the car, the kerb bounds the last point), and speed is limited by the side clearance: clearance 0.25 m → 3 m/s, 1.5 m → 53 m/s, linear in between (e.g. clearance 0.45 m → about 11 m/s). The log gets `passage_cap`, `plan.pcap`/`pgap`.
+  - A bad edge (kerb, ditch, step) limits the side to the recorded spot; the face of a kerb is located with rays. A low kerb is not a step.
+  - Mapping the road edge beyond the width: a kerb next to the road (e.g. a roundabout) widens the allowed space up to the face of the kerb, at most a metre per side. A flat shoulder does not widen the line (it may be sand or grass → grip), but only gives a speed limit for the clearance (at most the space + 1 m). A narrow road with a sand shoulder therefore no longer crawls at about 40 km/h, and `road edge unclear` does not fire from a legal line (the guard takes the sweep of the bend into account).
+  - The lane state stays within the road's own space: widening for a meeting, the entry and the minimum lane width do not cross a kerb.
+  - Width missing from the map (`hw_missing`): when the map anchoring of the route fails, the width for each point is looked up from the radius of the map road running alongside (at most radius + 1 m, direction within 20°, not another level). Bends no longer go slowly onto the centre line. The log gets `hw_near`.
+- Meetings:
+  - Like the game AI, the own car meets an oncoming car in its own lane without stopping; slowing is limited by the gap between the bodies and does not step (no more 1.01 m → no cap, 0.99 m → 43 km/h). On a 6.6 m road the car no longer slows to about 11 m/s at an oncoming car.
+  - A stopped car on a narrow road is circumvented by squeezing past (side margin 0.25 m, at most 3 m/s) or via a flat shoulder, not waited for 121 s.
+  - On a narrow road an oncoming car is met on the carriageway in the meeting zone: in reconstructions of the stops of 27 Nov three out of four do not stop (5.9 → no stop, 9.8–10.5 s → no stop), and on a 4.6 m road standing 3.5 → 1.8 s.
+- Passing:
+  - Bold passer on all roads: a pass starts as soon as the benefit is clear (on an empty road about 1.1 s after it becomes worthwhile), a side gap in all passes, divider wait 0.3 s (previously 1 s). The hard condition remains: the pass must fit before the oncoming car, and the car being passed must not be hit.
+  - Passing succeeds without lane data: the old rule "road half-width at least 5 m" was removed, and the car passes when there is space on the passing side (on a 5.8 m road it starts after about 1 s, previously never).
+  - The car's power is taken into account: the car learns its own full-throttle acceleration while driving and plans the pass with it; a strong car passes earlier, a weak one later. Learning is slow because only full throttle teaches.
+  - Visibility trust: known traffic is trusted, and a car respawning out of sight is assumed to start from rest (the owner's choice 28 Nov, the bold model). When visibility is not enough for the whole pass (e.g. 330 m), a pass on an empty road starts after about 1 s (with the cautious model about 14 s). Unreliable respawn speeds (e.g. 26471 m/s) are filtered out.
+  - A stopped queue (at most 8 cars) is passed as a single pass when the opposite lane is free and visible.
+  - Safety during traffic-data disturbances: if the traffic data is more than 0.5 s old or incomplete (a car without a position, a game hitch), a pass or the circumvention of a parked car is not started and known traffic is not trusted. A started pass is aborted before the centre line and a circumvention before coming alongside a parked car, if stopping still fits; alongside or past the centre line the movement is carried to the end. A car whose speed reading was rejected or whose direction has not yet been measured prevents a pass until a valid reading is obtained.
+  - A stopped car going the same direction is circumvented after 2 s instead of waiting, unless the car is completely boxed in; on a wide road the circumvention succeeds by passing on the left or right, whichever is free.
+- Bends and intersections:
+  - A sharp corner is driven as an arc: a corner over 45° is replaced by a fitted arc, so the normals of the driving line no longer pile up. In model cases the line's R min 5.3 → 10.0 m and 11.8 → 14.6 m, a 90° corner 6.3 → 8.5 m/s. The `lost_control` check looks at the path's own turning.
+  - The branches of an intersection and a corner keep their own widths; no extra searching near a corner.
+  - Tight bends faster: default grip 0.6 · μ·g for unconfirmed bins laterally at ≤ 20 m/s (fading out at 30 m/s), braking only into the bend (not on loose surfaces); R 30 peak 12.4 → 15.2 m/s, braking distance 70 → 40 m. A gentle highway does not change.
+  - Window seams: the tail of a new route window is joined to the old route, so the car no longer brakes at the seam. Entering a roundabout: previously 20 → 5.5 m/s for no reason.
+  - A slide on a road that did not require lateral grip (a straight or a gentle bend) no longer lowers the learned lateral grip; a power slide is recorded in the acceleration direction, so later launches ask for less throttle.
+- Gears and pedals:
+  - The manual and sequential gearbox shifts as needed like the automatic's shift map: a calm gear when load is not needed (not first gear behind slow traffic). Automatic and DCT cars are driven in the game's realistic D or S mode.
+  - Synchro wear removed: a manual shift is done with the lever held so the synchro has time; the `shift` event gets the synchro wear (`sw`), plus `synchro_wear` and `gear_summary`.
+  - Throttle and brake sawing removed when the car brakes toward the end of the window; low peaks are kept flat. On a rear-wheel-drive car the oscillation of a full-throttle launch (±11° on a straight) is damped.
+- Car centre: driving and all lateral measures (kerbs, clearances, the pass gap) are computed from the centre of the car's body, not from the reference node (which on many cars is ~0.3 m to the side). The log gets `centre_lat` in the `geometry` event.
+- Highway and radar: the radar no longer confirms the road itself or overpasses as an obstacle (wrong navZ, thin ground area, z 0 tails); previously about 10 needless brakings from 200 km/h in 5 min. The route height is corrected only at a step, not at a real crest.
+- Game AI mode: "Route done" no longer ends the run before the GPS goal; when the game AI's route ends far from the goal, it gets the next route (a limited number of attempts).
+- Driving line view: edge probe spheres half the size; shows the road edges, the lane, candidate lines and the limiter: the limiting car or obstacle highlighted with a short reason, every confirmed obstacle (within 100 m) as a small sphere on the ground.
+- Other: fixes from the 0.4.2 game test included (Earth's GPS route is snapped to the map road network, the route height continues unbroken, the visibility need of a pass).
+
+## 0.4.2 — 2026-11-25 (development version, not yet tested in game)
+
+- The driving line does not jump: a short gap in the road width is filled from memory and from neighbours, a failed solution continues on the previous path, and loss of grip is not learned for 2 s after a path jump. The `path` event of the log gets the counts of route, points and widths.
+- The pedals do not oscillate: a coasting band and brake hysteresis in speed control, the target speed of following smoothed (rises slowly, falls immediately). Safety gaps and emergency braking unchanged.
+- Controlled slide and wheelspin on all surfaces: a rear slide of the own AI is classified as controlled (no effect on grip), costly (speed deficit over 5 % or angle at least 15° → loss) or runaway (angle 20°, growth 30°/s, line error over 1.5 m, long duration or a stop → a safety cut of at least 20 % immediately). The loose-surface TCS allows work slip of 0.8 + 0.2·v. With a dummy car on sand the second run 46.3 → 43.4 s, asphalt unchanged.
+- Narrow meeting: a road without lane data is assumed to be two-way and the lane boundaries are computed from the middle; in a narrow meeting the own edge moves outward and the car slows to at most 8 m/s (`narrowMeet`). A stopped oncoming car is circumvented via the probed shoulder, and with a moving oncoming car the car drives at speed onto the ground-probed strip of shoulder if the terrain is flat and clear. Does not fit → a stop at the right edge.
+- After circumventing a parked car the car no longer brakes into the opposite lane with a slowing cap that is not even enough (`lane_slow skip "across"`); at 25 fps an oncoming car was hit.
+- The vehicle guard's own track no longer loops when the car stands a rounding error short of the end of its profile.
+
+## 0.4.1 — 2026-11-24 (development version, not yet tested in game)
+
+- Returning to the lane at high speed: the limits slide into the lane with a soft start, lateral acceleration at most LANE_ALAT 4 m/s², and the 1:15 angle no longer exists. At 45 m/s the speed drops 55 → 53 m/s (0.4.0: 55 → 22).
+- Line solver: when the active set is cut off by the cap, the line is finalised with a projected Gauss–Seidel, so no individual sample spikes remain. The worst value of path_ms in tests fell 26 → 15 ms.
+- Passing: if the car approaches the leader more than 3 m/s faster, a pass requires at least 1 s of driving time to the divider so that aborting before the divider succeeds (skip "divider" in the log).
+- Parked car:
+  - Stopping behind a parked car is done only when the body of the driving line really hits it. The hit is computed with the car's box along the path, and the sweep of the nose in a bend is taken into account.
+  - The evasion probe is measured again when the window changes.
+  - A line that takes the body into a parked car is rejected (reserve "blocked").
+  - If a committed evasion gets stuck in its own parked group for 1 s, it is undone and tried again.
+- Grip learning (found in the game test): a loss that began below half of the learned limit (a0 < 0.5 · est · mu · g) does not cut the learned grip. It only lowers confidence and does not cancel the bend search (`loss_low`). On a dirt road a false loss on a straight lowered grip 0.46 → 0.37.
+
+## 0.4.0 — 2026-11-24 (development version, not yet tested in game)
+
+- Traffic observations: the own AI tracks all cars from the game (also parked ones and ones behind a truck) and classifies them: leading, oncoming, crossing and parked; for each a prediction against the road centre line is computed.
+- Following: the own AI keeps a safety gap to the car ahead according to the leader's stopping point. The vehicle guard brakes hard as the last resort if contact threatens.
+- Lane state: traffic visible → own lane (into the lane before the meeting, or slowing), on an empty road the full width as in 0.3.6. Left-hand traffic is taken from the map's rules.
+- Circumventing parked cars; slowing or waiting at an oncoming car. The lane of oncoming traffic is reserved for the duration of the circumvention.
+- Passing: visibility is checked with rays also from the crest, the lane of oncoming traffic is reserved from departure to return, there are two return paths and the abort is locked so the decision does not oscillate. No passing in a blind bend or on a crest.
+- Crossing cars: the own AI goes clearly before, brakes and goes behind, or evades; no right of way and no traffic rules.
+- A run stopped because of a car (`TRAFFIC_WAIT`) does not park or end, but continues when the road clears.
+- The driving line drawing shows tracked cars as boxes and the state of the pass.
+- To the log: events `traffic`, `veh_guard`, `lane`, `pass` and `cross`. The own AI no longer refuses traffic and parked cars; profiling still refuses.
+
+## 0.3.7 — 2026-11-24 (development version, not yet tested in game)
+
+- Car profiling: the menu's *Profile car* measures the car's grip with test manoeuvres in an open, flat area before driving. The mod checks the space with rays (terrain and obstacles), drives the manoeuvres that fit (M1 steering, M2 acceleration–braking, M3 grip circles 20–150 m) and corrects and moves the car to the starting spot between them.
+- The measured lateral grip, braking and steering calibration (G0, K) are stored in the car's profile with the source `profile`: the own AI drives a profiled car close to the limit right away (in 0.3.5 it started at 70 %). Stopping ability does not rise.
+- Profiling is interrupted when the player takes control, the car moves from the checked starting spot, the car is reset, is damaged in two consecutive manoeuvres, gets stuck or leaves the area; results up to that point are kept. It refuses because of traffic, nearby cars, slope and too little space.
+- The circle manoeuvre starts in a gear that is enough for the circle's limit speed (no shifting during the ramp).
+- The menu's *Profile* state shows the latest profiling; during profiling the items are *Stop profiling* and *Stop AI*.
+- The measured limit also lowers a previously learned, higher grip (like a slide in driving).
+- To the log: events `profile_check`, `maneuver_start`, `maneuver_end`, `steer_check`, `return_request`, `return_done` and `profile_end`; `mv` in the sample.
+
+## 0.3.6 — 2026-11-24 (development version, not yet tested in game)
+
+- The own AI drives the full width of the road on an empty road: bends are straightened within the road edges (the line of least curvature, at most 6 m from the centre line). The menu gets *Line choice: full road / road centre*.
+- More accurate line tracking: the steering takes the rear-end slide in a bend into account, and the tracking error decreases from about 0.5 m to about 0.1 m; the margin grows according to the error measured during the run.
+- Verifying the road edge with rays (ditch, kerb, step, no ground) before the line widens; a different material under the wheels grows the margin; an unclear edge → the centre line to the end of the run (*"road edge unclear"*). The limit search also works in the bends of the full road line.
+- Obstacles are constraints of the driving line: the line goes around the obstacle with the learned grip and without needless braking, consecutive obstacles are circumvented in the same solution, and the side of the circumvention is chosen according to driving time. The drivable path is checked before taking it into use (rejected solution → the previous path continues), and the circumvention is accepted only if stopping ability is enough; a stop only when the circumvention does not fit. The separate evasion manoeuvre of 0.3.3 was removed.
+- Long obstacles (up to 40 m) are measured stepwise and circumvented if there is space alongside; a side without a limit is never passed.
+- Gearbox fix: in the frame where a gear engages, the revs of the old gear are not read, so the overrev guard no longer shifts up needlessly.
+- To the log: the `dev` and `track` fields of the `plan` sample; events `edge`, `line` and `line_summary`; `reasons`, `keep`, `last_resort`, `returned`, `len` and `steps` in `evade` events.
+
+## 0.3.5 — 2026-11-23 (development version, not yet tested in game)
+
+- The own AI learns the car's grip while driving: per car and per surface (asphalt, sand etc.), in bends, brakings and accelerations. The limit rises when the car holds and falls immediately after a slide; runs of the game AI teach only the measured ability.
+- Bold limit search: in slow bends the limit rises in 10 % steps without waiting, and an early abort and recovery (throttle off, light brake) limit slides; slides can still occur.
+- The profile is stored across game sessions (every 30 s and at the end of a run) in the folder `fearless/profiles/`; the steering calibration (G0, K) is kept as the starting value. Damage freezes learning.
+- Stopping ability does not rise by learning but falls immediately if the brakes heat up or deceleration falls short; the radar and obstacle stopping use it.
+- The own AI shifts gears in manual and sequential cars (realistic gearbox for the duration of the run, the game's auto clutch); no shifting in a hard bend or emergency braking; the starting gear is learned per surface (higher on sand). In an automatic car, an electric car and with the auto clutch off → arcade; a fault → arcade.
+- The menu gets *Profile: …* (runs and kilometres; selecting shows the learned surfaces and confidence) and *Forget this car's learning*.
+- The models of brake, driving resistance and sand slide are only measured and logged, they do not steer.
+- To the log: new fields `surf`, `kl`, `c`, `probe`, `stopA`, `bte`, `gear`, `rpm`, `gmode` in the `plan` sample; events `learn`, `learn_skip`, `profile`, `stop_cap`, `shift`, `gear_mode`, `gear_fallback`, `tcs` and `pedal_model`; at the end of a run a summary (profile runs, km, learning events of the own AI).
+
+## 0.3.4 — 2026-11-23 (development version, not yet tested in game)
+
+- On straights the own AI drives the car's own top speed: the technical speed cap 70 → 150 m/s, and the engine, air drag, bends and braking distance limit it.
+- Obstacle detection reaches up to 1.5 km ahead (previously 300 m) according to the emergency braking distance. The timing of confirmation is guaranteed: every point is checked often enough, and if the ray budget (200 frames each) is not enough, the reach and speed fall. If the radar fails, the own AI stops (*"Fearless Driver: obstacle scan failed, stopping"*).
+- The route window is at most 2.6 km (previously 1.5 km); distant points are thinned so that the message to the car stays small. The car still stops before the end of the window if the mod's GE side goes silent.
+- The steering looks further at high speed (up to 90 m) and learns the car's understeer in bends also at very small steering angles; the yaw-rate damping grows at 60–90 m/s.
+- The noise of route points is smoothed also in the height direction, and the lateral smoothing no longer flattens real bends; noise no longer limits the speed on a straight to about 120 km/h.
+- BeamNG.Earth: the game's route of about 1 km is extended with Earth's full GPS route, and the end of the local route is not the goal if the real destination is farther.
+- To the log: in the `plan` sample `plan.lim` (what limits speed: curve, crest, window, reach, obstacle, vmax, end or none = engine), `plan.steer_k` and `plan.g0` (steering calibration), `path.route_source` and `path.far_m`; events `win_dump` (the points of every 20th window for studying noise) and `route_source` (the source and reason of the route: covered, goal, no_api, old_api, no_route, no_join, error); in the `scan` statistics the reach, revisit interval and the frames shortened by the budget.
+
+## 0.3.3 — 2026-11-22 (development version, not yet tested in game)
+
+- Grip fixes of the evening of 22 Nov (the owner's dirt-road test: the rear wheels spun and the rear end let go):
+  - The own AI's traction control: when the driven wheels spin, the throttle eases (like the game's own AI). Works with the car's own traction control and without it.
+  - Countersteer: when the rear starts to slide (rear-tyre lateral slip over 4°), the front wheels are turned according to the car's real direction of travel and the throttle eases; the car returns to its line.
+  - A light bump no longer stops the run: a stop only in a clear crash (damage +15,000 in a second) or a hard impact (damage +1,000 and speed −8 m/s in half a second). Applies to the game AI too.
+  - To the log sample `plan.tcs`, `plan.slide` and `plan.beta_r`.
+- The own AI circumvents a short static obstacle on the road if there is room to pass: rays measure the free space next to the obstacle and the obstacle's length, and the terrain of the shoulder is checked before it is used. The car circumvents calmly (road before shoulder, smallest lateral shift) and returns to its line. If there is no room to pass or the obstacle is long, the car stops as in 0.3.2.
+- The menu gets *Obstacle evasion: on/off* (own AI, from the next run, default on); the setting is saved.
+- The driving line shows the evasion, and the log gets an `evade` event (probe, plan, start, done, reject, stop).
+- Fix: the own AI no longer brakes for a "phantom bend" when the route points wobble within the road (the driving path is smoothed within a ±0.75 m corridor).
+
+## 0.3.2 — 2026-11-22 (development version, not yet tested in game)
+
+- With obstacle detection the own AI drives about 210 km/h (previously 160). An obstacle stops the car with emergency braking when a calm stop no longer fits.
+- The obstacle scan reaches farther by the confirmation distance (also with the game AI).
+
+## 0.3.1 — 2026-11-22 (development version, not yet tested in game)
+
+- Own AI driver (default): drives the centre line of the GPS route with the game's friction estimate and at most 70 % of the grip limit. Speed slows for bends and crests and falls to zero at the end of the route window, so the car stops if the mod's GE side goes silent. The steering is calibrated at the start of the run, stopping does not engage the handbrake, and the brake does not lock the wheels without ABS. For the duration of the run the gearbox is in arcade mode like the game AI's, and the player's own gearbox mode (e.g. realistic) is restored on handover.
+- The own AI stops in a controlled way if it loses control, drives off the road, crashes or some other AI takes the car. It refuses if traffic or parked cars are on.
+- Driver choice: own AI or game AI (the driver of 0.2).
+- Obstacle detection for both drivers: rays along the route, an obstacle is confirmed with two hits. The own AI stops about 5 m before the obstacle, the game AI switches to stopping ("obstacle on the road, stopping").
+- A menu in the game's quick menu (new button *Fearless Driver: menu*): driver, limit cap or aggression, driving line display, obstacle detection, profile state. Settings are saved in the file `fearless/settings.json`.
+- New fields in the log: the driver (`drv`), the route plan (`plan`) and the obstacle search (`scan`).
+- Review fixes: the own AI hands over the car and releases the throttle if some other system requests the game AI's stop state; the player's gearbox mode is restored when a foreign AI that took the car is switched off; an error at the start of stopping returns the steering immediately; the own AI does not drive faster than the reach of obstacle detection; route tracking stays at the right level when the route passes over its earlier part on a bridge.
+
+## 0.3.0 — 2026-11-22 (development version, game test in progress)
+
+- New name Fearless Driver (also the internal identifiers: folders, extension names, the paths of logs and settings `fearless/`). The buttons are re-bound. The old `rajalla/config.json` is read as a fallback path.
+- The diagnostic mode was removed.
+- The log was lightened (~200 MB/h → under 60 MB/h): samples at 20 Hz, the route every 5th sample, 3 decimals, no events of traffic cars, no double released.
+- Fixed: the game AI froze (throttle or brake stayed on) when the map's road network was rebuilt during a run (BeamNG.Earth). The route is now sent to the AI again after every map update (event `map_update`).
+- Stuck guard: if the AI does not steer for 0.4 seconds, the route is requested again; if steering does not return within 1.2 seconds, the car is stopped ("AI lost its route, stopping"). If the AI does not steer even during the stop for 0.5 seconds, control is returned to the player.
+- Reverse guard: if the car reverses over 4 m/s for over 1.5 seconds (in a run or during a stop), the AI is switched off and control is returned to the player ("AI was reversing - control returned to you").
+- Crash guard: the AI is stopped if damage grows by at least 1000 units per second ("crash detected, stopping").
+
+## 0.2.1 — 2026-11-22 (development version, retest in game OK)
+
+- Fixed: the AI did not start ("release the controls first") when the handbrake had been released with the handbrake button after a reset or spawn.
+- Fixed: a handover can no longer engage the handbrake at speed. If the AI did not get to drive, the handbrake returns to the state before the run.
+- The detection of a fallback-path override reacts only to changed values, so a stale input value from the game does not trigger a false handover or release a parked car.
+
+## 0.2.0 — 2026-11-22 (development version, acceptance test in game: items 1–10 OK)
+
+- Bindable actions: AI on/off and aggressiveness +/− (default 0.6, range 0.3–1.0).
+- The game's own AI drives the GPS route to the destination across the full road width and avoids other cars, with no speed cap. At the destination the car stops and the handbrake engages.
+- Any steering or pedal movement by the player returns control immediately, and the player's gearbox mode is restored.
+- The watchdog stops the car in a controlled way if the mod's GE side stops responding. Reset and reloads (Ctrl+L, Ctrl+R) are handled.
+- All driving (player and AI) is logged to a JSONL file (`rajalla/logs/`).
+- Optional brain link: the brain on the Mac follows the run and prints a status line once a second, but does not steer. The address is in the file `rajalla/config.json`.
+- The diagnostic mode (0.1.0) remains for Earth driving. It and an AI run are not active at the same time.
+
+## 0.1.0 — 2026-11-21 (development version, not yet tested in game)
+
+- Diagnostic mode: a UDP connection to the brain, the road graph, the GPS route, sensors, listening to the player's input and a separate steering test. Results to a JSON file.
+- Brain skeleton: a UDP server that answers according to protocol v0, measures latency and saves logs.
