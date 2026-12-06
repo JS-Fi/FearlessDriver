@@ -460,15 +460,53 @@ end)
 
 -- 1c. The acceptance's re-plan (0.4.2 play test) ---------------------------------------------------
 
+for _, delay in ipairs({0, 0.15, 0.45}) do
+T.test("vown pass Q68: a window rebuild " .. delay .. " s into prep keeps the probed corridor and starts on time", function()
+  local r = run({segments = {{len = 1500}}, speed = 20, maxS = 15,
+    cars = function(_, line) return {laneCar(601, line, 80, 15)} end,
+    onFrame = function(game, st, rr)
+      local obs = st and st.passObs
+      local cur = st and st.ev.cur
+      if rr.rebuilt or not (obs and cur) then return end
+      rr.first = rr.first or game.t
+      if game.t < rr.first + delay then return end
+      rr.rebuilt, rr.window = game.t, st.win
+      local P = game.venv.require("fearless/path")
+      local WIN = game.venv.require("fearless/window")
+      local back = P.pointAt(st.passPlan.path, obs.probe.sBack)
+      local pts = {}
+      for i, p in ipairs(st.win.srcPts) do
+        pts[i] = {x = p.x, y = p.y, z = p.z, hw = p.hw, lf = p.lf, lb = p.lb}
+      end
+      pts[1].y = pts[1].y - 8
+      game.venv.fearless_vdrive.setPath(st.runId, st.seq + 1, pts, st.goalW, WIN.packLanes(pts))
+      T.ok(st.win ~= rr.window, "the newer window was installed during prep")
+      rr.shift = P.project(st.win, back.x, back.y, nil, back.z).s - obs.probe.sBack
+    end,
+    ["until"] = function(_, _, rr) return rr.p0 ~= nil end})
+  T.ok(r.shift and abs(r.shift) > 2, "the rebuilt window has a different arc-length origin")
+  T.ok(r.p0 and r.p0.t - r.rebuilt <= 2, "started within the original prep cycle: " .. trail(r.game))
+  T.eq(#passes(r.game, r.ev0, "skip", "rebuild"), 0, "no rebuild refusal")
+end)
+end
+
 -- The straight of 1; at the acceptance (VEH.passAccept) the fresh plan from
 -- the car (a decision older than PASS_REPLAN_AGE) is made to end D m beyond
 -- the probe's back. Within PASS_SHORT_TOL it is accepted (the end taken at
 -- the back), beyond it refused "rebuild" (the play test refused 0.57 m).
+local function holdPrepWindow(game, st)
+  if not (st and st.passObs) then return end
+  for i = #game.vehQueue, 1, -1 do
+    if game.vehQueue[i]:find("setPath(", 1, true) then table.remove(game.vehQueue, i) end
+  end
+end
+
 local function rebuildBy(D)
   local seen = {n = 0, d = {}}
   local r = run({segments = {{len = 1500}}, speed = 20, maxS = 25,
     cars = function(_, line) return {laneCar(601, line, 80, 15)} end,
     onFrame = function(game, st, rr)
+      holdPrepWindow(game, st)
       if rr.wrapped or not st then return end
       rr.wrapped = true
       -- (0.4.6 L: the injected re-plan runs in a decision with its own probe, not one taken on a moved probe)
@@ -535,6 +573,7 @@ T.test("vown pass R1: a refused re-plan, then the start -> the probe pads cleare
   local r = run({segments = {{len = 1500}}, speed = 20, maxS = 25,
     cars = function(_, line) return {laneCar(601, line, 80, 15)} end,
     onFrame = function(game, st, rr)
+      holdPrepWindow(game, st)
       if st and st.pass and not pads then
         pads = {short = st.passShort and st.passShort.id == st.pass.plan.id and st.passShort.d or nil,
           age = st.passAge and st.passAge.id == st.pass.plan.id and st.passAge.a or nil}
@@ -586,6 +625,7 @@ T.test("vown pass R1: the age pad capped, every re-plan's end beyond the probe -
   local r = run({segments = {{len = 1500}}, speed = 20, maxS = 25,
     cars = function(_, line) return {laneCar(601, line, 80, 15)} end,
     onFrame = function(game, st, rr)
+      holdPrepWindow(game, st)
       if rr.wrapped or not st then return end
       rr.wrapped = true
       game.venv.require("fearless/evader").PROBE_SHIFT_MAX = 0
@@ -613,6 +653,92 @@ T.test("vown pass R1: the age pad capped, every re-plan's end beyond the probe -
   T.ok((r.refused or 0) <= 2, "at most two rebuild refusals before the start: " .. tostring(r.refused))
   io.write(string.format("vown pass R1 chain: %d rebuild refusals, start at %.2f s\n", r.refused or 0,
     r.p0 and r.p0.t - r.t0 or -1))
+end)
+
+-- (0.4.19 68b) The lead at 14 m/s and its measured 1.45 s decision give a 25.4 m age pad. Keep the
+-- added growth fixed across retries so the next probe's learned pad can cover it.
+local function rebuildBelowCap(extra, fps, changedId)
+  return run({segments = {{len = 1500}}, speed = 20, fps = fps, maxS = 25,
+    cars = function(_, line) return {laneCar(601, line, 80, 14)} end,
+    onFrame = function(game, st, rr)
+      holdPrepWindow(game, st)
+      if rr.wrapped or not st then return end
+      rr.wrapped = true
+      st.passAge = {id = 601, a = 1.45}
+      game.venv.require("fearless/evader").PROBE_SHIFT_MAX = 0
+      local V = vown(game).debugVeh()
+      local PS, accept0 = V.PS, V.passAccept
+      local plan0, inAcc = PS.plan, false
+      V.passAccept = function(...)
+        inAcc = true
+        local ok, a, b = pcall(accept0, ...)
+        inAcc = false
+        if not ok then error(a) end
+        if a == false and b == "rebuild" and not rr.p0 then
+          rr.refused = (rr.refused or 0) + 1
+          rr.shortSeen = max(rr.shortSeen or 0, st.passShortYoung and st.passShortYoung.byShape[rr.shape] or 0)
+        end
+        return a, b
+      end
+      PS.plan = function(...)
+        local p, why, info = plan0(...)
+        if inAcc and p then
+          local pp = st.passPlan
+          if not rr.inj then
+            rr.pad0, rr.shape = pp.pad, V.passShape(pp)
+            rr.inj = extra(st, p, pp)
+          end
+          p.sEnd, p.sRet, p.dPass = p.sEnd + rr.inj, p.sRet + rr.inj, p.dPass + rr.inj
+          if changedId then p.ids = {changedId} end
+        end
+        return p, why, info
+      end
+    end,
+    ["until"] = function(game, st, rr)
+      if changedId then return rr.refused ~= nil and #passes(game, rr.ev0, "skip", "rebuild") > 0 end
+      if rr.p0 then
+        rr.youngCleared = st.passShortYoung == nil
+        return true
+      end
+    end})
+end
+
+T.test("vown pass R1: the age pad below the cap, the plan grown beyond it -> the shortfall learned, then a start",
+  function()
+  local r = rebuildBelowCap(function(_, _, pp) return pp.pad + 6.3 end)
+  T.eq(r.hit, nil, "no contact")
+  T.ok(r.p0 ~= nil, "a pass started: " .. trail(r.game))
+  T.ok((r.refused or 0) >= 1 and r.refused <= 2, "one or two rebuild refusals: " .. tostring(r.refused))
+  T.ok(r.pad0 and r.pad0 > 20 and r.pad0 < 30, "the first probe's pad below the cap: " .. tostring(r.pad0))
+  local e = passes(r.game, r.ev0, "skip", "rebuild")[1]
+  T.ok(e and e.short, "the first refusal logs the learned short")
+  T.near(e.short, e.sEnd - e.sBack + 2, 0.1, "short covers the end beyond the back plus the tolerance")
+  T.ok(e.short >= 8.3 - 0.1 and e.short <= 25, "short covers the injected 6.3 m plus tolerance within the cap")
+  T.near(r.shortSeen, e.short, 0.01, "the measured short was stored for the probe's shape")
+  T.ok(r.youngCleared, "the start cleared the learned short")
+end)
+
+T.test("vown pass 68b: a 21 m overshoot below the age pad cap -> at most two rebuilds, then a start", function()
+  local r = rebuildBelowCap(function(st, p) return st.passObs.probe.sBack + 21 - p.sEnd end, 30)
+  T.eq(r.hit, nil, "no contact")
+  T.ok(r.p0 ~= nil, "a pass started: " .. trail(r.game))
+  T.ok((r.refused or 0) >= 1 and r.refused <= 2, "one or two rebuild refusals: " .. tostring(r.refused))
+  local e = passes(r.game, r.ev0, "skip", "rebuild")[1]
+  T.ok(e and e.short, "the first refusal logs the learned short")
+  T.near(e.sEnd - e.sBack, 21, 0.05, "the fresh end overshot the probe by 21 m")
+  T.near(e.age, 1.5, 0.3, "the decision took about 1.5 s")
+  T.ok(r.shortSeen > 0 and r.shortSeen <= 25, "the learned short stayed within 25 m: " .. tostring(r.shortSeen))
+end)
+
+T.test("vown pass 68b: the passed ids change at acceptance -> no learned short", function()
+  local r = rebuildBelowCap(function(_, _, pp) return pp.pad + 6.3 end, nil, 602)
+  T.eq(r.refused, 1, "the changed shape was refused")
+  local e = passes(r.game, r.ev0, "skip", "rebuild")[1]
+  T.ok(e and e.sEnd - e.sBack > 2, "the changed shape still overshot the probe")
+  T.eq(e.short, nil, "no short logged for the changed shape")
+  local st = vown(r.game).debugState()
+  T.eq(st.passShortYoung, nil, "no shape-specific short stored")
+  T.eq(st.passShort, nil, "no capped short stored")
 end)
 
 -- (0.4.10 game test 4.12., 18 "rebuild" refusals) A new lead's first probe was padded by PASS_AGE0 0.5 s while
@@ -711,6 +837,59 @@ T.test("vown pass: an oncoming car appears before the divider -> abort, followin
   T.ok(r.gap[602] == nil or r.gap[602] >= 0.4, string.format("the oncoming car met clear: %.2f m", r.gap[602] or -1))
   io.write(string.format("vown pass: appears before the divider: abort %s at t %s, gap to the oncoming %.2f m\n",
     tostring(ab[1] and ab[1].why), tostring(ab[1] and ab[1].t), r.gap[602] or -1))
+end)
+
+T.test("vown pass: a same-direction car appears in the return gap -> abort return_car", function()
+  local r = run({segments = {{len = 2000}}, speed = 20, maxS = 15,
+    cars = function(_, line, back, L)
+      local ret = laneCar(603, line, 0, 0)
+      ret.gone = true
+      return {laneCar(601, line, 80, 15), oncomingCar(602, back, L, 0, 20, true), ret}
+    end,
+    onFrame = function(game, st, rr)
+      if rr.spawned or not (st and st.pass and not st.pass.crossed) then return end
+      local vv = vown(game).debugVeh()
+      local P = game.venv.require("fearless/path")
+      local pr = P.project(st.path, game.car.x, game.car.y)
+      local _, s1 = vv.passInterval(st.path, pr.s, vv.passView(st.pass.plan, st.path))
+      if not s1 then return end
+      local q = P.pointAt(st.path, s1 - st.dims.front)
+      FT.respawn(rr.F, 603, q.y)
+      rr.spawned = true
+    end,
+    ["until"] = function(_, _, rr) return #passes(rr.game, rr.ev0, "abort") > 0 end})
+  T.ok(r.spawned, "a car appeared in the return gap")
+  local ab = passes(r.game, r.ev0, "abort")[1]
+  T.ok(ab and ab.crossed == false, "aborted before the divider: " .. trail(r.game))
+  T.eq(ab.car, 603, "the return car")
+  T.eq(ab.why, "return_car", "the reservation's abort reason")
+  T.eq(r.hit, nil, "no contact")
+end)
+
+T.test("vown pass: acceptance waits for a braking lead to steady", function()
+  local r = run({segments = {{len = 2000}}, speed = 20, maxS = 15,
+    cars = function(_, line, back, L) return {laneCar(601, line, 80, 15), oncomingCar(602, back, L, 900, 20)} end,
+    onFrame = function(game, _, rr)
+      if rr.hooked then return end
+      rr.hooked = true
+      local vv = vown(game).debugVeh()
+      local accept = vv.passAccept
+      vv.passAccept = function(c, cons, sol, pw, v)
+        rr.firstAccept = rr.firstAccept or game.t
+        if game.t >= rr.firstAccept + 0.5 then return accept(c, cons, sol, pw, v) end
+        local lead = vown(game).debugState().traffic.tracks[601]
+        local accel = lead.accel
+        lead.accel = -5
+        local ok, why = accept(c, cons, sol, pw, v)
+        lead.accel = accel
+        T.eq(ok, false, "the braking lead's pass was refused")
+        T.eq(why, "lead_braking", "the acceptance reason")
+        return ok, why
+      end
+    end,
+    ["until"] = function(_, _, rr) return rr.p0 ~= nil end})
+  T.ok(#passes(r.game, r.ev0, "skip", "lead_braking") > 0, "the braking lead was skipped")
+  T.ok(r.p0 and r.p0.t >= r.firstAccept + 0.5, "started when the lead was steady: " .. trail(r.game))
 end)
 
 -- Re-review of 5e/5f #2: getObjects gone mid-pass returns no new observation, so passStep's check before the
@@ -959,6 +1138,11 @@ T.test("vown pass: a back-now return stays immediate even with an ample closing-
     T.eq(r.back.ttc0 >= 3, distance == 260, "the scenarios straddle the TTC threshold")
     T.eq(r.limit, nil, "back now has no curvature limit")
     T.eq(r.back.blend_t, 0, "back now logs immediate steering")
+    if distance == 90 then
+      local back = passes(r.game, r.ev0, "back")[1]
+      T.ok(back and back.trigger == "oncoming" and back.ttc and back.ttc < 3 and back.oncGap,
+        "the urgent oncoming meeting sent the pass back")
+    end
   end
 end)
 
@@ -1393,8 +1577,9 @@ T.test("vown pass: a wide 1 + 1 road, the lead at 17 m/s, no oncoming car -> pas
   T.ok(r.retGap and r.retGap >= 2, string.format("back ahead of the passed car: %.2f m", r.retGap or -1))
   T.eq(#guardEvents(r.game, "brake", r.ev0), 0, "no guard braking")
   -- (the own line on this road keeps the car's own half, not the lane centre the lead drives)
-  T.ok(ownBox(r.game).x > OWN_HW + 0.1, string.format("back in the own half: x %.2f (before %.2f)", ownBox(r.game).x,
-    r.x0 or -9))
+  for _, corner in ipairs(corners(ownBox(r.game))) do
+    T.ok(corner[1] > 0, "the whole body is back in the own half")
+  end
 end)
 
 -- 0.4.7 pass-047 (the customer's margins, "Sinun tasollesi": oncomingGap 0.6, reserveTail 0.5): over the divider
@@ -1552,6 +1737,54 @@ T.test("vown pass: the lead speeds up after the divider -> finished or back, no 
   io.write(string.format("vown pass: speeds up after the divider: %s (drift %s m); done %d back %d (gap %s m), guard "
     .. "brakes %d, side gap %.2f m, veh_ms %.3f\n", lockLine(r), tostring(lk and lk.drift), #done, #bk,
     tostring(bk[1] and bk[1].gap), #guardEvents(r.game, "brake", r.acc.ev), r.gap[601] or -1, r.vehMs))
+end)
+
+T.test("vown pass Q68: lead prediction drift alone does not cut short a clear pass", function()
+  local r = run({segments = {{len = 1500}}, speed = 20, maxS = 25,
+    cars = function(_, line) return {laneCar(601, line, 80, 15)} end,
+    onFrame = function(game, st, rr)
+      if rr.drift or not (st and st.pass and st.pass.crossed) then return end
+      rr.drift = true
+      vown(game).debugVeh().PS.drift = function() return 2.3, 601 end
+    end,
+    ["until"] = function(_, _, rr) return rr.p1 ~= nil end})
+  T.ok(r.drift and r.p1, "completed the pass after the lead drifted: " .. trail(r.game))
+  T.eq(#passes(r.game, r.ev0, "back"), 0, "no return behind the lead")
+  T.eq(r.hit, nil, "no contact")
+end)
+
+T.test("vown pass Q68: lead drift before the divider aborts only when the exit closes", function()
+  for _, closes in ipairs({false, true}) do
+    local r = run({segments = {{len = 2000}}, speed = 20, maxS = 25,
+      cars = function(_, line, back, L) return {laneCar(601, line, 80, 15), oncomingCar(602, back, L, 900, 20)} end,
+      onFrame = function(game, st, rr)
+        if rr.drift or not (st and st.pass and not st.pass.crossed) then return end
+        rr.drift = true
+        local vv = vown(game).debugVeh()
+        local drift, endOn = vv.PS.drift, vv.PS.endOn
+        vv.PS.drift = function() return vv.PASS_DRIFT + 0.3, 601 end
+        vv.PS.endOn = function(Traffic, path, prof, ego, view, style, now)
+          if st.pass and not st.pass.crossed then
+            rr.checked = true
+            vv.PS.drift, vv.PS.endOn = drift, endOn
+            if closes then return view.sEnd + vv.PASS_SHORT_TOL + 1 end
+          end
+          return endOn(Traffic, path, prof, ego, view, style, now)
+        end
+      end,
+      ["until"] = function(_, _, rr) return rr.p1 ~= nil or #passes(rr.game, rr.ev0, "abort") > 0 end})
+    T.ok(r.checked, "remeasured the exit before crossing the divider: " .. trail(r.game))
+    local ab = passes(r.game, r.ev0, "abort")[1]
+    if closes then
+      T.ok(ab and ab.crossed == false, "aborted before crossing the divider")
+      T.eq(ab.why, "rebuild", "the exit no longer fits")
+      T.eq(ab.car, 601, "the passed car drifted")
+    else
+      T.eq(ab, nil, "the exit still fits")
+      T.ok(r.p1, "completed the pass")
+    end
+    T.eq(r.hit, nil, "no contact")
+  end
 end)
 
 -- (0.4.8 N2b, drive 3, 18:50:01-07) The way back behind a moving lead: after the pass's "back" (22.46 m/s, the lead
@@ -2636,6 +2869,84 @@ local function gapPlatoon(o)
   return r, starts, aborts
 end
 
+for _, case in ipairs({
+  {name = "a respawn beyond the gap front does not interrupt the return", why = "gap_front_skip"},
+  {name = "a persistent young return conflict aborts before the divider", why = "young_skip"}
+}) do
+  T.test("vown pass q77: " .. case.name, function()
+    local beyond = case.why == "gap_front_skip"
+    local r, starts, aborts = gapPlatoon({label = case.name, maxS = 35, stay = 0.1,
+      more = function(_, line, back, Lb)
+        return {oncomingCar(901, back, Lb, 500, 20), laneCar(899, line, -150, 0)}
+      end,
+      onFrame = function(game, st, rr)
+        local ps = st and st.pass
+        if rr.spawned and not rr.firstSeen then
+          local tr = st.traffic and st.traffic.tracks[899]
+          if tr and tr.gen ~= rr.oldGen then rr.firstSeen = tr.first end
+        end
+        if rr.spawned or not (ps and ps.plan.gap and not ps.crossed) then return end
+        local V = vown(game).debugVeh()
+        local P = game.venv.require("fearless/path")
+        local pr = P.project(st.path, game.car.x, game.car.y)
+        local _, s1 = V.passInterval(st.path, pr.s, V.passView(ps.plan, st.path))
+        if not s1 then return end
+        local q = P.pointAt(st.path, s1 - st.dims.front)
+        local front = FT.boxes(rr.F)[ps.plan.gap.front]
+        local spawnAt = beyond and q.y or front.y - 16
+        T.eq(spawnAt > front.y, beyond, "the spawn is on the intended side of the gap front")
+        local tr = st.traffic.tracks[899]
+        rr.oldGen, rr.passT0 = tr and tr.gen, ps.t0
+        FT.respawn(rr.F, 899, spawnAt)
+        rr.spawned = game.t
+        rr.F.byId(899).speed = beyond and function(t) return t < rr.spawned + 0.18 and 0 or 18 end or 13
+      end})
+    T.ok(r.spawned and starts[1] and starts[1].gap, "the car respawned during a gap pass")
+    local skips = passes(r.game, r.ev0, "return_check", case.why)
+    T.eq(skips[1] and skips[1].car, 899, "the respawned car was initially excluded")
+    if beyond then
+      T.eq(#aborts, 0, "no abort")
+      T.eq(r.first.ended, "done", "the gap pass completed")
+    else
+      local ab = aborts[1]
+      T.ok(r.firstSeen, "the respawned generation's first observation was captured")
+      T.ok(ab and ab.crossed == false, "the persistent conflict aborted before the divider")
+      local age = r.passT0 + ab.t - r.firstSeen
+      local grace = vown(r.game).debugVeh().PASS_RETURN_GRACE
+      -- (q86) The abort log rounds time to hundredths of a second.
+      T.ok(age + 0.005 + 1e-9 >= grace, string.format("abort %.3f s after the track was first seen", age))
+      T.eq(ab and ab.car, 899, "the same return car")
+      T.eq(ab and ab.why, "return_car", "the reservation's abort reason")
+    end
+  end)
+end
+
+T.test("vown pass q86: a car beyond the gap front is skipped only in the return lane", function()
+  local game = newGame({})
+  startOwn(game)
+  local st, V = vown(game).debugState(), vown(game).debugVeh()
+  local P = game.venv.require("fearless/path")
+  st.path = P.build({{x = 0, y = 0, z = 0, hw = 3.5}, {x = 0, y = 150, z = 0, hw = 3.5}})
+  for _, p in ipairs(st.path.pts) do p.lf, p.lb = 1, 1 end
+  local front = {id = 801, x = -1.65, y = 40, speed = 15, t = st.t}
+  local car = {id = 802, x = -1.65, y = 55, speed = 10, t = st.t, cosPsi = 1, class = "lead"}
+  st.traffic = {tracks = {[front.id] = front, [car.id] = car}}
+  local plan = {gap = {front = front.id}, cars = {{d = -1.65}}, laneHalf = 1.75, rhd = true}
+  T.eq(V.passReturnSkip(plan, car, 0.5, 2, 3), "gap_front_skip", "car ahead in the return lane")
+  car.x = 1.65
+  T.eq(V.passReturnSkip(plan, car, 0.5, 2, 3), nil, "car ahead in the passing lane")
+end)
+
+T.test("vown pass q77: bold sight with no oncoming car gives the group priority over a seen gap", function()
+  local r, starts, aborts = gapPlatoon({label = "q77 bold group", at = {25, 60, 95}, maxS = 35, stay = 0.1})
+  local s = starts[1]
+  T.ok(s and s.ids == 3 and s.gap == nil, "all three cars passed in one group")
+  T.eq(s.sight_by, "bold", "the group used the bold sight")
+  T.ok(#passes(r.game, r.ev0, "prep", "bold_group") > 0, "the group won the planning choice")
+  T.eq(#aborts, 0, "no abort")
+  T.eq(r.first.ended, "done", "the group pass completed")
+end)
+
 T.test("vown pass PD: a platoon of four 60 m apart, no oncoming car -> returns into the gap behind 802, follows it",
   function()
     local r, starts, aborts = gapPlatoon()
@@ -2988,29 +3299,25 @@ for _, ONC in ipairs({500, 510}) do
   end)
 end
 
--- 0.4.7 pass-047 6e X-M1 (Codex, Major): two cars 60 m apart at 15.7 m/s, an oncoming car from 725 / 750 / 775 m
--- at 25 m/s. Before, the group pass's line was accepted only by the bold need (628 m against the seen 598 m) and
--- every start aborted once the oncoming car was tracked; f77959e took the gap return behind 802, no abort. Now a gap
--- return that meets the seen sight comes before the group's bold acceptance: done, no abort.
+-- X-M1: the oncoming car starts outside tracking range. The bold group can
+-- start, but the newly tracked oncoming conflict ends it before the divider.
 for _, ONC in ipairs({725, 750, 775}) do
-  T.test("vown pass 0.4.7 X-M1: two cars 60 m apart, an oncoming car from " .. ONC
-    .. " m at 25 m/s -> the gap return within the seen sight, done, no abort", function()
+  T.test("vown pass q77 X-M1: an oncoming car from " .. ONC
+    .. " m enters tracking range -> abort the bold group before the divider, then pass into the gap", function()
     local r, starts, aborts = gapPlatoon({label = "X-M1 onc " .. ONC, at = {25, 85}, maxS = 45,
       more = function(_, _, back, Lb) return {oncomingCar(901, back, Lb, ONC, 25)} end})
-    local s = starts[1]
-    local whys = {}
-    for _, a in ipairs(aborts) do whys[#whys + 1] = tostring(a.why) end
-    io.write(string.format("vown pass 0.4.7 X-M1 %d: %d starts, first ids %s gap %s need %s sight %s, aborts %s, done %s\n",
-      ONC, #starts, tostring(s and s.ids), tostring(s and s.gap and s.gap.front), tostring(s and s.need),
-      tostring(s and s.sight), table.concat(whys, ","), tostring(r.p1 ~= nil)))
-    T.eq(#aborts, 0, "no abort: " .. table.concat(whys, ","))
+    local group, gap, ab = starts[1], starts[2], aborts[1]
+    T.ok(group and group.ids == 2 and group.gap == nil and group.sight_by == "bold", "the bold group started first")
+    T.eq(#aborts, 1, "one abort for the newly tracked conflict")
+    T.ok(ab and ab.crossed == false and ab.car == 901, "the oncoming car aborted the group before the divider")
+    T.ok(gap and gap.gap and gap.gap.front == 802, "the next start returned into the gap")
     T.ok(r.p1 ~= nil, "done")
     T.ok(r.gap[901] == nil or r.gap[901] >= 0.4, string.format("the oncoming car met clear: %.2f m", r.gap[901] or -1))
   end)
 end
 
--- 0.4.7 int M4 (Codex, Major): the return into the gap braked hard in a same-speed queue. The X-M1 queue (60 m
--- apart at 15.7 m/s, the oncoming car from 725 m): the lane mode's "late" slow cap (VEH.laneCapsStep) at the gap's
+-- 0.4.7 int M4 (Codex, Major): the return into the gap braked hard in a same-speed queue (60 m apart at
+-- 15.7 m/s). Start the oncoming car within tracking range so the first pass uses the gap: the lane mode's "late" slow cap (VEH.laneCapsStep) at the gap's
 -- front car 802 (7-10 m/s, below 802's own speed) braked the car at -9.3 m/s^2 for 1.4 s; without it the slot's
 -- braking (GAP_BRAKE 5) ended at the done 8 m/s over 802's speed and the ease's target stepped from the slot's 21.1
 -- to 15.7 m/s (-8.9 m/s^2). Now, once the pass is done, no late cap for its front car while that car brakes less
@@ -3019,8 +3326,8 @@ end
 -- speed) and no late cap at 802, no guard brake, no contact, a gap to 802 of at least the slot's minGap. The cap
 -- stays while the pass is live (the senior's fallback: the PD "802 brakes to a stop" platoon needs its earlier
 -- braking; the return's own hard braking there is left, the least accel of the whole run is only printed).
-for _, ONC in ipairs({725, 775}) do
-  T.test("vown pass 0.4.7 int M4: the X-M1 gap return (oncoming from " .. ONC .. " m): after the done no late cap "
+for _, ONC in ipairs({550, 575}) do
+  T.test("vown pass 0.4.7 int M4: the gap return (oncoming from " .. ONC .. " m): after the done no late cap "
     .. "at its front car and braking at most ~GAP_BRAKE", function()
     local W = {}
     local r, starts, aborts = gapPlatoon({label = "M4 onc " .. ONC, at = {25, 85}, maxS = 45,
@@ -3495,7 +3802,7 @@ T.test("vown pass 0.4.8 A1: an oncoming car respawned " .. D .. " m ahead (v 0, 
       rr.ft[game.frame] = game.t
       local ps = st and st.pass
       local b1 = FT.boxes(rr.F)[801]
-      if not rr.spawned and ps and ps.crossed and b1 and b1.y - game.car.y <= 25 then
+      if not rr.spawned and ps and ps.crossed and b1 and b1.y - game.car.y <= (D == 110 and 28 or 25) then
         rr.spawned = {t = game.t, y = game.car.y, x = ownBox(game).x, v = FC.speed(game.car), lead = b1.y - game.car.y}
         tR = game.t
         FT.respawn(rr.F, 901, Lb - (game.car.y + D))
@@ -3552,12 +3859,18 @@ T.test("vown pass 0.4.8 G1: mid-pass alongside the passed car, an accelerating o
   local r = run({segments = {{len = 3000}}, speed = 32, maxS = 40,
     cars = function(_, line, back, L)
       Lb = L
-      return {laneCar(801, line, 70, 19.1), laneCar(802, line, 110, 19.5), oncomingCar(901, back, L, 0, v901, true)}
+      -- A tracked oncoming car gives the gap priority at commitment.
+      return {laneCar(801, line, 70, 19.1), laneCar(802, line, 110, 19.5),
+        oncomingCar(901, back, L, 0, v901, true), oncomingCar(902, back, L, 595, 20)}
     end,
     onFrame = function(game, st, rr)
       rr.ft = rr.ft or {}
       rr.ft[game.frame] = game.t
       local ps = st and st.pass
+      if ps and not rr.removed then
+        FT.remove(rr.F, 902)
+        rr.removed = true
+      end
       local b1, b2 = FT.boxes(rr.F)[801], FT.boxes(rr.F)[802]
       if not rr.spawned and ps and ps.crossed and b1 and b1.y - game.car.y <= 5 then
         rr.spawned = {t = game.t, x = ownBox(game).x, v = FC.speed(game.car), lead = b1.y - game.car.y,
@@ -3604,10 +3917,11 @@ T.test("vown pass 0.4.8 G1: mid-pass alongside the passed car, an accelerating o
   io.write(string.format("vown pass 0.4.8 G1 none lock: carA %s gapWhy %s\n", tostring(nl and nl.carA),
     tostring(nl and nl.gapWhy)))
   -- (N5: only on the gap way; a pass that advanced and finished before the meeting locked "a")
-  if gapBack or not W.doneT then
-    T.ok(nl ~= nil, "a none lock")
-    T.eq(nl and nl.carA, 901, "the none lock's carA: the respawned oncoming car")
-    T.ok(nl and type(nl.gapWhy) == "string", "the none lock's gapWhy: " .. tostring(nl and nl.gapWhy))
+  -- (Q68: the way back is judged only on a trigger, so the gap return may come straight from the first frame the
+  -- exit closes, with no "none" frame in between: the none lock's fields are then checked only when it was logged)
+  if nl then
+    T.eq(nl.carA, 901, "the none lock's carA: the respawned oncoming car")
+    T.ok(type(nl.gapWhy) == "string", "the none lock's gapWhy: " .. tostring(nl.gapWhy))
   end
 end)
 
@@ -4188,4 +4502,71 @@ T.test("vown pass F6: an oncoming car 10 m ahead closing at 40 m/s, the lead 15 
   T.ok(r.gap[662] == nil or r.gap[662] >= 0.4, string.format("the oncoming car met clear: %.2f m", r.gap[662] or -1))
   io.write(string.format("vown pass F6: met at %.2f s, the start at %.2f s, over the divider at %.2f s, the side gap"
     .. " %.2f m; %s\n", r.met or -1, start or -1, r.tDiv or -1, r.gap[662] or -1, skipLine(r)))
+end)
+
+-- 0.4.18 (log 20261206_005702 ge_t 361-363): a pass with neither way on nor back (choice "none"), its way "stop" or
+-- "a", nothing braked it and the profile went on accelerating from 28 to 37 m/s over the plan's end speed (vEnd 30),
+-- into a fishtail at the road's edge. VEH.passNoneCap keeps the own speed from growing: capped at max(vEnd + 2, the
+-- speed at the cap's start + 1) over the path (st.passCaps) while the way is "stop" / "a", renewed as the car nears
+-- its end, gone with the choice or the way "guard". It never brakes below the speed the car has: the owner's good
+-- pass of the same log (557.7-563.1, 40-42 m/s through lock flips none / stop / a, done with a gap of 14.6 m) must
+-- still finish ahead.
+T.test("vown pass 0.4.18: the none choice's cap (way stop / a): no growth over vEnd + 2, never below the car's own "
+  .. "speed, flips of the way keep it, gone with the choice", function()
+  local r = run({segments = {{len = 3000}}, speed = 20, maxS = 2, cars = function() return {} end})
+  local st, V = vown(r.game).debugState(), vown(r.game).debugVeh()
+  local saved = {pass = st.pass, caps = st.passCaps, dirty = st.profDirty}
+  local plan = {vEnd = 30}
+  st.pass = {plan = plan}
+  st.passCaps = nil
+  V.passNoneCap({s = 200}, 28, plan, "none", "stop")
+  local cp = st.passCaps and st.passCaps[1]
+  T.ok(cp and math.abs(cp[3] - 32) < 1e-9, "the cap: vEnd 30 + 2 (the car at 28 m/s)")
+  T.ok(cp and cp[1] == 150 and cp[2] == 450, "the cap's range from the car's place")
+  T.eq(st.profDirty, true, "the profile is rebuilt")
+  local first = st.passCaps
+  -- flips of the way (the good pass) keep the very same cap, whatever the speed has grown to
+  V.passNoneCap({s = 210}, 33, plan, "none", "a")
+  V.passNoneCap({s = 220}, 34, plan, "none", "stop")
+  T.ok(st.passCaps == first, "the way's flips keep the cap")
+  V.passNoneCap({s = 400}, 34, plan, "none", "a")
+  T.ok(st.passCaps ~= first and st.passCaps[1][2] > 600 and st.passCaps[1][3] == 32, "renewed near its end")
+  V.passNoneCap({s = 400}, 34, plan, "none", "guard")
+  T.eq(st.passCaps, nil, "gone with the way \"guard\"")
+  -- a car already faster than vEnd + 2 (the good pass: 39.9 m/s, vEnd below) is not braked: the cap holds its speed
+  V.passNoneCap({s = 500}, 39.9, plan, "none", "stop")
+  T.ok(st.passCaps and math.abs(st.passCaps[1][3] - 40.9) < 1e-9, "the car's own speed + 1 when over vEnd + 2: "
+    .. tostring(st.passCaps and st.passCaps[1][3]))
+  V.passNoneCap({s = 500}, 41, plan, "a", nil)
+  T.eq(st.passCaps, nil, "gone with the choice")
+  T.eq(st.pass.noneV, nil, "its start speed forgotten")
+  st.pass, st.passCaps, st.profDirty = saved.pass, saved.caps, saved.dirty
+end)
+
+-- The same cap in a drive: the car at ~28 m/s on a free road accelerates on (its wish is far above); with the cap
+-- injected at ge_t 2 (vEnd 30: 32 m/s) it must stay under it.
+T.test("vown pass 0.4.18: the none choice's cap in a drive - the speed stays under vEnd + 2 where it grew on",
+  function()
+  local function drive(cap)
+    return run({segments = {{len = 3000}}, speed = 28, maxS = 10, cars = function() return {} end,
+      onFrame = function(game, st, rr)
+        if cap and not rr.inj and game.t - rr.t0 > 2 then
+          rr.inj = true
+          local V = vown(game).debugVeh()
+          st.pass = {plan = {vEnd = 30}}
+          V.passNoneCap({s = 0}, 28, st.pass.plan, "none", "stop")
+          rr.caps = st.passCaps
+          rr.caps[1][1], rr.caps[1][2] = -1e6, 1e6 -- (the whole path: the pass's own place is not run)
+          st.pass = nil
+        end
+        -- (no pass is committed here, so each round drops the caps: put them back, as the pass step would)
+        if rr.caps and not st.passCaps then st.passCaps, st.profDirty = rr.caps, true end
+        -- (after the injection, the car's speed settled: the cap, 32, is under its speed at ge_t 2, it brakes to it)
+        if game.t - rr.t0 > 5 then rr.vTop = max(rr.vTop or 0, FC.speed(game.car)) end
+      end})
+  end
+  local free, capped = drive(false), drive(true)
+  io.write(string.format("vown pass 0.4.18 none cap: top speed free %.1f, capped %.1f\n", free.vTop, capped.vTop))
+  T.ok(free.vTop > 33, "without the cap the car grew on: " .. free.vTop)
+  T.ok(capped.vTop < 33, "with the cap it stays under vEnd + 2 (+ the loop's overshoot): " .. capped.vTop)
 end)

@@ -12,7 +12,7 @@ from typing import Any
 
 from brain.acceptance.overtakes import analyse, clean_counts
 from brain.dataset.__main__ import main
-from brain.dataset.build import assign_split, build
+from brain.dataset.build import assign_split, build, report
 from brain.dataset.schema import FEATURES
 from tests.test_overtakes import synthetic
 
@@ -46,8 +46,23 @@ def sample(did: str, run: str = "r1", **kw: Any) -> dict[str, Any]:
             "wait_s": 1.0, "bind": "gap", **kw}
 
 
+def w_meet(did: str = "m1", watch: str = "w1", **kw: Any) -> dict[str, Any]:
+    return {"event": "w_meet", "run_id": False, "ge_t": 60.0, "t": 55.5, "watch": watch, "id": 970, "did": did,
+            "hw": 2.6, "own_w": 1.9, "onc_w": 1.8, "v0": 20.0, "onc_v0": 15.0, "d0": 210.0, "decision": "slow",
+            "contact": False, "gap_min": 0.6, "gap_c": 0.7, "dmg": 0.0, "contact_dmg": False, "holds": True,
+            "own_off": 0.9, "onc_off": 1.1, "v_min": 9.5, "wait_s": 0.0, "outcome": "passed", "dur": 12.0, **kw}
+
+
 def wx(ge_t: float, on: int = 1, **kw: Any) -> dict[str, Any]:
     return {"event": "wx", "run_id": False, "ge_t": ge_t, "on": on, "why": "change", **kw}
+
+
+def recover(ge_t: Any, phase: str, **kw: Any) -> dict[str, Any]:
+    return {"event": "data_recover", "run_id": False, "ge_t": ge_t, "phase": phase, "why": "stopped", "retries": 1, **kw}
+
+
+def mark(ge_t: Any, value: str = "good", drv: str = "player", **kw: Any) -> dict[str, Any]:
+    return {"event": "mark", "run_id": False, "ge_t": ge_t, "value": value, "drv": drv, "state": "manual", **kw}
 
 
 def write(d: str, recs: list[dict[str, Any] | str], name: str = NAME, tail: str = "\n") -> Path:
@@ -60,6 +75,17 @@ class DatasetTest(unittest.TestCase):
     def rows(self, recs: list[dict[str, Any] | str], tail: str = "\n") -> tuple[list[dict[str, Any]], dict[str, Any]]:
         with tempfile.TemporaryDirectory() as d:
             return build([write(d, recs, tail=tail)])
+
+    def test_explore_column_preserves_policy_and_missing_values(self) -> None:
+        passing = {"k": 0.65, "u": 0.11}
+        meeting = {"m": 0.31, "u": 0.07}
+        rows, manifest = self.rows([header(),
+                                    dec("p1", 1, "start", {}, explore=passing),
+                                    dec("m1", 1, "slow", {}, kind="meet", explore=meeting),
+                                    dec("p2", 1, "wait", {}, explore=False),
+                                    dec("p3", 1, "wait", {})])
+        self.assertEqual([row["explore"] for row in rows], [passing, meeting, False, None])
+        self.assertEqual(manifest["builder_version"], 7)
 
     def test_pass_wait_then_start_share_outcome(self) -> None:
         rows, man = self.rows([header(), profile(),
@@ -171,17 +197,82 @@ class DatasetTest(unittest.TestCase):
             self.assertTrue((Path(o1) / "rows.jsonl").read_text().strip())
 
     def test_split_never_puts_a_group_in_both(self) -> None:
-        rows = [{"session": f"s{i % 7}", "car": f"c{i % 2}"} for i in range(60)]
+        rows = [{"source": "a", "session": f"s{i % 7}", "car": f"c{i % 2}"} for i in range(60)]
         assign_split(rows, 0.2)
         groups = {(r["session"], r["car"]): set() for r in rows}
         for r in rows:
             groups[(r["session"], r["car"])].add(r["split"])
         self.assertTrue(all(len(s) == 1 for s in groups.values()))
-        n_val = sum(1 for s in groups.values() if s == {"val"})
-        self.assertEqual(n_val, -(-len(groups) // 5))  # ceil(0.2 * n)
-        one = [{"session": "s", "car": "c"}]
+        n_val = sum(1 for r in rows if r["split"] == "val")
+        self.assertIn(n_val, (12, 13, 14))  # about 0.2 of the 60 rows (groups of 4-5 rows)
+        one = [{"source": "a", "session": "s", "car": "c"}]
         assign_split(one, 0.2)
         self.assertEqual(one[0]["split"], "train")
+
+    def test_split_is_stratified_per_source_and_a_huge_group_stays_in_train(self) -> None:
+        # source a: one 300-row group among 9 small ones; source b: ten equal groups; source c: one group only
+        rows = [{"source": "a", "session": "big", "car": "c"} for _ in range(300)]
+        rows += [{"source": "a", "session": f"s{i}", "car": "c"} for i in range(9) for _ in range(10)]
+        rows += [{"source": "b", "session": f"s{i}", "car": "c"} for i in range(10) for _ in range(20)]
+        rows += [{"source": "c", "session": "s0", "car": "c"} for _ in range(5)]
+        assign_split(rows, 0.2)
+        again = [dict(r) for r in rows]
+        for r in again:
+            r.pop("split")
+        assign_split(again, 0.2)
+        self.assertEqual([r["split"] for r in rows], [r["split"] for r in again])  # deterministic
+        for source, n in (("a", 390), ("b", 200)):
+            mine = [r for r in rows if r["source"] == source]
+            val = sum(1 for r in mine if r["split"] == "val")
+            self.assertGreater(val, 0, source)
+            self.assertLessEqual(abs(val - 0.2 * n), 0.1 * n, f"{source}: {val} of {n}")
+            by_group: dict[str, set[str]] = {}
+            for r in mine:
+                by_group.setdefault(r["session"], set()).add(r["split"])
+            self.assertTrue(all(len(v) == 1 for v in by_group.values()), source)
+        self.assertEqual({r["split"] for r in rows if r["source"] == "a" and r["session"] == "big"}, {"train"})
+        self.assertEqual({r["split"] for r in rows if r["source"] == "c"}, {"train"})
+
+    def test_build_split_counts_per_source(self) -> None:
+        # three sessions' logs, each with its own meets: every source with >= 2 groups has val rows
+        with tempfile.TemporaryDirectory() as d:
+            files = []
+            for i in range(5):
+                recs = [header(), profile()]
+                for j in range(4):
+                    recs += [dec(f"m{j}", 1, "go", {"v": 8.0}, kind="meet", why="free"), sample(f"m{j}")]
+                files.append(write(d, recs, name=f"beamng_earth_20261204_12000{i}.jsonl"))
+            rows, man = build(files, 0.2)
+        self.assertEqual(man["counts"]["by_source_split"], {"ai_meet|train": 16, "ai_meet|val": 4})
+
+    def test_hand_meet_row_from_w_meet(self) -> None:
+        unfinished = w_meet("m2", outcome="lost")
+        dup = w_meet("m1")
+        rows, man = self.rows([header(), profile(), wx(5.0, rain=0.3, code=61), w_meet(), unfinished, dup])
+        hm = [r for r in rows if r["source"] == "hand_meet"]
+        self.assertEqual(len(hm), 1)
+        r = hm[0]
+        self.assertEqual((r["kind"], r["fv"], r["fsrc"], r["tgt"], r["did"], r["watch"]), ("meet", 1, "w_meet", 970, "m1", "w1"))
+        self.assertEqual((r["act"], r["why"], r["decision"], r["v_min"], r["contact"], r["gap_min"], r["holds"]),
+                         ("slow", "hand", "slow", 9.5, False, 0.6, True))
+        self.assertEqual((r["dur"], r["wait_s"], r["dmg"]), (12.0, 0.0, 0.0))
+        self.assertEqual(r["car"], CAR)
+        self.assertEqual((r["wx_on"], r["wx_rain"], r["wx_code"]), (1, 0.3, 61))
+        x = dict(zip(MEET, r["x"]))
+        self.assertEqual((x["v"], x["onc_v"], x["d"], x["hw"], x["own_w"], x["onc_w"]), (20.0, 15.0, 210.0, 2.6, 1.9, 1.8))
+        # the AI's own knobs, caps and the outcome-only holds are not features of a hand meeting
+        self.assertTrue(all(x[k] is None for k in MEET if k not in ("v", "onc_v", "d", "hw", "own_w", "onc_w")))
+        self.assertEqual(len(r["x"]), len(MEET))
+        self.assertEqual(man["counts"]["by_source"], {"hand_meet": 1})
+        self.assertEqual(man["rejects"], {"w_meet_unfinished": 1, "dup_outcome": 1})
+
+    def test_hand_meet_stop_and_contact_dmg(self) -> None:
+        rows, _ = self.rows([header(), w_meet("m1", decision="stop", v_min=0.1, wait_s=3.0, gap_min=0.4,
+                                              contact=False, contact_dmg=True, dmg=80.0),
+                             w_meet("m2", decision="drive", v_min=19.0)])
+        a, b = [r for r in rows if r["source"] == "hand_meet"]
+        self.assertEqual((a["act"], a["contact"], a["dmg"], a["wait_s"]), ("stop", True, 80.0, 3.0))  # a real contact
+        self.assertEqual(b["act"], "go")
 
     def test_hand_rows_from_shadow(self) -> None:
         with tempfile.TemporaryDirectory() as d:
@@ -242,6 +333,78 @@ class DatasetTest(unittest.TestCase):
         hp = [r for r in rows if r["source"] == "hand_pass"][0]
         self.assertFalse(hp["too_cautious"])
         self.assertEqual(man["counts"]["too_cautious"], 0)
+
+    def test_marks_label_rows_inside_the_20_s_window_and_are_counted(self) -> None:
+        # decision times are 10 + seq: seq 1 -> 11 (in the window of the mark at 25: 5..25), 15 -> 25 (edge),
+        # 16 -> 26 (after the press), 40 -> 50 (in the window of the bad mark at 60, not of the good one)
+        rows, man = self.rows([header(), profile(),
+                               dec("p1", 1, "start", {"v": 1.0}), dec("p2", 15, "start", {"v": 1.0}),
+                               dec("p3", 16, "start", {"v": 1.0}), dec("p4", 40, "start", {"v": 1.0}),
+                               mark(25.0), mark(60.0, "bad", drv="own")])
+        self.assertEqual([r["mark"] for r in rows], ["good", "good", None, "bad"])
+        self.assertEqual(man["counts"]["marks"], {"bad": 1, "good": 1})
+        self.assertEqual(man["counts"]["rows_marked"], {"bad": 1, "good": 2})
+        self.assertEqual(man["marks"][0], {"session": "20261204_120000", "t": 25.0, "value": "good", "drv": "player",
+                                           "window_start": 5.0, "window_end": 25.0})
+        self.assertEqual(man["marks"][1]["drv"], "own")
+
+    def test_rows_around_data_mode_teleports_and_repairs_are_left_out(self) -> None:
+        # decision times are 10 + seq; the teleport at 40 covers 37..50 (decisions p3, p4), the repair at 100 covers 97..110 (p6);
+        # a plain retry and a give_up move nothing and exclude nothing
+        rows, man = self.rows([header(), profile(),
+                               dec("p1", 1, "start", {"v": 1.0}), dec("p2", 26, "start", {"v": 1.0}),
+                               dec("p3", 27, "start", {"v": 1.0}), dec("p4", 40, "start", {"v": 1.0}),
+                               dec("p5", 41, "start", {"v": 1.0}), dec("p6", 90, "start", {"v": 1.0}),
+                               recover(40.0, "teleport"), recover(100.0, "repair"), recover(20.0, "retry"),
+                               recover(60.0, "give_up")])
+        self.assertEqual([r["did"] for r in rows], ["p1", "p2", "p5"])
+        self.assertEqual(man["rejects"]["data_recover_window"], 3)
+
+    def test_a_data_recover_without_a_time_is_rejected_not_fatal(self) -> None:
+        rows, man = self.rows([header(), profile(), dec("p1", 1, "start", {"v": 1.0}),
+                               recover("soon", "teleport")])
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(man["rejects"]["bad_data_recover"], 1)
+
+    def test_decision_to_outcome_span_overlapping_recovery_is_left_out(self) -> None:
+        rows, man = self.rows([header(), profile(),
+                               dec("pass", 86, "start", {"v": 1.0}),
+                               dec("meet", 86, "stop", {"v": 1.0}, kind="meet"),
+                               dec("before", 85, "start", {"v": 1.0}),
+                               dec_out("before", ge_t=96.5),
+                               recover(100.0, "teleport"),
+                               sample("meet", ge_t=105.0), dec_out("pass", ge_t=111.0),
+                               dec("after", 102, "start", {"v": 1.0}), dec_out("after", ge_t=115.0)])
+        self.assertEqual([r["did"] for r in rows], ["before", "after"])
+        self.assertEqual(man["rejects"]["data_recover_window"], 2)
+        self.assertNotIn("orphan_outcome", man["rejects"])
+
+    def test_marks_stay_in_their_own_session(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            a = write(d, [header(), dec("p1", 1, "start", {"v": 1.0}), mark(25.0)], name=NAME)
+            b = write(d, [header(), dec("p1", 1, "start", {"v": 1.0})], name="beamng_earth_20261204_130000.jsonl")
+            rows, man = build([a, b])
+        self.assertEqual({r["session"]: r["mark"] for r in rows}, {"20261204_120000": "good", "20261204_130000": None})
+        self.assertEqual(man["counts"]["marks"], {"good": 1})
+
+    def test_marks_label_hand_rows_by_ge_t_and_bad_marks_are_rejected(self) -> None:
+        recs = synthetic()
+        recs.append(mark(15.0, "bad"))  # car1's verdicts are at ge_t 10..14
+        recs.append(mark("soon"))  # no numeric time
+        recs.append(mark(16.0, "great"))  # no such value
+        with tempfile.TemporaryDirectory() as d:
+            rows, man = build([write(d, recs)])
+        hp = [r for r in rows if r["source"] == "hand_pass"][0]
+        hs = [r for r in rows if r["source"] == "hand_skip"][0]
+        self.assertEqual((hp["mark"], hs["mark"]), ("bad", None))  # the skip is at ge_t 40.1
+        self.assertEqual(man["rejects"]["bad_mark"], 2)
+        self.assertEqual(man["counts"]["marks"], {"bad": 1})
+
+    def test_no_marks_leaves_the_column_none_and_the_report_says_none(self) -> None:
+        rows, man = self.rows([header(), dec("p1", 1, "start", {"v": 1.0})])
+        self.assertIsNone(rows[0]["mark"])
+        self.assertEqual((man["counts"]["marks"], man["marks"]), ({}, []))
+        self.assertIn("marks: none; rows marked: none", report(man))
 
     def test_cli_no_write_prints_report(self) -> None:
         with tempfile.TemporaryDirectory() as d:

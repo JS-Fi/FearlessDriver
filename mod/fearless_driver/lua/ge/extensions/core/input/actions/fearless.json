@@ -18,5 +18,17 @@
   "fearless_watch": {"cat": "gameplay", "order": 104, "ctx": "tlua",
     "onDown": "if fearless_main then fearless_main.toggleWatch() end",
     "title": "Fearless Driver: shadow log on/off",
-    "desc": "While you drive by hand in traffic, logs what the own AI would see and decide about overtaking (never touches the controls)"}
+    "desc": "While you drive by hand in traffic, logs what the own AI would see and decide about overtaking (never touches the controls)"},
+  "fearless_mark_good": {"cat": "gameplay", "order": 105, "ctx": "tlua",
+    "onDown": "if fearless_main then fearless_main.mark(\"good\") end",
+    "title": "Fearless Driver: mark moment good",
+    "desc": "Press while driving (by hand or with an AI) when the driving was good: saves the last ~20 s as a good training example"},
+  "fearless_mark_bad": {"cat": "gameplay", "order": 106, "ctx": "tlua",
+    "onDown": "if fearless_main then fearless_main.mark(\"bad\") end",
+    "title": "Fearless Driver: mark moment bad",
+    "desc": "Press while driving (by hand or with an AI) when the driving was bad: saves the last ~20 s as a bad training example"},
+  "fearless_data_mode": {"cat": "gameplay", "order": 107, "ctx": "tlua",
+    "onDown": "if fearless_main then fearless_main.toggleDataMode() end",
+    "title": "Fearless Driver: data-collection mode on/off",
+    "desc": "For unattended data collection with the own AI: after a stop it starts again, a stuck or broken car is repaired at a good road point and the AI drives on to a new random destination (saved setting, default off)"}
 }

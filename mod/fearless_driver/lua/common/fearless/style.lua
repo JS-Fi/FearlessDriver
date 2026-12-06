@@ -127,6 +127,8 @@ M.fearless = {
                        -- inner; docs/v0.4.2-meet-plan.md 8.3): oncomingGap 1.0 stays the fast pass's
   narrowSpare = 0.15,  -- m each side: beside a car holding its lane, an own side narrower than the car
                        -- + 2 this is no meeting room (vown NARROW_SPARE 0.3 for the others)
+  narrowSlowV = 8,     -- m/s: the most speed past an oncoming car on a narrow road whose margins' room falls
+                       -- up to vown NARROW_SLOW_TOL short but whose body physically fits (no stop, q78)
   narrowMeet = 12,     -- m/s: the most speed at a meeting on a narrow two-way road (10.8) whose body
                        -- gap is under 2 narrowSpare (or whose car does not hold its lane)
   meetFreeGap = 0.6,   -- m: body gap at which the meeting cap reaches meetFastV

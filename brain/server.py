@@ -399,5 +399,5 @@ def startup_banner(host: str, port: int) -> str:
     ip_txt = ", ".join(ips) if ips else "unknown (check System Settings > Network)"
     return (
         f"Fearless Driver brain {__version__} listening on {host}:{port} (UDP). "
-        f"Mac LAN IPv4: {ip_txt} -- enter this IP and port {port} in the game console."
+        f"This computer's LAN IPv4: {ip_txt} -- enter this IP and port {port} in the game console."
     )

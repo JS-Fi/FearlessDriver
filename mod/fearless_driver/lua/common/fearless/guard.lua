@@ -821,6 +821,7 @@ function M.check(T, ego, style, opts)
 end
 
 local LEADS = {lead = true, stopped = true, parked = true}
+local LEAD_COS = cos(math.rad(TR.LEAD_DEG))
 
 function M.leadStop(T, path, ego, style, skip, hold)
   if type(T) ~= "table" or type(T.tracks) ~= "table" or type(path) ~= "table" or type(ego) ~= "table" then
@@ -859,8 +860,10 @@ function M.leadStop(T, path, ego, style, skip, hold)
       -- (Codex third review, P1j) a car at an angle: its body (the oriented
       -- rect) against the own body's corridor, not its centre's offset; its
       -- nearest corner along the path is its rear (bodyS)
-      local bodyS
-      if ahead and not within and abs(c.lat) < hwOwn + side + (len + wid) / 2 then
+      local bodyS, bodyGap
+      local still = tr.class ~= "parked" and (tr.cosPsi or 1) > LEAD_COS and not tr.vUnk and not tr.velBad
+        and finite(tr.speed) and tr.speed < TR.STILL_V
+      if ahead and ((still and within) or (not within and abs(c.lat) < hwOwn + side + (len + wid) / 2)) then
         local hx, hy = cos(tr.byaw or 0), sin(tr.byaw or 0)
         local lo, hi
         for k = 1, 4 do
@@ -869,14 +872,16 @@ function M.leadStop(T, path, ego, style, skip, hold)
           lo, hi = min(lo or q.lat, q.lat), max(hi or q.lat, q.lat)
           bodyS = min(bodyS or q.s, q.s)
         end
-        within = lo < hwOwn + side and hi > -(hwOwn + side)
+        -- Use the same footprint for the hold release and the next pick.
+        bodyGap = max(lo, -hi, 0) - hwOwn
+        within = (still and held) or bodyGap < side
         if not within then bodyS = nil end
       end
       if within then
         local pz = select(3, placeAt(path, c.s))
         within = not (finite(tr.z) and abs(tr.z - pz) > M.LEAD_DZ)
       end
-      if within and held then holdGap[id] = abs(c.lat) - ((tr.wid or 1.9) / 2 + hwOwn) end
+      if within and held then holdGap[id] = still and bodyGap or abs(c.lat) - (wid / 2 + hwOwn) end
       if within then
         local hx, hy = cos(tr.byaw or 0), sin(tr.byaw or 0)
         local half = len / 2

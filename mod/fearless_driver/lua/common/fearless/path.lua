@@ -421,6 +421,35 @@ local function apexOffset(src, cr, R)
   return worst
 end
 
+-- (73a, Codex review) the arc's farthest point from the raw route
+-- src[i0..i1]: each sample's perpendicular distance to its nearest segment
+-- (an open leg's line runs on). The road's room c is across the road: at a
+-- two-leg crossing the inset edges' corner lies c / cos(th / 2) out on the
+-- bisector (apexOffset reads it as c), a chamfered corner's nodes are the
+-- road's own centre there.
+local function segDist(px, py, a, b, lo, hi)
+  local ex, ey = b.x - a.x, b.y - a.y
+  local l2 = ex * ex + ey * ey
+  local t = l2 > EPS and clamp(((px - a.x) * ex + (py - a.y) * ey) / l2, lo, hi) or 0
+  return sqrt((px - a.x - t * ex) ^ 2 + (py - a.y - t * ey) ^ 2)
+end
+
+local function apexDist(src, cr, R)
+  local ox, oy, t1x, t1y = arcAt(cr, R)
+  local worst = 0
+  for q = 1, 15 do
+    local qx, qy = arcPoint(cr, ox, oy, t1x, t1y, cr.ath * q / 16)
+    local best = math.huge
+    for j = cr.i0, cr.i1 - 1 do
+      local lo = (cr.x0 and j == cr.i0) and -math.huge or 0
+      local hi = (cr.x1 and j == cr.i1 - 1) and math.huge or 1
+      best = min(best, segDist(qx, qy, src[j], src[j + 1], lo, hi))
+    end
+    worst = max(worst, best)
+  end
+  return worst
+end
+
 -- the raw route's point at 2D arc length lam (fields as resample's)
 local function rawAt(src, cum, lam)
   local m = #src
@@ -594,13 +623,58 @@ local function cornerOf(src, cum, tau, used, cl, inset, apexMax, ca)
       end
     end
   end
+  -- (73a, 0.4.18 log 003251) the road's own radius for the car's limit: the
+  -- largest arc within the room c across the road (apexDist), its room from
+  -- the narrowest node its tangent span reaches (Codex review). The driving
+  -- line's reference arc R above stays (its bounds and windows are tuned to
+  -- it; the solved line rounds it within the bounds); a turn the road can
+  -- hold within kMax gets no record, no stop, no turn_room.
+  -- (Codex re-review) only where the reference arc exists: a raw corner
+  -- keeps its record (no line rounds it for the car)
+  local Rt = R
+  if kMax and R and 1 / R > kMax * (1 + 1e-6) then
+    local function arcR(cc)
+      if cc < ARC_MIN_APEX or rHi < rLo or apexDist(src, crn, max(rLo, 1e-3)) > cc then return nil end
+      if apexDist(src, crn, rHi) <= cc then return rHi end
+      local lo, hi = max(rLo, 1e-3), rHi
+      for _ = 1, 40 do
+        local mid = (lo + hi) / 2
+        if apexDist(src, crn, mid) <= cc then lo = mid else hi = mid end
+      end
+      return lo
+    end
+    local hT, cT = hwMin, c
+    Rt = arcR(cT)
+    for _ = 1, 3 do
+      if not Rt then break end
+      local LR = Rt * tanh
+      local la, lb = cum[f] - (LR - e1), cum[l] + (LR - e2)
+      local hn = hT
+      for j = 1, m do
+        if cum[j] >= la - 1e-6 and cum[j] <= lb + 1e-6 and finite(src[j].hw) then hn = min(hn, src[j].hw) end
+      end
+      -- (and the span's ends, interpolated: a narrow node just beyond them)
+      for _, lam in ipairs({max(la, 0), min(lb, cum[m])}) do
+        local hl = rawAt(src, cum, lam).hw
+        if finite(hl) then hn = min(hn, hl) end
+      end
+      if hn >= hT - 1e-3 then break end
+      hT = hn
+      cT = max(0, hT - inset)
+      if finite(apexMax) then cT = min(cT, apexMax) end
+      Rt = arcR(cT)
+    end
+    -- (never tighter than the reference arc)
+    if R and (not Rt or Rt < R) then Rt = R end
+    crn.Rt = Rt
+  end
   local tw = nil
-  if kMax and (not R or 1 / R > kMax * (1 + 1e-6)) then
+  if kMax and (not Rt or 1 / Rt > kMax * (1 + 1e-6)) then
     local Rk = 1 / kMax
     local Lk = Rk * tanh
     if not (open2 and Lk - e2 > k2) then
       local ok = Rk <= rHi
-      tw = {k = R and 1 / R or math.huge, kMax = kMax, vx = crn.vx, vy = crn.vy, sg = cl.sg, c = c, R = Rk, hw = hwMin,
+      tw = {k = Rt and 1 / Rt or math.huge, kMax = kMax, vx = crn.vx, vy = crn.vy, sg = cl.sg, c = c, R = Rk, hw = hwMin,
         cNeed = ok and apexOffset(src, crn, Rk) or math.huge, d1x = d1x, d1y = d1y, d2x = d2x, d2y = d2y}
       -- the road arc's start (the corner node where it has none): a stop
       -- before a turn whose wide arc is not driven is taken there

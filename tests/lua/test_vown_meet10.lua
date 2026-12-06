@@ -138,6 +138,10 @@ local function run(o)
       if ctl.crawlT and not ctl.stop2T and face < o.faceGap then ctl.stop2T = game.t end
       if ctl.stop2T and FC.speed(game.car) < STILL and not ctl.both then ctl.both = game.t end
       local gap = abs(latO - latOwn) - OWN_W / 2 - b.hw
+      if abs(ahead) < 15 then
+        local own = (latO > 0 and -latOwn or latOwn)
+        r.ownMin = min(r.ownMin or huge, own)
+      end
       if abs(ahead) < OWN_HL + car.len / 2 then r.minGap = min(r.minGap, gap) end
       if prevAhead and prevAhead > 0 and ahead <= 0 and not r.meet then r.meet = {t = game.t, v = v, gap = gap} end
       prevAhead = ahead
@@ -310,6 +314,29 @@ T.test("vown meet10 (2c): hw 2.6, the oncoming car stops nose to nose during the
     "(2c): the sample's decision: " .. tostring(s.decision))
   T.ok(early or (s.standoff_s or 0) >= 2, "(2c): standoff_s >= 2: " .. tostring(s.standoff_s))
   T.eq(s.contact, false, "(2c): the sample's outcome no contact")
+end)
+
+-- (2d) item 69a (6.12.): hw 2.2 (4.4 m), the own car 2.0 m, a 2.1 m car
+-- standing nose to nose at d -1.1 (its near side about 0.0 m): the room by
+-- the hard physical bound fits the car + 0.1 though the margins' room
+-- (2.5 needed) does not -> once both stand it creeps past on its own side
+-- (d > 0 throughout), no contact scrape needed to be tolerated beyond the
+-- bodies' touching limit, no back-off.
+T.test("vown meet10 (2d): hw 2.2, a 2.1 m car standing at d -1.1 nose to nose -> squeezed past on the own side, "
+  .. "d > 0, no back-off", function()
+  local r = run({hw = 2.2, speed = 0, s0 = 12, maxS = 40, ownW = 2.0,
+    car = {id = 25517, len = 5.0, wid = 2.1, offset = -1.1, speed = 0}})
+  report("(2d)", r)
+  io.write(string.format("(2d) ownMin %s hit %s meet %s longest %.1f\n", tostring(r.ownMin), tostring(r.hit),
+    tostring(r.meet and r.meet.t), r.longest))
+  local squeezed = false
+  for _, e in ipairs(r.ns) do squeezed = squeezed or (e.phase == "squeeze" and e.still == true) end
+  T.ok(squeezed, "(2d): the standoff's squeeze on the hard bound was decided")
+  T.eq(r.hit, nil, "(2d): no contact")
+  T.ok(r.meet ~= nil, "(2d): passed it")
+  T.eq(#r.backoff, 0, "(2d): no back-off")
+  T.ok(r.ownMin and r.ownMin > -0.05, "(2d): stayed on the own side (d > 0): " .. tostring(r.ownMin))
+  T.ok(r.longest < 8, string.format("(2d): no long stand: %.1f s", r.longest))
 end)
 
 -- (3) the 0.4.10 game test (beamng_earth_20261204_195933, 19:59:48): a
@@ -866,3 +893,232 @@ T.test("vown self-tune (a): stand_sample's stood_s - moved off uncensored, the r
     T.ok(s.stood_s and abs(s.stood_s - 7) < 0.01, "stood 7 s: " .. tostring(s.stood_s))
   end)
 end)
+
+-- (69b) a parked-class car facing us within the reach is still waited for by
+-- a narrow stop; one standing the own way, or far off, is not.
+T.test("vown meet10 (69b): a narrow stop keeps waiting for a parked car facing us within reach", function()
+  onRun({"traffic", "path", "dims"}, function(st, V)
+    local function holds(tr) return V.narrowHolds(tr) end
+    T.eq(holds({class = "oncoming"}), true, "oncoming held")
+    T.eq(holds({class = "stopped"}), true, "stopped held")
+    T.eq(holds({class = "parked", cosPsi = -1, ds = 12}), true, "parked, facing, 12 m ahead: held")
+    T.eq(holds({class = "parked", cosPsi = 1, ds = 12}), false, "parked the own way: not held")
+    T.eq(holds({class = "parked", cosPsi = -1, ds = V.NARROW_PARK_REACH + 5}), false, "parked, too far: not held")
+    T.eq(holds({class = "parked", cosPsi = -1}), false, "parked, no place: not held")
+    T.eq(holds(nil), false, "no track: not held")
+    st.traffic = {tracks = {[51] = {id = 51, gen = 1, class = "parked", cosPsi = -1, ds = 12}}}
+    T.ok(V.narrowCapFree({s = 0}, {id = 51}) ~= "gone", "the stop is not given up as gone when the class turns parked")
+    st.traffic.tracks[51].cosPsi = 1
+    T.eq(V.narrowCapFree({s = 0}, {id = 51}), "gone", "a parked car standing the own way: gone")
+  end)
+end)
+
+-- (69a) the standoff's squeeze on the hard physical bound: the margins' room
+-- short, the hard room fitting the car + SQUEEZE_HARD_GAP -> released (marked
+-- hard); only in a standoff, and not below the hard need.
+T.test("vown meet10 (69a): a standoff squeezes past on the hard bound's room, not short of it", function()
+  onRun({"traffic", "narrowSqueeze", "narrowPassId", "narrowStop", "narrowWhy", "narrowNote", "boStand", "ev"},
+    function(st, V)
+    local d = {front = 3.7, rear = 0.9, halfWidth = 1.0}
+    local origR, origH, sty0 = V.squeezeRoom, V.squeezeHardRoom, V.style().stuckWait
+    local hard = 2.15
+    V.squeezeRoom, V.squeezeHardRoom = function() return 1.8 end, function() return hard end
+    local ok, err = pcall(function()
+      V.style().stuckWait = 10
+      st.traffic = {tracks = {[51] = {id = 51, gen = 1, stillFor = V.STANDOFF_S + 0.1}}}
+      local ns = {id = 51}
+      st.narrowStop, st.boStand = ns, 0.5
+      T.eq(V.narrowStill({s = 0}, d, ns), false, "no standoff yet: kept")
+      st.boStand = V.STANDOFF_S + 0.1
+      T.eq(V.narrowStill({s = 0}, d, ns), true, "standoff, hard room 2.15 >= 2.1: released")
+      T.eq(st.narrowSqueeze and st.narrowSqueeze.hard, true, "the squeeze marked hard")
+      local ns2 = {id = 51}
+      st.narrowStop, st.narrowSqueeze, hard = ns2, nil, 2.05
+      T.eq(V.narrowStill({s = 0}, d, ns2), false, "hard room 2.05 < 2.1: kept")
+      T.eq(ns2.blocker, true, "the blocker")
+    end)
+    V.squeezeRoom, V.squeezeHardRoom, V.style().stuckWait = origR, origH, sty0
+    if not ok then error(err, 0) end
+  end)
+end)
+
+-- (69c) the standoff's reverse target: the nearest trace point behind whose
+-- room (the fake edge map) fits both bodies + 0.3 and is wider than here;
+-- unknown room is passed over; none within 40 m -> nil.
+T.test("vown meet10 (69c): the standoff's reverse target is the nearest wider spot on the trace", function()
+  onRun({"boTrace", "dims", "edgeMap", "rhd"}, function(st, V)
+    local EDGE = require("fearless/edge")
+    st.dims = {front = 3.7, rear = 0.9, halfWidth = 1.0}
+    local trace = {}
+    for x = 0, 59 do trace[#trace + 1] = {x = x, y = 0, z = 0} end
+    st.boTrace = trace
+    local k = {rx = 59, ry = 0}
+    local function map(wideTo, knownFrom)
+      local m = EDGE.newMap()
+      for x = knownFrom or 0, 59 do
+        local e = x <= wideTo and 2.4 or 1.1
+        EDGE.record(m, x, e, 0, 1, true, nil, x, "L")
+        EDGE.record(m, x, -e, 0, -1, true, nil, x, "R")
+      end
+      return m
+    end
+    local tr = {wid = 2.1}
+    st.edgeMap = map(30)
+    local dist, room = V.boStandoffTarget(k, tr)
+    T.ok(dist and dist >= 30 and dist <= 34, "the wide stretch ends at x 30: target " .. tostring(dist))
+    T.ok(room and room > 4.4, "room found " .. tostring(room))
+    st.edgeMap = map(-1)
+    local d2, why = V.boStandoffTarget(k, tr)
+    T.eq(d2, nil, "no wider spot: no target")
+    T.eq(why, "no_room", "the reason")
+    st.edgeMap = map(10)
+    d2, why = V.boStandoffTarget(k, tr)
+    T.eq(d2, nil, "a wider spot beyond 40 m: no target")
+    st.edgeMap = map(30, 20)
+    d2 = V.boStandoffTarget(k, tr)
+    T.ok(d2 == nil or d2 >= 30, "unknown room behind x 20 is passed over: " .. tostring(d2))
+  end)
+end)
+
+-- (0.4.19 review) the standoff target probes the whole body: a spot whose rear axle is in the wide stretch but
+-- whose nose is still in the narrow part ahead of it is no target.
+T.test("vown meet10 (69c review): the standoff's target has the nose in the wide stretch too", function()
+  onRun({"boTrace", "dims", "edgeMap", "rhd"}, function(st, V)
+    local EDGE = require("fearless/edge")
+    st.dims = {front = 3.7, rear = 0.9, halfWidth = 1.0}
+    local trace = {}
+    for x = 0, 59 do trace[#trace + 1] = {x = x, y = 0, z = 0} end
+    st.boTrace = trace
+    local m = EDGE.newMap()
+    for x = 0, 59 do
+      local e = x <= 30 and 2.4 or 1.1
+      EDGE.record(m, x, e, 0, 1, true, nil, x, "L")
+      EDGE.record(m, x, -e, 0, -1, true, nil, x, "R")
+    end
+    st.edgeMap = m
+    local dist = V.boStandoffTarget({rx = 59, ry = 0}, {wid = 2.1})
+    -- (a room reads the widest edge within BO.SO_AT = 2 m along the road: the old probes, 0 / 1.15 / 2.3 m ahead of
+    -- the rear axle, took the axle at x 29, the nose at 32.7 reading the wide stretch's end 2.7 m behind it)
+    T.ok(dist ~= nil, "a target is found")
+    T.ok(dist and dist >= 31, "the nose 3.7 m ahead of the axle is probed too: target " .. tostring(dist))
+  end)
+end)
+
+-- (0.4.19 review) a standoff's reverse is not cut off by the short back-off's BACK_S: the time scales with the way.
+T.test("vown meet10 (69c review): a 30 m standoff reverse ends done, not time; the short back-off keeps BACK_S", function()
+  onRun({"traffic", "mode", "man", "crossStop", "pass", "t"}, function(st, V)
+    local names = {"boRearTraffic", "boTraceProj", "boEmerg", "boAStop", "boGrade", "boStop", "boRays"}
+    local orig = {}
+    for _, n in ipairs(names) do orig[n] = V[n] end
+    local why = nil
+    V.boRearTraffic = function() return nil end
+    V.boTraceProj = function() return 10, 0 end
+    V.boEmerg = function() return false end
+    V.boAStop = function() return 2 end
+    V.boGrade = function() return 0 end
+    V.boStop = function(_, _, w) why = why or w end
+    V.boRays = function() return true end
+    local ok, err = pcall(function()
+      st.mode, st.man, st.crossStop, st.pass = "drive", nil, nil, nil
+      st.traffic = {tracks = {[51] = {id = 51, gen = 1, speed = 0}}}
+      local function run(so, back)
+        why = nil
+        st.t = 100
+        local bo = {id = 51, d = 30, back = back, t0 = 100 - 20, gmode = "x", phase = "back", so = so}
+        V.boChecks({}, {u = -1}, {}, bo, "x", -1, false, 0.5, 0.02, 0)
+        return why
+      end
+      T.eq(run(true, 29.95), "done", "a standoff 20 s into a 30 m reverse, there: done")
+      T.eq(run(nil, 5), "time", "the short back-off's 20 s: time")
+      T.eq(run(true, 5), nil, "a standoff 20 s into a 30 m reverse, on its way: no stop")
+      st.t = 100
+      local bo = {id = 51, d = 30, back = 5, t0 = 100 - 46, gmode = "x", phase = "back", so = true}
+      why = nil
+      V.boChecks({}, {u = -1}, {}, bo, "x", -1, false, 0.5, 0.02, 0)
+      T.eq(why, "time", "a standoff past BACK_S + d / V (45 s): time")
+    end)
+    for _, n in ipairs(names) do V[n] = orig[n] end
+    if not ok then error(err, 0) end
+  end)
+end)
+
+-- (0.4.19 review) a standoff reverses to a wider spot behind: the shoulder ahead is no gate; the short back-off's
+-- stays.
+T.test("vown meet10 (69c review): a standoff starts its reverse though the shoulder check fails; the short back-off does not",
+  function()
+  onRun({"traffic", "narrowStop", "boStand", "boEdge", "boOnc", "mode", "man", "pass", "crossStop", "vehBrake", "bo",
+    "boRet", "boFwdNeed", "t"}, function(st, V)
+    local names = {"boRetry", "boFace", "boShoulderAt", "boTraceProj", "boStandoffTarget", "boAStop", "boGrade",
+      "boRearTraffic", "boRays", "boGmode", "boEmerg", "boSkip"}
+    local orig = {}
+    for _, n in ipairs(names) do orig[n] = V[n] end
+    local skip, shCalls = nil, 0
+    V.boRetry = function() return 51, "edge", false end
+    V.boFace = function() return 5 end
+    V.boShoulderAt = function() shCalls = shCalls + 1 return false, "shoulder" end
+    V.boTraceProj = function() return 40, 0 end
+    V.boStandoffTarget = function() return 20, 3 end
+    V.boAStop = function() return 2 end
+    V.boGrade = function() return 0 end
+    V.boRearTraffic = function() return nil end
+    V.boRays = function() return true end
+    V.boGmode = function() return "x" end
+    V.boEmerg = function() return false end
+    V.boSkip = function(_, _, w) skip = w end
+    local ok, err = pcall(function()
+      local sent = {}
+      local c = {send = function(_, _, rec) sent[#sent + 1] = rec end}
+      local function decide(standoff)
+        skip, shCalls, sent, st.bo = nil, 0, {}, nil
+        st.t, st.mode, st.man, st.pass, st.crossStop, st.vehBrake, st.boFwdNeed = 100, "drive", nil, nil, nil, nil, nil
+        st.traffic = {tracks = {[51] = {id = 51, gen = 1, speed = 0, cosPsi = -1}}}
+        st.narrowStop = {id = 51, standoff = standoff and {} or nil, blocker = standoff or nil}
+        st.boEdge = {id = 51, reason = "edge", gen = 1, t0 = 90}
+        st.boOnc = {id = 51, gen = 1, t0 = 90}
+        st.boStand = 5
+        V.boDecide(c, {speed = 0, u = 0}, {}, 0.1, 0)
+      end
+      decide(true)
+      T.eq(skip, nil, "a standoff: not skipped")
+      T.ok(st.bo ~= nil and st.bo.so == true, "the standoff's reverse starts")
+      T.eq(shCalls, 0, "the shoulder not asked")
+      decide(false)
+      T.eq(skip, "no_way:shoulder", "the short back-off: the shoulder still gates")
+      T.eq(st.bo, nil, "no back-off")
+    end)
+    for _, n in ipairs(names) do V[n] = orig[n] end
+    if not ok then error(err, 0) end
+  end)
+end)
+
+-- (0.4.19 review) VEH.squeezeHardRoom: an own kerb nearer than the half width (line clamps hl to 0, the negative
+-- room is in p.fxR / p.fxL) bounds the room, as VEH.narrowRoom's fx.
+T.test("vown meet10 (69a review): the hard room reads a kerb nearer than the half width (negative fx)", function()
+  onRun({"path", "rhd"}, function(st, V)
+    local d = {front = 3.7, rear = 0.9, halfWidth = 1.0}
+    local pr = {s = 0}
+    local tr = {d = -2.5, len = 4.5, wid = 2.0, ds = 5, dpsi = 0}
+    local function room(sample)
+      st.path = {pts = {sample}}
+      return V.squeezeHardRoom(pr, d, tr)
+    end
+    for _, rhd in ipairs({false, true}) do
+      st.rhd = rhd
+      tr.d = rhd and 2.5 or -2.5 -- (the oncoming car's side of the route)
+      local hl, fx = rhd and "hlL" or "hlR", rhd and "fxL" or "fxR"
+      local base = {s = 0, narrow = true, hw = 3, [hl] = 0}
+      local plain = room(base)
+      local kerb = room({s = 0, narrow = true, hw = 3, [hl] = 0, [fx] = -0.8})
+      T.ok(plain ~= nil and kerb ~= nil, "a room read (rhd " .. tostring(rhd) .. ")")
+      T.near(plain - kerb, 0.8, 1e-9, "the negative fx lowers the room by 0.8 (rhd " .. tostring(rhd) .. ")")
+      local widened = room({s = 0, narrow = true, hw = 3, [hl] = 0, [fx] = -0.8, mwide = true})
+      T.near(widened, plain, 1e-9, "not on a sample widened onto a probed shoulder")
+      local pos = room({s = 0, narrow = true, hw = 3, [hl] = 0, [fx] = 0.5})
+      T.near(pos, plain, 1e-9, "a positive fx changes nothing")
+      -- (a 2.0 m car needs 2.0 + SQUEEZE_HARD_GAP)
+      local need = 2 * d.halfWidth + V.SQUEEZE_HARD_GAP
+      T.ok(plain >= need and kerb < need, string.format("plain %.2f fits %.2f, with the kerb %.2f does not", plain, need, kerb))
+    end
+  end)
+end)
+

@@ -999,6 +999,25 @@ do
     T.ok(k1 < k0, "the line's sharpest k is lower")
   end)
 
+  -- (73a, 0.4.18 log 003251) the car's limit is checked against the road's
+  -- own arc: its apex within the room h across both legs (h / cos 45 out on
+  -- the bisector), not h on it (k 1.4x too high: bends parked as turn_room);
+  -- the line's reference arc stays
+  T.test("turn record: a 90 deg corner's k for the car's limit is the arc within h across both legs", function()
+    local h = 2.9 - INSET
+    local kT = (1 - math.cos(math.pi / 4)) / h
+    local function turns(kMax)
+      local p = build(jNodes(false), {inset = INSET, kMax = kMax})
+      return p, p.turns
+    end
+    local p1, t1 = turns(kT * 1.1)
+    T.ok(t1 == nil or #t1 == 0, "the road's arc within kMax: no record")
+    T.near(p1.corners[1].R, h / (1 / math.cos(math.pi / 4) - 1), 0.05, "the line's reference arc unchanged")
+    local _, t2 = turns(kT * 0.9)
+    T.ok(t2 and t2[1] ~= nil, "a sharper limit: the record")
+    if t2 and t2[1] then T.near(t2[1].k, kT, 0.005, string.format("its k %.3f (across the legs)", t2[1].k)) end
+  end)
+
   T.test("junction mouth: a bad edge record at the mouth (no_ground) keeps today's arc", function()
     local plain = build(jNodes(false), {inset = INSET})
     local map = EDGE.newMap()

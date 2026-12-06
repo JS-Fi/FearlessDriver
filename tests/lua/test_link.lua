@@ -173,7 +173,7 @@ T.test("link: hello with mod/game version, vehicle and t_game; nothing else befo
   T.eq(h.v, 0, "protocol v0")
   T.eq(h.seq, 1, "hello is seq 1")
   T.ok(type(h.session) == "string" and h.session:match("^link_%d+_%d+_%d+$"), "session id link_<ts>_<rnd>: " .. tostring(h.session))
-  T.eq(h.mod_version, "0.4.16", "mod_version")
+  T.eq(h.mod_version, "0.4.20", "mod_version")
   T.eq(h.game_version, "0.40.0.0", "game_version")
   T.eq(h.vehicle.model, "etk800", "vehicle model")
   T.eq(h.vehicle.config, "vehicles/etk800/854t_A.pc", "vehicle config")

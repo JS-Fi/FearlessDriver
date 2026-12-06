@@ -76,7 +76,7 @@ local function screenHas(game, text)
 end
 
 local DEFAULTS = {driver = "own", aggression = 0.6, cap = 1.0, obstacles = true, evasion = true, showLine = false,
-  line = "full"}
+  line = "full", dataMode = false}
 
 -- Settings file -------------------------------------------------------------------
 
@@ -89,17 +89,17 @@ end)
 
 T.test("menu settings: a saved file is restored silently", function()
   local file = {version = 1, driver = "game", aggression = 0.8, cap = 0.7, obstacles = false, evasion = false,
-    showLine = true, line = "centre"}
+    showLine = true, line = "centre", dataMode = true}
   local game = newGame({settings = file})
   T.deepEq(main(game).getSettings(), {driver = "game", aggression = 0.8, cap = 0.7, obstacles = false,
-    evasion = false, showLine = true, line = "centre"}, "restored")
+    evasion = false, showLine = true, line = "centre", dataMode = true}, "restored")
   T.eq(#game.screen, 0, "no notices for a restore")
   T.eq(game.files[PATH], json.encode(file), "the file is not rewritten at load")
 end)
 
 T.test("menu settings: invalid values are skipped and logged, out-of-range ones clamped", function()
   local game = newGame({settings = {driver = "bus", aggression = "fast", cap = 0.2, obstacles = "yes", evasion = 0,
-    showLine = 1, line = "left"}})
+    showLine = 1, line = "left", dataMode = "on"}})
   local s = main(game).getSettings()
   T.eq(s.driver, "own", "unknown driver skipped")
   T.eq(s.aggression, 0.6, "text aggression skipped")
@@ -108,11 +108,12 @@ T.test("menu settings: invalid values are skipped and logged, out-of-range ones 
   T.eq(s.evasion, true, "non-boolean evasion skipped")
   T.eq(s.showLine, false, "non-boolean showLine skipped")
   T.eq(s.line, "full", "unknown line skipped")
+  T.eq(s.dataMode, false, "non-boolean dataMode skipped")
   local warned = 0
   for _, l in ipairs(game.logs) do
     if l.level == "W" and l.msg:find(PATH, 1, true) then warned = warned + 1 end
   end
-  T.eq(warned, 6, "six invalid values logged")
+  T.eq(warned, 7, "seven invalid values logged")
 end)
 
 T.test("menu settings: a broken file keeps the defaults", function()
@@ -136,11 +137,12 @@ T.test("menu settings: every change is written, also from the aggression keys; a
   M.setEvasion(false)
   M.setShowLine(true)
   M.setLine("centre")
+  M.toggleDataMode()
   T.deepEq(saved(game), {version = 1, driver = "game", aggression = 0.7, cap = 0.8, obstacles = false,
-    evasion = false, showLine = true, line = "centre"}, "all fields")
+    evasion = false, showLine = true, line = "centre", dataMode = true}, "all fields")
   local again = newGame({settings = saved(game)})
   T.deepEq(main(again).getSettings(), {driver = "game", aggression = 0.7, cap = 0.8, obstacles = false,
-    evasion = false, showLine = true, line = "centre"}, "the next session restores them")
+    evasion = false, showLine = true, line = "centre", dataMode = true}, "the next session restores them")
 end)
 
 T.test("menu settings: a failing write is logged, the change still applies", function()

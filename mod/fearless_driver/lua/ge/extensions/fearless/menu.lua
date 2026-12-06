@@ -57,7 +57,8 @@ local function loadSettings()
   local ok, t = pcall(jr, SETTINGS_PATH)
   if not ok or type(t) ~= "table" then return false end
   local setters = {driver = m.setDriver, aggression = m.setAggression, cap = m.setCap,
-    obstacles = m.setObstacles, evasion = m.setEvasion, showLine = m.setShowLine, line = m.setLine}
+    obstacles = m.setObstacles, evasion = m.setEvasion, showLine = m.setShowLine, line = m.setLine,
+    dataMode = m.setDataMode}
   for key, set in pairs(setters) do
     if t[key] ~= nil and not set(t[key], true) then
       logMsg("W", SETTINGS_PATH .. ": invalid " .. key .. " skipped")
@@ -73,7 +74,7 @@ function M.save()
   if type(jw) ~= "function" or not m then return false end
   local s = m.getSettings()
   local data = {version = SETTINGS_VERSION, driver = s.driver, aggression = s.aggression, cap = s.cap,
-    obstacles = s.obstacles, evasion = s.evasion, showLine = s.showLine, line = s.line}
+    obstacles = s.obstacles, evasion = s.evasion, showLine = s.showLine, line = s.line, dataMode = s.dataMode}
   local ok, res = pcall(jw, SETTINGS_PATH, data, true)
   if not ok or res == false then
     logMsg("E", "cannot write " .. SETTINGS_PATH .. ": " .. tostring(res))

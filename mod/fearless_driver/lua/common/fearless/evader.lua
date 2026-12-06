@@ -318,15 +318,24 @@ local function constraintFor(ctx, probe, c)
     local dev = devOn(ctx.win, sF)
     shoulderMax = (passLeft and -(c.lo + dev) or (c.hi + dev)) - half - margin
   end
+  local crawl = ctx.obs.crawl and ctx.crawlV
   local cons, why = CN.make(ctx.win, {id = ctx.obs.id, side = passLeft and "left" or "right", sFront = sF,
     sBack = sB, runs = runs, far = #far > 0 and far or nil, v = ctx.v, shoulder = c.shoulder,
-    shoulderMax = shoulderMax, margin = sq and sq.gap or pm, vCap = sq and sq.v or nil,
+    shoulderMax = shoulderMax, margin = ctx.obs.queueSqueeze and ctx.sideGap or sq and sq.gap or pm,
+    vCap = crawl or ctx.obs.queueSqueeze and ctx.squeeze and ctx.squeeze.v or sq and sq.v or nil,
     edge = not sq and pm and finite(ctx.obs.edge) and ctx.obs.edge or nil})
   -- the evasion corridor reaches back to the car's place at the decision
   -- (cons.apply c.from): a line left wide by the previous pass may turn
   -- from where the car is; the ground probe covers the line from the car
   if cons and type(ctx.pose) == "table" and finite(ctx.pose.x) and finite(ctx.pose.y) then
     cons.from = {x = ctx.pose.x, y = ctx.pose.y}
+  end
+  if cons and ctx.obs.queueSqueeze then cons.queueSqueeze, cons.wideRight = true, c.wideRight end
+  if cons and crawl then
+    cons.crawl, cons.kerbProbe = true, c.shoulder
+    -- Reserve the centre margin in the solve. The yawed body's corners
+    -- can use the rest of the gap if the swept ground probe clears it.
+    if shoulderMax then cons.shoulderEdge = shoulderMax + half + margin end
   end
   return cons, why
 end
@@ -469,6 +478,7 @@ end
 -- A side opened with no road room (cons kerbProbe) adds the low kerb chords
 -- (probe KERB_H): its own kind (PF fix 2).
 local function probeKind(c, cons)
+  if cons and cons.queueSqueeze then return cons.wideRight and "queue_wide" or "queue" end
   if not (c and c.shoulder) then return "road" end
   return "shoulder:" .. tostring(CN.SWEPT_PAD) .. (cons and cons.kerbProbe and ":kerb" or "")
 end
@@ -476,7 +486,8 @@ end
 -- io.probe's opts for candidate c (its constraint cons).
 local function probeOpts(c, cons)
   if not (c and c.shoulder) then return {refStep = M.REF_STEP} end
-  return {swept = CN.SWEPT_PAD, kerb = cons and cons.kerbProbe == true or nil}
+  return {swept = CN.SWEPT_PAD, kerb = cons and cons.kerbProbe == true or nil,
+    scanSwept = cons and cons.crawl or nil}
 end
 
 -- The distance cache entry e's corridor moved along win to cons (front and
@@ -755,8 +766,10 @@ local function fail(ev, ctx, io, reason)
     -- fearless/probe groundResult at; 0.4.8 fix M)
     -- (0.4.8 Codex fix 3) only with the reason of the candidate it came from (cur.groundWhy): a later
     -- candidate's other reject (e.g. "blocked") no longer carries an earlier one's height sample
-    local g = cur.groundWhy == reason and cur.groundInfo or nil
+    local g, hit = cur.groundWhy == reason and cur.groundInfo or nil, cur.scanHit
     send(io, {phase = "reject", id = cur.id, win = ctx.seq, reason = reason, attempt = cur.attempt,
+      hit = hit and {s = round2(hit.s + (cur.scanStart or M.COMMIT_MARGIN)), lat = round2(hit.lat), h = round2(hit.h)}
+        or nil,
       reasons = rs, retry = cur.retry, edge_s = e and round2(e.s), edge_lat = e and round2(e.lat),
       edge_allow = e and round2(e.allow), empty_cand = m and m.cand, empty_i = m and m.i,
       empty_s = m and round2(m.s), empty_lo = m and round2(m.lo), empty_hi = m and round2(m.hi),
@@ -847,6 +860,7 @@ end
 -- its squeeze (ctx.squeeze) and, when its gap reaches beyond the road edge
 -- on its side (the probe's shoulder cells), its shoulder candidate.
 local function addTwins(cur, ctx, probe, work, c, reason)
+  if ctx.obs.queueSqueeze then return end
   if not M.TWIN_FAIL[reason] then return end
   if not c.squeeze and squeezeOf(ctx) then addCand(cur, ctx, probe, work, twin(c, "squeeze")) end
   if not c.shoulder then
@@ -866,11 +880,12 @@ local function planBegin(ev, ctx, probe)
   -- an overtake: its own margin to the passed cars and none at the road's
   -- edge (the line's bounds keep the body on the road there)
   local pm = passMarginOf(ctx)
-  local cands = EV.candidates(gaps, {halfWidth = half, hw = hw, hwL = hwL, hwR = hwR, lat0 = 0, margin = pm,
-    edgeMargin = pm and 0 or nil})
+  local cands = EV.candidates(gaps, {halfWidth = half, hw = hw, hwL = hwL, hwR = hwR, lat0 = 0,
+    margin = ctx.obs.queueSqueeze and ctx.sideGap or pm,
+    edgeMargin = pm and 0 or ctx.obs.queueSqueeze and EV.MARGIN or nil})
   -- a squeeze (ctx.squeeze): a gap too narrow for EV.MARGIN with the squeeze's margin
   local sq = squeezeOf(ctx)
-  if sq then
+  if sq and not ctx.obs.queueSqueeze then
     local wide = {}
     for _, c in ipairs(cands) do wide[gapKey(c)] = true end
     for _, c in ipairs(EV.candidates(gaps, {halfWidth = half, hw = hw, hwL = hwL, hwR = hwR, lat0 = 0,
@@ -887,8 +902,14 @@ local function planBegin(ev, ctx, probe)
   local pts = CN.localPts(ctx.win.srcPts, ctx.win, ctx.sCar, reach)
   local work = {i = 0, cands = {}, sols = {}, queue = 0, reason = pts and "no_gap" or "local", pts = pts,
     hwL = hwL, hwR = hwR, tried = {}}
-  cur.why, cur.groundInfo, cur.groundWhy = {}, nil, nil
-  for _, c in ipairs(pts and cands or {}) do addCand(cur, ctx, probe, work, c) end
+  cur.why, cur.groundInfo, cur.groundWhy = cur.why or {}, nil, nil
+  local own = ownRun(probe)
+  for _, c in ipairs(pts and cands or {}) do
+    if not ctx.obs.queueSqueeze or (not c.shoulder and c.lo + c.hi > own.lo + own.hi) then
+      c.wideRight = cur.wideRight
+      addCand(cur, ctx, probe, work, c)
+    end
+  end
   cur.work, cur.ms, cur.frameMs = work, 0, 0
 end
 
@@ -905,8 +926,10 @@ local function planSolve(cur, ctx, work, probe)
     if path then
       local sF = P.project(path, cons.front.x, cons.front.y).s
       local sB = P.project(path, cons.back.x, cons.back.y).s
-      local line, len = probeLine(path, carS(ctx, path) + M.COMMIT_MARGIN, probeEnd(path, sB, ctx.car, cons))
+      local start = carS(ctx, path) + (cons.crawl and 0 or M.COMMIT_MARGIN)
+      local line, len = probeLine(path, start, probeEnd(path, sB, ctx.car, cons))
       if line then
+        if cons.crawl and c.shoulder and ctx.sweep then ctx.sweep(line) end
         work.queue = work.queue + len * (c.shoulder and M.RAYS_PER_M_SWEPT or M.RAYS_PER_M)
         -- a squeeze's speed cap (cons vCap) on the solution's profile and envelope
         local popts = ctx.popts(c.shoulder)
@@ -1045,7 +1068,9 @@ local function planFinish(ev, ctx, io, probe)
     -- sidestep within a few metres failed "edge" on every retry)
     if not ok and failed == "edge" then
       if type(info) == "table" then cur.edgeInfo = info end
-      if not sl.c.squeeze and squeezeOf(ctx) then addCand(cur, ctx, probe, work, twin(sl.c, "squeeze")) end
+      if not ctx.obs.queueSqueeze and not sl.c.squeeze and squeezeOf(ctx) then
+        addCand(cur, ctx, probe, work, twin(sl.c, "squeeze"))
+      end
     end
     if ok then
       local po = {}
@@ -1091,13 +1116,15 @@ local function planFinish(ev, ctx, io, probe)
   end
   for _, sl in ipairs(list) do
     local shift, e, nB
-    sl.cached, shift, e, nB = cachedResult(cur.cache, sl.line, probeKind(sl.c, sl.cons), cur.retry and sl or nil,
-      ctx.win, sNear, ctx.divDist and divOk or nil)
+    if not sl.cons.crawl then
+      sl.cached, shift, e, nB = cachedResult(cur.cache, sl.line, probeKind(sl.c, sl.cons), cur.retry and sl or nil,
+        ctx.win, sNear, ctx.divDist and divOk or nil)
+    end
     if shift then sl.shift, sl.shiftAge = shift, e and e.at and (ev.clock or 0) - e.at or nil end
     sl.between = nB
     -- (0.4.6 L part 4) the new solve only farther out than a moved probed
     -- line: that line itself (M.lineShift), validated as any line
-    if not sl.cached and cur.retry and not sl.lastResort and probeKind(sl.c, sl.cons) == "road" then
+    if not sl.cons.crawl and not sl.cached and cur.retry and not sl.lastResort and probeKind(sl.c, sl.cons) == "road" then
       shiftLine(ev, ctx, cur, sl, sNear, react, ctx.divDist and divOk or nil)
     end
     -- a line taken moved along the road probes itself meanwhile (one at a
@@ -1107,12 +1134,13 @@ local function planFinish(ev, ctx, io, probe)
       M.bgProbe(ev, io, cur.id, cur.cache, sl)
     end
     if sl.cached then
-      if sl.cached.ok then
+      if sl.cached.ok or (ctx.obs.queueSqueeze and sl.cached.reason == "blocked") then
         probed[#probed + 1] = sl
       else
         reason = sl.cached.reason or "ground"
         -- (0.4.8 Codex fix 3) the sample kept with its own candidate and reason, none carried over
         cur.groundInfo, cur.groundWhy = sl.cached.at, reason
+        if sl.cached.hit and (not cur.scanHit or sl.cached.hit.s < cur.scanHit.s) then cur.scanHit = sl.cached.hit end
         why(cur, sl.c, reason)
       end
     else
@@ -1159,6 +1187,12 @@ local function plan(ev, ctx, io, probe)
   local cur = ev.cur
   local t0 = os.clock()
   local res = nil
+  -- Synthetic pass runs are relative to their original window. Solve and
+  -- probe that corridor; commitOrReplan still checks the live window.
+  if ctx.probeWin and ctx.probeWin ~= ctx.win then
+    ctx.win = ctx.probeWin
+    ctx.sCar = P.project(ctx.win, ctx.pose.x, ctx.pose.y, nil, ctx.pose.z).s
+  end
   if not cur.work then
     -- the begin's frame solves nothing (its local window costs a few ms)
     planBegin(ev, ctx, probe)
@@ -1195,9 +1229,17 @@ local function commitOrReplan(ev, ctx, io, probe, sl)
   if not (ok or lastResort) then return false, "late" end
   -- the solution against the driving path at the car (both anchored to it
   -- while the car drives on; apart once the car stood still for long)
-  local latSol = P.project(sl.path, ctx.pose.x, ctx.pose.y).lat
-  local latWin = P.project(ctx.win, ctx.pose.x, ctx.pose.y).lat
-  if abs(latSol - latWin) > M.COMMIT_LAT then return fail(ev, ctx, io, "moved") end
+  local pose = ctx.pose
+  local onSol = P.project(sl.path, pose.x, pose.y)
+  if sl.cons.crawl then
+    if not (ctx.obs.crawl and ctx.crawlV and onSol.dist <= M.COMMIT_LAT
+      and pose.fx * onSol.tx + pose.fy * onSol.ty >= math.cos(math.rad(45))
+      and P.project(sl.path, sl.line[1].x, sl.line[1].y).s <= s + M.COMMIT_LAT) then
+      return false, "moved"
+    end
+  elseif abs(onSol.lat - P.project(ctx.win, pose.x, pose.y).lat) > M.COMMIT_LAT then
+    return fail(ev, ctx, io, "moved")
+  end
   -- the caller's acceptance (10.4: the oncoming lane's reservation and sight)
   if ctx.accept then
     local po = {}
@@ -1351,8 +1393,10 @@ local function step(ev, ctx, io)
         if res and res.state == "probing" then return nil end
         res = res or {state = "done", ok = false, reason = "ground"}
         cd.cached = res
-        remember(cur.cache, {line = cd.line, res = res, kind = probeKind(cd.c, cd.cons),
-          front = cd.cons and cd.cons.front, back = cd.cons and cd.cons.back, off = cd.c and cd.c.off}, ev.clock)
+        if not cd.cons.crawl then
+          remember(cur.cache, {line = cd.line, res = res, kind = probeKind(cd.c, cd.cons),
+            front = cd.cons.front, back = cd.cons.back, off = cd.c.off}, ev.clock)
+        end
       end
       -- (accepted once after a quick retry: asked again once CONFIRM_T has passed)
       if res.ok and cd.okAt and (ev.clock or 0) < cd.okAt + M.CONFIRM_T - 1e-9 then return nil end
@@ -1367,8 +1411,17 @@ local function step(ev, ctx, io)
       else
         cd.rejected, cur.reason = true, res.reason or "ground"
         cur.groundInfo, cur.groundWhy = res.at, cur.reason
+        if res.hit and (not cur.scanHit or res.hit.s < cur.scanHit.s) then
+          cur.scanHit = res.hit
+          cur.scanStart = cd.cons.crawl and 0 or M.COMMIT_MARGIN
+        end
       end
       why(cur, cd.c, cur.reason)
+      if not res.ok and res.reason == "blocked" and ctx.obs.queueSqueeze and not cur.wideRight then
+        cancelAll(ev, io)
+        cur.cands, cur.wideRight = nil, true
+        return nil
+      end
     end
   end
   return fail(ev, ctx, io, cur.reason)

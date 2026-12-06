@@ -10,8 +10,12 @@ While the customer drives by hand the mod logs ``w_*`` records (run_id false):
 finds the human overtakes in them, pairs each with the verdict just before the
 player committed, and lists the chances the AI saw but the player did not take.
 Overtakes that ended in a crash (a telemetry damage jump, a reset, a speed collapse
-beside a car), passes on the right and passes of a standing lead are marked and left
+beside a car), nearside undertakes (passed on the near edge side of the lead without crossing the
+divider) and passes of a standing lead are marked and left
 out of the clean count the summary gives (the AI's tries are counted among the clean).
+The traffic side is not logged: it is inferred per file from where the oncoming cars
+(``dir`` oncoming) sit across the road against the own-direction ones (the lateral ``d`` is
+positive to the right of the divider); without both in the log, right-hand traffic is assumed.
 Each overtake's line prints the paired verdict's ``slack`` (s): how much the
 oncoming cars' arrival could shift before the reservation check's answer
 changes (> 0 the margin of a free lane, < 0 how far a refusal failed by; "-"
@@ -27,6 +31,7 @@ from bisect import bisect_right
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from statistics import median
 from pathlib import Path
 from typing import Any
 
@@ -45,7 +50,8 @@ DAMAGE_JUMP = 500.0     # a telemetry damage rise of this between two samples is
 COLLAPSE_DV = 8.0       # a speed loss of this (m/s) within COLLAPSE_DT_S ...
 COLLAPSE_DT_S = 0.5
 COLLAPSE_NEAR_M = 5.0   # ... with a car this close is a hit
-RIGHT_DIFF_M = 1.0      # the own car this far right of the lead (d) without crossing the divider: on the right
+RIGHT_DIFF_M = 1.0      # the own car this far towards the near edge of the lead (d) without crossing the divider: nearside
+SIDE_MIN_CARS = 5       # tracked cars of each direction needed to infer the traffic side of a log
 BEHIND_MAX_M = 40.0     # the lead first seen behind further than this was not just passed (a reset moved the car)
 STANDING_V = 2.0        # a lead slower than this (m/s) at the crossing is a standing car
 
@@ -59,14 +65,14 @@ class Overtake:
     pair: dict[str, Any]
     first_pass_t: float | None  # first "pass" verdict of L at or before t_cross
     pair_found: bool = True
-    side: str = "left"          # "right": passed on the right without crossing the divider (an undertake)
+    side: str = "far"           # "near": passed on the nearside (own-lane edge) without crossing the divider (an undertake)
     standing: bool = False      # the lead stood (or crawled) at the crossing
     crash: str | None = None    # why the overtake ended in a crash (damage / reset / collapse), else None
 
     @property
     def clean(self) -> bool:
         """A lane overtake of a moving car that ended without a crash."""
-        return self.crash is None and self.side == "left" and not self.standing
+        return self.crash is None and self.side == "far" and not self.standing
 
 
 @dataclass
@@ -199,12 +205,31 @@ def _episodes(passes: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
     return eps
 
 
-def _crossing(p: dict[str, Any]) -> bool | None:
-    """Is the own car across the divider at this verdict? ``dOwn`` (the own car's distance
-    to the divider, < 0 across) is the truth: ``across`` is the lead's side and is also
-    < 0 while the player merely hugs the centre line. None without dOwn."""
+def traffic_side(cars_recs: list[dict[str, Any]]) -> float:
+    """+1 right-hand traffic (the own lane is at d > 0), -1 left-hand traffic, inferred from
+    the median lateral ``d`` of the tracked same-direction cars against the oncoming ones
+    (the vehicle Lua does not log its ``rhd`` flag). +1 when either is too rare to tell."""
+    same: list[float] = []
+    onc: list[float] = []
+    for rec in cars_recs:
+        for c in rec.get("cars") or []:
+            d = _num(c.get("d")) if isinstance(c, dict) and c.get("class") != "off" else None
+            if d is not None and c.get("dir") == "same":
+                same.append(d)
+            elif d is not None and c.get("dir") == "oncoming":
+                onc.append(d)
+    if len(same) < SIDE_MIN_CARS or len(onc) < SIDE_MIN_CARS:
+        return 1.0
+    return -1.0 if median(same) < median(onc) else 1.0
+
+
+def _crossing(p: dict[str, Any], sign: float = 1.0) -> bool | None:
+    """Is the own car across the divider at this verdict? ``dOwn`` (the own car's lateral
+    position, positive right of the divider; ``sign`` the own side, +1 right-hand traffic)
+    is the truth: ``across`` is the lead's side and is also < 0 while the player merely
+    hugs the centre line. None without dOwn."""
     d = _num(p.get("dOwn"))
-    return None if d is None else d < 0
+    return None if d is None else d * sign < 0
 
 
 def _stretch_start(upto: list[dict[str, Any]], test: Any) -> float | None:
@@ -228,11 +253,12 @@ def _own_minus_lead_d(rec: dict[str, Any], lead: str) -> float | None:
 
 
 def _overtake_of(watch: str, lead: str, ep: list[dict[str, Any]], cars: list[dict[str, Any]],
-                 t_next: float | None = None, resets: list[float] | None = None) -> Overtake | None:
+                 t_next: float | None = None, resets: list[float] | None = None, sign: float = 1.0) -> Overtake | None:
     """The overtake closing an episode: L seen behind after it, before the lead's
     next episode begins (``t_next``: a behind sighting closes at most one) and before
     the first reset of the car after the episode began (``resets``: after a reset the
-    car stands elsewhere and everything is "behind" it)."""
+    car stands elsewhere and everything is "behind" it). ``sign``: the own side of the road
+    (+1 right-hand traffic, -1 left-hand)."""
     t_first, t_last = ep[0]["_t"], ep[-1]["_t"]
     t_reset = min((r for r in resets or [] if r > t_first), default=None)
     t_behind = None
@@ -253,10 +279,10 @@ def _overtake_of(watch: str, lead: str, ep: list[dict[str, Any]], cars: list[dic
         return None
     # the crossing: the start of the last stretch with the own car across the divider
     # (dOwn < 0) before the sighting (an earlier one back into the lane was not this
-    # overtake). Without one (old logs, a pass on the right) the lead's ``across`` < 0
+    # overtake). Without one (old logs, a nearside pass) the lead's ``across`` < 0
     # stretch, else the episode's end.
     upto = [p for p in ep if p["_t"] <= t_behind]
-    t_cross = _stretch_start(upto, lambda p: _crossing(p) is True)
+    t_cross = _stretch_start(upto, lambda p: _crossing(p, sign) is True)
     crossed = t_cross is not None
     if t_cross is None:
         t_cross = _stretch_start(upto, lambda p: (_num(p.get("across")) or 0) < 0)
@@ -268,14 +294,14 @@ def _overtake_of(watch: str, lead: str, ep: list[dict[str, Any]], cars: list[dic
     pair = before[-1] if before else ep[0]
     firsts = [p["_t"] for p in ep if p.get("verdict") == "pass" and p["_t"] <= t_cross]
     ot = Overtake(watch, lead, t_cross, t_behind, pair, firsts[0] if firsts else None, bool(before))
-    # an undertake: the own car never across the divider yet well right of the lead
+    # an undertake: the own car never across the divider yet well towards the near edge from the lead
     window = [p for p in ep if t_cross - 2.0 <= p["_t"] <= t_behind]
-    never_across = bool(window) and all(_crossing(p) is False for p in window) and not crossed
+    never_across = bool(window) and all(_crossing(p, sign) is False for p in window) and not crossed
     if never_across:
         diffs = [d for rec in cars if t_cross - 2.0 <= rec["_t"] <= t_behind
                  if (d := _own_minus_lead_d(rec, lead)) is not None]
-        if diffs and max(diffs) >= RIGHT_DIFF_M:
-            ot.side = "right"
+        if diffs and max(d * sign for d in diffs) >= RIGHT_DIFF_M:
+            ot.side = "near"
     # a standing lead: its speed at the crossing (the last verdict at or before it)
     at = [p for p in ep if p["_t"] <= t_cross]
     lead_v = _num((at[-1] if at else ep[0]).get("vL"))
@@ -373,6 +399,7 @@ def analyse(path: Path) -> FileResult:
                 continue
             r["_t"] = t
             by_watch.setdefault(wid, {}).setdefault(key, []).append(r)
+    sign = traffic_side(rec.get("w_tr_car", []))
     res.watches = len(span)
     res.watch_s = sum(max(v) - min(v) for v in span.values())
     for wid, kinds in by_watch.items():
@@ -387,7 +414,7 @@ def analyse(path: Path) -> FileResult:
         for lid, lp in leads.items():
             eps = _episodes(lp)
             for i, ep in enumerate(eps):
-                ot = _overtake_of(wid, lid, ep, cars, eps[i + 1][0]["_t"] if i + 1 < len(eps) else None, resets)
+                ot = _overtake_of(wid, lid, ep, cars, eps[i + 1][0]["_t"] if i + 1 < len(eps) else None, resets, sign)
                 if ot:
                     ot.crash = _crash_of(ot, tele, cars, resets)
                     res.overtakes.append(ot)
@@ -444,7 +471,7 @@ def _bold_why(p: dict[str, Any]) -> str:
 
 def _tags(o: Overtake) -> str:
     """The marks of an overtake that is not a clean lane pass."""
-    tags = ([f"crash: {o.crash}"] if o.crash else []) + (["right side"] if o.side == "right" else []) \
+    tags = ([f"crash: {o.crash}"] if o.crash else []) + (["nearside"] if o.side == "near" else []) \
         + (["standing lead"] if o.standing else [])
     return f" [{', '.join(tags)}]" if tags else ""
 
@@ -484,11 +511,11 @@ def format_result(res: FileResult) -> str:
     lines += [f"  {format_missed(res, m)}" for m in res.missed] or ["  none"]
     clean, tried = clean_counts(res.overtakes)
     crashed = sum(1 for o in res.overtakes if o.crash)
-    right = sum(1 for o in res.overtakes if o.crash is None and o.side == "right")
-    standing = sum(1 for o in res.overtakes if o.crash is None and o.side == "left" and o.standing)
+    near = sum(1 for o in res.overtakes if o.crash is None and o.side == "near")
+    standing = sum(1 for o in res.overtakes if o.crash is None and o.side == "far" and o.standing)
     holds = ", ".join(f"{k} {v}" for k, v in sorted(res.holds.items()) if k != "pass") or "-"
     lines.append(f"Summary: {len(res.overtakes)} overtakes: {clean} clean, the AI would have tried {tried} of them; "
-                 f"{crashed} crashed, {right} on the right, {standing} of a standing lead; "
+                 f"{crashed} crashed, {near} nearside, {standing} of a standing lead; "
                  f"holds at pairing (clean): {holds}; missed chances {len(res.missed)}")
     lines.append(f"Watch ran {res.watch_s:.0f} s in {res.watches} watch(es); pauses "
                  f"{sum(res.pauses.values())} ({', '.join(f'{k} {v}' for k, v in res.pauses.items()) or '-'}); "

@@ -63,3 +63,71 @@ T.test("cost: measurement keeps nil returns and uses BeamNG timer milliseconds",
   T.eq(row.over_33_ms, 1)
   T.eq(row.over_66_ms, 0)
 end)
+
+T.test("cost: sections count frames over 8, 16 and 33 ms once per frame", function()
+  local m = COST.new(function() return 0 end, {"frame", "draw"})
+  m:frame(0.020)
+  m:add("draw", 5)
+  m:add("draw", 5)   -- one frame, 10 ms: over 8 only
+  m:frame(0.020)
+  m:add("draw", 40)  -- over 8, 16 and 33
+  m:frame(0.020)
+  m:add("draw", 17)  -- over 8 and 16
+  m:frame(0.020)
+  m:add("draw", 1)
+  local row = m:flush()
+  T.deepEq(row.sections.draw, {calls = 5, total_ms = 68, mean_ms = 17, max_ms = 40,
+    over_8_ms = 3, over_16_ms = 2, over_33_ms = 1})
+end)
+
+T.test("cost: the row carries the worst frame's total, hot sections and situation", function()
+  local tag = "driving|pass"
+  local m = COST.new(function() return 0 end, {"frame", "drive", "lane_pass", "draw"})
+  m.situation = function() return tag end
+  -- a frame of 10 ms with one hot section
+  m:frame(0.016)
+  m:add("lane_pass", 6)
+  m:add("drive", 7)
+  m:add("frame", 10)
+  -- the worst: 30 ms, drive and window_build hot, draw charged after the frame ended
+  tag = "driving|pass|evade"
+  m:frame(0.050)
+  m:add("drive", 12)
+  m:add("window_build", 9)
+  m:add("lane_pass", 3)
+  m:add("frame", 30)
+  m:add("draw", 5)
+  -- a lighter frame must not replace it (and the hook is not read for it)
+  tag = "driving"
+  m:frame(0.016)
+  m:add("drive", 20)
+  m:add("frame", 25)
+  m:frame(0.016)
+  m:add("frame", 1)
+  local row = m:flush()
+  T.deepEq(row.worst_frame, {ms = 35, dt_ms = 50, tag = "driving|pass|evade",
+    sections = {drive = 12, window_build = 9, draw = 5}})
+  T.eq(m:flush(), nil)
+  m:frame(0.016)
+  m:add("frame", 3)
+  T.eq(m:flush().worst_frame.tag, "driving", "a new window starts without the old worst frame")
+end)
+
+T.test("cost: a failing situation hook does not break the meter", function()
+  local m = COST.new(function() return 0 end, {"frame"})
+  m.situation = function() error("boom") end
+  m:frame(0.016)
+  m:add("frame", 6)
+  local row = m:flush()
+  T.eq(row.worst_frame.ms, 6)
+  T.eq(row.worst_frame.tag, nil)
+end)
+
+T.test("cost: the total section can be named (the GE side's update)", function()
+  local m = COST.new(function() return 0 end, {"update", "polls"}, "update")
+  m:frame(0.016)
+  m:add("polls", 5)
+  m:add("update", 8)
+  local row = m:flush()
+  T.deepEq(row.worst_frame, {ms = 8, dt_ms = 16, sections = {polls = 5}})
+end)

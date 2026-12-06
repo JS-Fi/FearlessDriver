@@ -153,6 +153,7 @@ FC.DEFAULTS = {
   absSlip = 0.12,
   arcadeAutoBrake = 0.3,
   spinSlide = false,                  -- a spinning rear axle loses all side grip (fishtail)
+  airborne = nil,                     -- function(car) -> true: the wheels carry no load (a jump; vown cuts the throttle)
   wheelMaterial = nil,                -- function(i, car) -> material id of wheel i (0 FL, 1 FR, 2 RL, 3 RR); nil: the car's
   gear = 1,
   pedalTau = 0,                       -- s: the drive and the brake lag the pedals (first order)
@@ -609,7 +610,7 @@ local function updateWheels(car)
     wd.lastSlip = abs(ws - u)
     wd.lastSideSlip = i < 2 and sideF or sideR
     local share = i < 2 and shareF or 1 - shareF
-    wd.downForceRaw = p.mass * FC.G * share / 2
+    wd.downForceRaw = (p.airborne and p.airborne(car)) and 0 or p.mass * FC.G * share / 2
     local mat = p.wheelMaterial and p.wheelMaterial(i, car) or car.material -- mixed contact (grip tests)
     wd.contactMaterialID1, wd.contactMaterialID2 = mat, mat
     wd.absActive = ax.abs

@@ -250,6 +250,7 @@ local function shadowStep(c, m, obs, ff, dt)
     if type(ff) == "table" then
       local mT, mB = SH.feedforward(st.shadow, ff.a, max(m.u, 0))
       p.ffT, p.ffB = num(ff.thr) and ff.thr or nil, num(ff.brk) and ff.brk or nil
+      p.ffA, p.ffI = num(ff.a) and ff.a or nil, num(ff.I) and ff.I or nil
       p.mT, p.mB = mT, mB
     end
     st.shadowPlan = p

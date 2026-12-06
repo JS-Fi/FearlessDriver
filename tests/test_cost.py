@@ -47,3 +47,41 @@ class CostReportTests(unittest.TestCase):
         self.assertIn("first.jsonl | manual | veh | 10 frames in 1 windows", output)
         self.assertIn("Median window FPS 70.00", output)
         self.assertIn("second.jsonl | game AI | ge | 10 frames in 1 windows", output)
+
+    def run_report(self, rows):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "spikes.jsonl"
+            path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                self.assertEqual(main([str(path)]), 0)
+        return stdout.getvalue()
+
+    def test_reports_spikes_per_minute_and_the_worst_frames(self):
+        def row(ge_frame, over_8, over_16, over_33, worst):
+            result = cost("own", "veh", ge_frame, 300, 30, 0, 0, drive=(600, 40), draw=(10, 2))
+            result["sections"]["drive"].update(over_8_ms=over_8, over_16_ms=over_16, over_33_ms=over_33)
+            result["sections"]["draw"]["over_8_ms"] = 0
+            result["ge_t"] = ge_frame / 10
+            result["worst_frame"] = worst
+            return result
+
+        output = self.run_report([
+            row(100, 6, 3, 1, {"ms": 45.5, "dt_ms": 120, "tag": "drive|pass|evade",
+                               "sections": {"drive": 30.2, "window_build": 9}}),
+            row(110, 0, 0, 0, {"ms": 12, "sections": {}}),
+        ])
+        # two windows of 300 frames at 30 fps: 20 s
+        self.assertIn("section | >8 ms/min | >16 ms/min | >33 ms/min\ndrive | 18.00 | 9.00 | 3.00", output)
+        self.assertNotIn("draw | 0.00", output)
+        self.assertIn("frame ms | frame interval ms | situation | sections >4 ms | window s", output)
+        self.assertIn("45.5 | 120 | drive|pass|evade | drive 30.2, window_build 9.0 | 10", output)
+        self.assertIn("12.0 | - | - | - | 11", output)
+        self.assertLess(output.index("45.5 |"), output.index("12.0 |"))
+
+    def test_old_logs_leave_the_new_columns_blank(self):
+        old = cost("own", "veh", 100, 300, 30, 0, 0, drive=(600, 40))
+        old["sections"]["drive"]["over_8_ms"] = 5
+        output = self.run_report([old])
+        self.assertIn("drive | 30.00 | - | -", output)
+        self.assertNotIn("worst frames", output)

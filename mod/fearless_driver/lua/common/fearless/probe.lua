@@ -74,6 +74,12 @@ M.GROUND_STEP = 0.5     -- m between samples of a ground probe
 M.MAX_DZ = 0.25         -- m above or below the road reference
 M.MAX_STEP = 0.1        -- m between neighbouring samples
 M.MAX_SLOPE = 0.15      -- rise per metre (along and across)
+-- (0.4.19 log 20261206_122824: on a cambered or hillside road the outer
+-- lines of a wide turn probe sat 0.25-0.31 m off the centre reference and the
+-- turn parked for "height", though the cross slope was within MAX_SLOPE.) A
+-- line's height limit grows with its lateral offset by the cross slope the
+-- probe accepts; the step, slope and kerb checks still catch a ditch or kerb.
+function M.dzMax(off) return M.MAX_DZ + M.MAX_SLOPE * math.abs(off) end
 M.TRACK = 0.8           -- wheel tracks at this share of the half-width
 M.SCAN_MARGIN = 0.6     -- m beyond the car's half-width for the obstacle scan (= evade.MARGIN)
 M.SCAN_CHUNK = 5        -- m per obstacle scan chunk
@@ -716,7 +722,8 @@ function M.newGround(line, halfWidth, opts)
   end
   return {state = "probing", phase = "ref", pts = pts, length = total, step = step, half = halfWidth,
     i = 1, rays = 0, lanes = lanes, rng = opts.rng, surface = {}, scanFrom = 0, offs = offs,
-    kerb = offs ~= nil and opts.kerb == true, refs = refs, refAt = refAt, refS = {}, refC = {}, rj = 1}
+    kerb = offs ~= nil and opts.kerb == true, scanSwept = own and opts.scanSwept,
+    refs = refs, refAt = refAt, refS = {}, refC = {}, rj = 1}
 end
 
 -- at (optional): the failing sample of a height / step / slope reject -
@@ -773,7 +780,7 @@ local function sampleSwept(gp, cast)
     dz[k] = g - zRef
   end
   for k = 1, m do
-    if abs(dz[k]) > M.MAX_DZ then reject(gp, "height", failAt(p, k, dz, dz[k], zRef)) return m end
+    if abs(dz[k]) > M.dzMax(offs[k]) then reject(gp, "height", failAt(p, k, dz, dz[k], zRef)) return m end
   end
   local p1, p2 = gp.dz1, gp.dz2
   for k = 1, m do
@@ -860,7 +867,7 @@ local function sample(gp, cast)
     dz[k] = g - zRef
   end
   for k = 1, 5 do
-    if abs(dz[k]) > M.MAX_DZ then reject(gp, "height", failAt(p, k, dz, dz[k], zRef)) return 5 end
+    if abs(dz[k]) > M.dzMax(offs[k]) then reject(gp, "height", failAt(p, k, dz, dz[k], zRef)) return 5 end
   end
   local p1, p2 = gp.dz1, gp.dz2
   if p1 then
@@ -918,11 +925,21 @@ local function groundStep(gp, cast)
       gp.state, gp.phase, gp.ok = "done", "done", true
       return 0
     end
+    local margin, lanes = M.SCAN_MARGIN, gp.lanes
+    if gp.scanSwept then
+      -- Include the yawed body's swept width in the static obstacle scan.
+      for i = max(1, floor(from / gp.step) + 1), min(#gp.pts, ceil(to / gp.step) + 1) do
+        local p = gp.pts[i]
+        margin = max(margin, p.wl - gp.half, p.wr - gp.half)
+      end
+      lanes = ceil(2 * (gp.half + margin) / M.SPACING - 1e-9)
+    end
     local hits, stats = O.scan(function(s) return lineAt(gp, s) end, from, to, cast,
-      {chunk = M.SCAN_CHUNK, phase = 0, lanes = gp.lanes, heights = M.HEIGHTS, halfWidth = gp.half,
-        margin = M.SCAN_MARGIN, latCenter = 0, surface = gp.surface, rng = gp.rng})
+      {chunk = M.SCAN_CHUNK, phase = 0, lanes = lanes, heights = M.HEIGHTS, halfWidth = gp.half,
+        margin = margin, latCenter = 0, surface = gp.surface, rng = gp.rng})
     gp.scanFrom = to
     if #hits > 0 then
+      gp.hits = hits
       reject(gp, "blocked")
     elseif to >= gp.length - 1e-6 then
       gp.state, gp.phase, gp.ok = "done", "done", true
@@ -945,7 +962,12 @@ end
 function M.groundResult(gp)
   if gp.state ~= "done" then return {state = "probing"} end
   local at = gp.at
+  local hit
+  for _, h in ipairs(gp.hits or {}) do
+    if not hit or h.s < hit.s then hit = h end
+  end
   return {state = "done", ok = gp.ok == true, reason = gp.reason, rays = gp.rays,
+    hit = hit and {s = hit.s, lat = hit.lat, h = hit.h} or nil,
     at = at and {s = at.s, k = at.k, dz = at.dz, d = at.d, zRef = at.zRef, len = gp.length} or nil}
 end
 

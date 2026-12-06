@@ -1160,6 +1160,36 @@ T.test("vown traffic: fix F2, VEH.comfortFilter: an entry for lead A ends when B
   T.ok(st.comfortIn == nil, "A's track a new car (generation): the entry ends")
 end)
 
+-- 0.4.19 (log 0.4.18 t 660): a lead first seen standing (speed 0.01, not "moving") and then pulling
+-- away (0 -> 14 m/s) from beyond its g*: comfortV was already set for the same id and generation, so
+-- the entry never opened and the static stop was a wall (46 -> 29 m/s at 8-10 m/s^2). The moving state
+-- is kept (st.comfortMoving): the same lead turning moving opens the entry.
+T.test("vown traffic: VEH.comfortFilter opens the entry when the same lead goes from not moving to moving",
+  function()
+    local game = newGame({noPass = true, segments = {{len = 6000}}, car = {speed = 30}})
+    FT.install(game, {})
+    startOwn(game)
+    local VEH, st = vown(game).debugVeh(), vown(game).debugState()
+    st.traffic.tracks[307] = st.traffic.tracks[307] or {gen = 1}
+    st.comfortIn, st.comfortF, st.comfortV, st.comfortId, st.comfortMoving, st.comfortT = nil, nil, nil, nil, nil, st.t
+    -- standing: no entry, and comfortV set as leadStep does
+    VEH.comfortFilter(0, 307, 45, false, false, true)
+    st.comfortV = 0
+    T.ok(st.comfortIn == nil, "a standing lead: no entry")
+    T.eq(st.comfortMoving, false, "the not moving state is remembered")
+    VEH.comfortFilter(0, 307, 45, false, false, true)
+    T.ok(st.comfortIn == nil, "still standing: still none")
+    -- it pulls away from beyond its g*: the entry opens (the same id and generation)
+    st.comfortF = nil
+    VEH.comfortFilter(14, 307, 45, false, true, true)
+    T.ok(st.comfortIn and st.comfortIn.id == 307, "the same lead turning moving opens the entry")
+    T.eq(st.comfortMoving, true, "the moving state is remembered")
+    -- the entry ended while the lead goes on moving (the car at its speed): not re-opened
+    st.comfortIn = nil
+    VEH.comfortFilter(14, 307, 45, false, true, true)
+    T.ok(st.comfortIn == nil, "a lead moving all along: no new entry once ended")
+  end)
+
 -- 0.4.8 fix F (F3, unit): the speculative profiles (VEH.wishProf, the
 -- pass's; VEH.departProf, the departure's) leave the live comfort entry as
 -- it was: rebuildProfile re-bases its ramp (ce.v, ce.t) on the speculative

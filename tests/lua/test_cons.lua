@@ -618,7 +618,9 @@ T.test("cons: the swept probe covers the car's width + 0.3 m, the default stays 
   local ditch = R.newWorld({ground = function(_, y) return (-y >= 1.05 and -y <= 1.35) and -0.4 or 0 end})
   T.eq(runGround(line, ditch).ok, true, "the five rays miss it")
   local dres = runGround(line, ditch, C.SWEPT_PAD)
-  T.eq(dres.ok, false, "the swept lines find it") T.eq(dres.reason, "height")
+  -- (0.4.19: a 0.4 m drop at the outer line is within its slope-grown height
+  -- limit, PR.dzMax; the drop from its neighbour line is the step)
+  T.eq(dres.ok, false, "the swept lines find it") T.eq(dres.reason, "step")
   local step = R.newWorld({ground = function(_, y) return y > 0.01 and 0.2 or 0 end})
   T.eq(runGround(line, step, C.SWEPT_PAD).reason, "step", "a step between lines")
   T.eq(PR.newGround(line, CAR.halfWidth, {swept = -1}), nil, "a negative pad")

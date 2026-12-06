@@ -607,7 +607,7 @@ function M.groundProbe(runId, key, line, opts)
   if old and old.state == "probing" then return true end
   local o = type(opts) == "table" and opts or {}
   local gp = PR.newGround(line, st.halfWidth, {rng = st.rng, swept = o.swept, sweptL = o.sweptL, sweptR = o.sweptR,
-    kerb = o.kerb == true or nil, refStep = o.refStep})
+    kerb = o.kerb == true or nil, scanSwept = o.scanSwept == true or nil, refStep = o.refStep})
   if not gp then return false end
   if not old then st.groundOrder[#st.groundOrder + 1] = key end
   st.grounds[key] = gp

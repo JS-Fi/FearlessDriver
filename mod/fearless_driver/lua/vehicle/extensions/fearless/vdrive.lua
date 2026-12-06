@@ -46,7 +46,8 @@ local PROFILE = require("fearless/profile")
 local COST = require("fearless/cost")
 local cost = COST.new(nil, {"frame", "run", "own_tick", "traffic", "obstacle", "lane_pass", "evasion",
   "edge", "turn", "drive", "window_build", "constraint_solve", "reserve", "reserve_sight",
-  "scan", "probe", "edge_probe", "draw", "manual_watch", "sample"})
+  "scan", "probe", "edge_probe", "draw", "manual_watch", "sample", "drive_rebuild", "drive_power", "drive_learn",
+  "drive_gear", "drive_bend", "drive_maneuver", "drive_plan_log", "drive_path_k"}, "frame")
 M.cost = cost
 
 local GE_PREFIX = "if fearless_main then fearless_main.onVehicleMessage("
@@ -547,6 +548,7 @@ local function beginStop(r, reason)
   end
   r.state = STOPPING
   r.reverseAge = 0
+  r.recoverCancelled = nil
   -- the back-end's details of this stop (fearless_vown's off_road: lat, dev, hw, ...)
   local msg, info = {reason = reason}, r.stopInfo
   r.stopInfo = nil
@@ -619,6 +621,11 @@ local ACTIONS = {
     r.state = DRIVING
     profileStart(r)
     send("started", r.id, {gearbox_saved = r.gearboxSaved, drv = r.driver})
+  end,
+  recover = function(r, attempt)
+    if r.state ~= STOPPING then return end
+    r.state, r.reverseAge = DRIVING, 0
+    send("recover", r.id, {reason = "lost_control", attempt = attempt})
   end,
   fail = failStart, stop = beginStop, park = enterParked, handover = endHandOver,
   foreign = endForeign, ai_disabled = endAiDisabled,
@@ -868,7 +875,10 @@ function M.stop(runId, reason)
   if not r then return end
   reason = type(reason) == "string" and reason or "ge_stop"
   if r.state == DRIVING then beginStop(r, "ge_stop") return end
-  if r.state == STOPPING then return end
+  if r.state == STOPPING then
+    r.recoverCancelled = true
+    return
+  end
   if r.state == STARTING then handOver(r)
   else endRun(r) end -- PARKED: the car stays parked, nothing is written
   send("stopped", r.id, {reason = reason})
@@ -886,8 +896,7 @@ end
 
 function M.heartbeat(runId, geFrame)
   if not matches(runId) then return end
-  -- Old and late beats never count (a tripped watchdog stays tripped:
-  -- STOPPING has no way back to DRIVING).
+  -- Old and late beats never count. Only a lost-control stop can recover.
   if type(geFrame) == "number" and lastGeFrame ~= nil and geFrame <= lastGeFrame then return end
   lastGeFrame = geFrame
   hbAge = 0

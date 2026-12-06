@@ -126,7 +126,7 @@ Game-side rules *(apply from phase 1 when commands are applied)*:
   waiting for the brain.
 
 ### `probe_summary` (game → brain)
-Short result of a phase-0 probe run (< 8 KB) so it is visible on the Mac at once.
+Short result of a phase-0 probe run (< 8 KB) so it is visible on the brain computer at once.
 The full findings are written to a JSON file in the game's user folder.
 ```json
 {"type": "probe_summary", "v": 0, "seq": 300, "session": "…",

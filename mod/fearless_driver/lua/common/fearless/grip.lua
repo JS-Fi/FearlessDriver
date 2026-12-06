@@ -205,7 +205,7 @@ end
 
 -- k (est) and c at speed v: linear between the bins' centres, constant
 -- outside them. Unknown surface or no data: K0 and 0.
-function G.at(profile, surf, dir, v)
+local function atRaw(profile, surf, dir, v)
   if type(surf) ~= "string" or not DIR_SET[dir] then return G.K0, 0 end
   local bins = dirBins(profile, surf, dir)
   if not bins then return G.K0, 0 end
@@ -221,6 +221,20 @@ function G.at(profile, surf, dir, v)
     end
   end
   return e[n], c[n]
+end
+
+-- (0.4.19, 72) The accelerating direction's planning floor: the plan reads
+-- at least ACCEL_PLAN_FLOOR of mu * g as k there, whatever the bins learned
+-- (they keep their own est down to K_FLOOR). Traction control and the slide
+-- hold meter the wheels, so a low accelerating est only slowed the plan:
+-- the 0.4.17 Italy drive (spz_hl2_junker, 18 cuts, no raise: power_slide
+-- 0.57 -> 0.15) planned ~1.6 m/s^2 where the car did 2.1 at its pedal, its
+-- median speed half of the same driver's Finnish roads.
+G.ACCEL_PLAN_FLOOR = 0.35
+function G.at(profile, surf, dir, v)
+  local k, c = atRaw(profile, surf, dir, v)
+  if dir == "accel" and k < G.ACCEL_PLAN_FLOOR then k = G.ACCEL_PLAN_FLOOR end
+  return k, c
 end
 
 local function shareOf(c, cap)

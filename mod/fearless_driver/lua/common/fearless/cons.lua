@@ -295,11 +295,11 @@ end
 
 -- Each quad's own cut interval and edges on the window: {{sA, sZ, latL,
 -- latR}, ...} (the quads already projected by quadsOn).
-local function quadParts(fr, quads, front, rear)
+local function quadParts(fr, quads, front, rear, faceGap)
   local out = {}
   for k, quad in ipairs(quads) do
     local s0, s1, l, r = quadsOn(fr, {quad})
-    out[k] = {sA = s0 - front - EV.FACE_GAP, sZ = s1 + rear + EV.FACE_GAP, latL = l, latR = r}
+    out[k] = {sA = s0 - front - faceGap, sZ = s1 + rear + EV.FACE_GAP, latL = l, latR = r}
   end
   return out
 end
@@ -363,15 +363,18 @@ local function project(fr, c, front, rear)
   if not side then return nil, "constraint" end
   local sF, sB, latL, latR = quadsOn(fr, c.footprint, {c.front, c.back})
   if not sF then return nil, sB end
+  -- At crawl speed the sidestep can finish as the bumper reaches the
+  -- padded face. validate still checks the swept body over FACE_GAP.
+  local faceGap = (c.queueSqueeze or c.crawl) and 0 or EV.FACE_GAP
   local pj = {c = c, side = side, sF = sF, sB = sB, latL = latL, latR = latR,
-    sA = sF - front - EV.FACE_GAP, sZ = sB + rear + EV.FACE_GAP,
+    sA = sF - front - faceGap, sZ = sB + rear + EV.FACE_GAP,
     reach = finite(c.reach) and c.reach > 0 and c.reach or M.RAMP_MIN}
   pj.s0 = corridorStart(c, pj.sA - pj.reach, function(x, y) return frameProject(fr, x, y) end, fr.s[1])
-  pj.parts = quadParts(fr, c.footprint, front, rear)
+  pj.parts = quadParts(fr, c.footprint, front, rear, faceGap)
   if c.far ~= nil then
     local _, _, fL, fR = quadsOn(fr, c.far)
     if not fL then return nil, fR end
-    pj.farParts = quadParts(fr, c.far, front, rear)
+    pj.farParts = quadParts(fr, c.far, front, rear, EV.FACE_GAP)
   end
   if type(c.strip) == "table" then
     pj.strip = profileOn(fr, c.strip.pts)
@@ -653,6 +656,20 @@ function M.apply(pts, lo, hi, list, car, track, opts)
     info.spans[#info.spans + 1] = {id = pj.c.id, sA = pj.sA, sB = pj.sZ, i0 = i0, i1 = i1, cap = cap,
       reach = pj.reach, taper = pj.taper, s0 = pj.s0}
   end
+  -- Start near the clearance bound. For the wider retry, shift toward the
+  -- outside beside the car, leaving the full corridor for the approach.
+  for _, pj in ipairs(cuts) do
+    if pj.c.queueSqueeze then
+      local i0, i1 = span(pj.c.wideRight and pj.sF or pj.sA, pj.sZ)
+      for i = i0, i1 do
+        if pj.c.wideRight then
+          lo[i] = max(lo[i], hi[i] - 0.1)
+        else
+          hi[i] = min(hi[i], lo[i] + 0.05)
+        end
+      end
+    end
+  end
   for i = 1, n do
     pts[i].blo, pts[i].bhi = lo[i], hi[i]
     if lo[i] > hi[i] + EPS then
@@ -807,7 +824,7 @@ local function allowance(regions, side, s, hw, half)
     elseif r.c.shoulder == true and not r.strip and r.side == side then
       local sh = finite(r.c.shoulderMax) and r.c.shoulderMax or hw + PR.P_MAX - half - EV.MARGIN
       local drop = LN.BOUND_SLOPE * max(s0 - s, s - s1, 0)
-      allow = max(allow, sh - drop + half + M.EDGE_TOL)
+      allow = max(allow, (r.c.shoulderEdge or sh + half) - drop + M.EDGE_TOL)
     end
     -- (0.4.7 S) an overtake's shoulder edge (c.edge < 0) on its passing
     -- side: the corners up to the shoulder's cap SHOULDER_MAX beyond hw (the
@@ -1158,7 +1175,7 @@ function M.caps(path, list, car)
       local r = onPathCons(path, c, front, rear)
       if r then
         out = out or {}
-        out[#out + 1] = {r.sA, r.sZ, c.vCap}
+        out[#out + 1] = {c.crawl and r.s0 or r.sA, r.sZ, c.vCap}
       end
     end
   end

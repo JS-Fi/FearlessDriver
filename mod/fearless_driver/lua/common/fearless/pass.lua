@@ -449,9 +449,26 @@ local function n2(x) return finite(x) and math.floor(x * 100 + 0.5) / 100 or nil
 -- tracking allowance (Codex review B of 0.4.6: NARROW_EDGE_MARGIN alone left
 -- 0.15 m, a 0.20 m outward tracking error put the side past the edge, beyond
 -- the ground the line's probe looked at).
-function M.edge()
+-- (0.4.18 log 20261206_005702 ge_t 362.7) With the passing speed v (m/s) the
+-- margin grows by EDGE_PER_MS m per m/s above EDGE_V0, at most EDGE_V_ADD m:
+-- a pass line at 0.35 m from the edge at 36 m/s left no room for the car's
+-- sway (fishtail, a wheel over the edge, airborne). The speed counts in
+-- EDGE_V_STEP m/s steps (rounded down): the plan's speed moves with every
+-- round, and a bound that moved with it would void the probes' reuse
+-- (fearless/evader shifted) and the line's stability. Without v (the fit's
+-- test, the shoulder gate: the speed is not known there) and below
+-- EDGE_V0 + EDGE_V_STEP it is the plain margin; the pass line's probe (M.probe obs.edge)
+-- does NOT pass the plan's speed yet: with it the held-verdict test "ground_late"
+-- (test_vown_pass 3478) loses its second crossing (HANDOFF 75c, open).
+M.EDGE_V0, M.EDGE_PER_MS, M.EDGE_V_ADD, M.EDGE_V_STEP = 20, 0.02, 0.4, 5
+function M.edge(v)
   local LN = require("fearless/line")
-  return LN.NARROW_EDGE_MARGIN + LN.TRACK_FLOOR
+  local e = LN.NARROW_EDGE_MARGIN + LN.TRACK_FLOOR
+  if finite(v) and v >= M.EDGE_V0 + M.EDGE_V_STEP then
+    local vq = M.EDGE_V0 + math.floor((v - M.EDGE_V0) / M.EDGE_V_STEP) * M.EDGE_V_STEP
+    e = e + min(M.EDGE_V_ADD, M.EDGE_PER_MS * (vq - M.EDGE_V0))
+  end
+  return e
 end
 
 -- 0.4.7 pass-047 5 S, the shoulder (the customer's clean passes reached the
@@ -752,10 +769,11 @@ function M.plan(T, path, prof, ego, style, opts)
       boldMin, boldDiv = RS.boldNeed({s0 = sIn, s1 = s1, path = path}, ego, prof, style, {stopA = opts.stopA})
       -- (the need's parts for the log, 0.4.7 pass-047 2: reserve needInfo)
       np = RS.needInfo({s0 = sIn, s1 = s1, path = path}, ego, prof, {commit = true})
-      if not RS.needFits(need, style) then
+      local k = type(opts.explore) == "table" and opts.explore.k or nil
+      if not RS.needFits(need * (k or 1), style) then
         -- (0.4.7 pass-047 3: the bold sight's need within the reach plans it: fearless_vown's hold and
         -- acceptance judge the sight, RS.check and validate every tracked car)
-        local bOk, nb = RS.boldFits(needSpawn, boldMin, boldDiv, style, standing)
+        local bOk, nb = RS.boldFits(needSpawn, boldMin, boldDiv, style, standing, k)
         if not bOk then
           return horizon("need", {need = need, bound = style.trackRange or RS.TRACK_RANGE, np = np, nb = nb})
         end
@@ -776,6 +794,7 @@ function M.plan(T, path, prof, ego, style, opts)
       ramp = ramp, tIn = tIn, tPass = tPass, dPass = sEnd - ego.s, vL = lead.v, vWish = vWish, vEnd = vEnd,
       gap = gapAt, mode = road.mode, need = need, needSpawn = needSpawn, boldMin = boldMin, boldDiv = boldDiv,
       np = np, needBold = needBold, onc = onc, oncAny = oncAny, standing = standing, dLead = lead.d,
+      explore = opts.explore,
       laneHalf = road.laneHalf, rhd = rhd,
       sideGap = style.sideGap or 0.5, passSideGap = finite(style.passSideGap) and style.passSideGap >= 0
         and style.passSideGap or nil}

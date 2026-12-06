@@ -1,6 +1,7 @@
 # Progress
 
 ## Päätökset
+- 2026-12-05 — Earth on asiakkaan pääkartta nyt ja jatkossa → mallit ja säädöt opetetaan pääosin Earth-datalla; vaihtelu haetaan Earthin sisältä (sora, kapeat, taajamat/risteykset, moottoritie, sää). Asiakas tuottaa otantoja myös muilta kartoilta: ne pidetään erillisenä tarkistusjoukkona (pitääkö Earthilla opittu muualla), modin pitää toimia kaikilla kartoilla.
 - 2026-12-05 — Neuroverkkopolku (docs/nn-research.md): itsesäätyvä hybridi, ensin opittu ohituspäätös ja kohtaamisnopeus; yksi maksimaalisen rohkea "hullu" tyyli joka pyrkii pitämään auton ehjänä; uusi auto ei aja täysiä ennen kuin malli on oppinut sen ajamalla; kaikki tiet; L5 näyttää kierrosajan / A→B-kokonaisajan; PC saa ajaa valvomattomia koeajoja (vastaukset sanatarkasti nn-research.md:n lopussa). Asiakas: ohitus on ollut "melkein aina" mahdollinen letkan perässä → arkuus on pääongelma, kolarit vältetään lopulta.
 - 2026-12-05 — Hitaamman auton takana roikkuminen: 2 s ilmaista, sitten 0,5 s/s (asiakas "2s ilmaista ja sitten tuo 0.5s?"; ensin "Shorter, 3 s" ja "puhutaan jo sekunneista, kun se alkaa olla liikaa"). Korvaa learning-plan §10 lineaarisen 0,3 s/s:n.
 - 2026-12-04 — Säädetyt arvot otetaan käyttöön vain ajon alussa (ei muutosta kesken liikkeen). `meet_free_gap` pysyy varjossa kunnes pelilokit vahvistavat sen. Jonon keskeytys lasketaan `bad`-tulokseksi vasta, kun auto on lähtenyt kiertämään jonoa (keskeytys vielä odottaessa ei ole näyttöä odotuksesta).
@@ -545,6 +546,164 @@
   välimuisti, hakubudjetti).
 
 ## Loki
+### 2026-12-06 ilta (ohjattu ajo q0420: versio 0.4.20)
+**Tehty:** asiakkaan 0.4.19-pelitestin (England, 12 bad-merkkiä) korjaukset: mutkan luotaus sivukaltevalla tiellä (bfadbc1), datatilan kohde eteenpäin (1b40f89), overtakes-raportti vasemmanpuoleinen liikenne (d45bd56), q77 ohitusten rohkeus (228b7b8), q78 kapea kohtaaminen hidastaen reunassa (50b0900, 8934a25), q82 datatilan kokeilutila p 0.2 + dataset v7 (de1ec4e). Codex-katselmoinnit ×3 → q86 korjaukset b6bfdfd (gap_front_skip vain paluukaistalla, hidas ohitus loppuu vasta oman perän ohi, A:n hidas ohitus ei estä pysäytystä mahtumattomalle B:lle — mahtuva B ei pysähdy, säilytetyn squeeze/slow-katon cap A:n kohdalle pick-vaihdossa, vanhentuneen gen:n kohtaaminen ei avaa näytettä). Versio 0.4.20 (7939475).
+**Hyväksytyt riskit:** q82 #1 datatilan poisto kesken ajon jättää kokeilun päälle ajon loppuun · q82 #3 pysäytyksen vaihtuessa A→B explore-merkintä voi olla väärä · mahtuvan jonossa olevan B:n "ei pysäytystä" -haara ilman omaa yksikkötestiä (queuedMeeting-asetelmassa B ei osu hitaaseen kaistaan).
+**Jäi:** pelitesti 0.4.20 ja PC-synkka (asiakkaan luvalla); jono 79, 80, 81, 83, 84, 85, 70, 71, 74a/d, 75b/c ym.
+
+### 2026-12-06 (ohjattu ajo yo0419: versio 0.4.19)
+**Tehty:** 69 kapean tien patti (ba822e0), 75a/b steer cap + kaasu pois ilmassa (9864624), 75c ohitus none pitää nopeuden (16ad88c; M.edge(v) tehty, ei kytketty), 76 datankeruutila (ab99cf6+4329bc4), 68b passShort opitaan ikäpadin alla (14fcc47), 73b/74 ohitusten abort/lead_braking/return_car + comfort-ramppi + behind ennen off-road (8c0f9a6, c671021), 73a/74c mutkan kaari tien tilasta + re-probe (057d126), 72 nopeussäätimen I-purku + kiihdytyslattia 0.35 (6661e54). Codex-katselmoinnit (4 kpl) + korjaukset 53a24b9, c586c4c. Versio 0.4.19 (CHANGELOG, README §14, acceptance-tests §0.4.19).
+**Hyväksytyt riskit (katselmointi, ei korjattu):** A1 kova squeeze ei muuta narrowHug-linjaa · A5 kaksi vastaantulijaa + parked-luokan vaihto · B1 kiihdytyslattia myös paluu-/ohitushyväksynnässä · B4 steer cap hiusneulassa · B5 gear_drive-testin 0,2 s ikkuna · C1 tieltä takana liittyvä auto = behind · C2 none-katto voi estää paluun · C4 passShortYoung id:llä ilman gen · D7 automaattikäynnistys pausella.
+**Jäi:** PC-synkka ja pelitesti (asiakkaan luvalla); airborne-massan luku pelissä varmistamatta; avoimet: 70, 71, 74a guard-tavoite, 74d, 75b vanha ikkuna hw_n 0, 75c reunan kytkentä, 62, 57A ym.
+
+#### Jonon yksityiskohdat (siirretty HANDOFF.md:stä 6.12., sellaisenaan)
+60 [x] 0cf4b5b `cost`-rivit 10 s välein (side veh/ge, driver, fps, osiot, lokin rivit/tavut). Vain mittaus.
+51C [x] a0ac4c5 pass_back kaarevuusraja: vapaa vastaantulokaista tai ttc ≥ 3 s; back now/urgent välitön; katkeaa heti.
+   pass_out mitattu < 4 m/s² kaikilla fps → ennallaan.
+61 [x] 7383ef8 (0.4.17), pelivarmennus auki. Earth 5.12. lokissa 25826 ulottui lopulta 0,61 m omalle kaistalle.
+   Ensimmäisen `R:blocked`-hylkäyksen säde osui staattiseen geometriaan. Tarkka osumakohta jäi vanhasta lokista auki.
+   Kapea oikea linja kokeillaan ensin ja `blocked` käynnistää leveämmän linjan. Hylkäys lokittaa `hit.s/lat/h`.
+   Samansuuntaisen seisovan auton pito ja valinta mittaavat saman korivälin. Testissä seisonta 2,30/2,48 s ja
+   pienin sivuväli 0,85/1,20 m. Pelivarmennus samalla Earth-tieosuudella.
+62 [~] mittausvaihe 40551b1 (spike-laskurit >8/16/33 ms osioittain, worst_frame+tagi, drive_* aliosiot); seuraavaksi pelidata → raskain pala. FPS (pelitesti 5.12. 21:20, cost-rivit): manual GE 71 fps → own 52 fps = +5,2 ms/frame = oma own_tick 5,2 ms
+   keskimäärin (drive 3,65, lane_pass 0,62, evasion 0,44, window_build 0,44, constraint_solve 0,22). Piikit: evasion 82 ms,
+   window_build 53, lane_pass 49, edge 35, constraint_solve 33 (1,9 % frameista > 66 ms). Seuraavaksi: drive-osion
+   tarkempi jako (mikä 3,65 ms:sta), sitten suurin pala halvemmaksi. Otos lyhyt (~80 s, sis. jumin). 61:n jälkeen.
+   PÄIVITYS (214819, 70 min omaa ajoa): own_tick ka. vain 0,76 ms, median FPS own 71,9 vs manual 61,8 (eri maisemat)
+   → keskikustannus ei ole ongelma, 5,2 ms tuli jumin silmukasta. Ongelma = PIIKIT: frameista 1,9 % > 33 ms,
+   0,19 % > 66 ms; max draw 170, window_build 149, lane_pass 123, evasion 93, constraint_solve 72 ms. Seuraavaksi:
+   piikkien määrä per osio (ei vain max) + piikin konteksti, sitten raskaat palat usealle framelle / välimuistiin.
+   A/B samalla tieosuudella (5 min käsi + 5 min oma) tarvitaan tuntuvan eron varmistukseen.
+   0.4.17 (230019, 9 min omaa, vilkas liikenne): own_tick ka. 4,45 ms (drive 2,05, lane_pass 1,13, window_build 0,91),
+   FPS own 41,9 / manual 37,4 (raskas kohta); piikit window_build 520 ms, draw 662 ms → liikenteessä kustannus kasvaa.
+63 [x] 40551b1 (w_meet varjolokiin vwatch.lua, hand_meet-lähde, split lähteittäin 20 % val) (asiakas 5.12.) Käsikohtaamisten lokitus (L2b): asiakkaan omat kohtaamiset varjolokiin kuten käsiohitukset
+   (nopeus, sivuväli, tien leveys, pysähtyikö, vastaantulijan leveys/nopeus) → brain/dataset `hand_meet`-lähde.
+   Samalla korjaa datasetin train/val-jako (ai_meet 104/1357: yksi iso ryhmä valissa → ositus lähteittäin).
+64 [x] 40551b1 (fearless_mark_good/_bad, M.mark main.lua, brain/dataset/marks.py) (asiakas 5.12.) Merkkinäppäin `fearless_mark` (actions/fearless.json + GE): painallus → `mark`-tapahtuma (aika, sijainti,
+   tila, auto); brain/dataset liittää merkin edeltävään ~20 s:iin (asiakkaan hyvä/huono-arvio opetusdataksi). Pieni.
+65 [x] b172405 offline: `python3 -m brain.acceptance.episodes <loki>` (syyt pass_back/guard/turn/…, --cap 30) (asiakas 5.12.) Jumien ja hidastusten syyepisodit: kun oma AI pysähtyy/hidastaa selvästi (tai vaurio), yksi
+   `episode`-rivi: kuka jarrutti (lead/evade/meet/corner/turn/narrow/backoff/guard) + syy, kesto, lopputulos.
+   → palkkion aikahinnat syittäin, ja pohja muiden tilanteiden opittaville näytteille (mutkat, väistöt, risteykset).
+61B [x] c1d6a36 (0.4.17, pelivarmennus auki; hw 1.8 + no_way:ditch -tapaus ei varmistettu) (PELITESTI 5.12. 21:44, kuvakaappaus, sama loki ge_t 1529–1584+) Kapea hiekkatie (hw 2.5, DIRT_DUSTY) avoimella
+   tasaisella kentällä: vastaantulija 25985 seisoo 6.9 m edessä d −1.18 (lev 1.97, ~0.1 m omalla puolella), molemmat
+   odottavat. evade veh:25985 side R shoulder off 0.68 → reject `moved` (vown/evader commitOrReplan: ratkaisun lat
+   autolla − ikkunan lat > COMMIT_LAT 0.3) + `Rs:edge` (edge_s 7.9, lat 4.62 > allow 4.41), yritys 66+; backoff skip
+   `no_way:moved`. Pelin AI-autot ajoivat ohi kentän kautta. Ennen tätä kohtaaminen m9 kosketti (contact_dmg).
+   Ehdotus: seisovalla autolla väistölinja saa alkaa autosta jyrkemmällä rampilla ryömintänopeudella (tai ensin
+   peruutus), ja tasainen kenttä lasketaan pientareeksi pidemmälle. Codexille 61:n jälkeen (sama evader.lua).
+66 [x] c1d6a36 (0.4.17, pelivarmennus auki; laukaisija todennäköisesti headingLost) (PELITESTI 5.12. ~21:53, sbr, beamng_earth_20261205_214819 ge_t 2014–2017.5) Itsepysähdys `lost_control` → parked
+   ilman luistoa (beta ≤ 3°, yaw ≤ 0.5): hiusneulamutka (r 5 m, hw 5.7→1.6, asfaltti) 6 m:n päässä vastaantulija 25354 →
+   line full→lane, maneuver lane_entry aim_jump 2.2 m, lat_peak 8.2, steer_rate 38; ohjaus kääntyi −0.19 → +0.7 ja
+   kaasu 0.98 → suunta pois polulta → todennäköisesti VEH.headingLost (vown ~13360) väärä hälytys. Ehdotus: (a) ei
+   linjan hyppyä lane-tilaan ttc < ~2 s hitaassa mutkassa (jarruta nykyisellä linjalla), (b) headingLost ei laukea, kun
+   poikkeama johtuu omasta linjan uudelleenrakennuksesta, (c) jonon 35 toipuminen: pysähdyksen jälkeen jatko eikä parked.
+   Ensimmäinen ajo samassa lokissa: kapea tie hw 1.8, 75 s seisonta kohtaamisissa (narrow_stop, evade edge, backoff
+   no_way:ditch) → sama perhe kuin 61/61B.
+67 [x] e9cd265 (soloSharpTurn: sokkomutka ilman liikennettä pitää koko tien kaaren; close/hold_max/band_miss → retry ≤ 2, 2. peruuttaa) (PELITESTI 0.4.17 5.12. ~23:01, sbr, beamng_earth_20261205_230019 ge_t 51–83 ja 118–120+) "Sharp turn does not fit":
+   90° mutka (ei risteys) hw 3.8 → 2.6, kaistalinjan säde 2.45 m, auto tarvitsee need_r 5.07 (cNeed 2.07). turn probe
+   → wide `probe ok` (kMax 0.2), mutta 83.08 `turn phase room turn_room close gap −0.92` → parked turn_room (ajo loppuu).
+   Uusintakäynnistys 118: sama mutka, seisoo (v 0). Selvitä mitä `close`/gap −0.92 mittaa (vown ~4526, ~4970–4990, ~5378,
+   TURN_HOLD_MAX_S) ja miksi hyväksytty leveä kaari ei kanna; tyhjällä tiellä koko leveys + hidas kaari, ei pysähdystä.
+   Yksinajossa turn_room ei saa lopettaa ajoa (recover-tyyli: peruuta/yritä leveämmin).
+68 [x] 04d6647 (0.4.18; c-raportti: asiakkaan puhtaista ohituksista AI hylkäisi sight 143, oncoming 93 → sight-tarve ~0.5–0.6×, ei muutettu) (asiakas 5.12.: "liian varovainen", 5 ohjauksen ottoa 20–35 m/s, loki 230019 ge_t 364/442/597/622/757) Ohitusten
+   empiminen hitaan edellä ajavan takana (hw 3.0–3.3, kaksikaistainen): 9 min:ssa 20 ohitusaloitusta, vain 8 valmis,
+   9 `back` (palasi taakse gap 9–13 m, 1–5 s aloituksesta), 2 abort. Odotus syittäin: sight 43 s, **rebuild 40 s**
+   (suunnitelma hylätään joka ikkunan uudelleenrakennuksessa, ~2 s sykli prep→rebuild→prep), oncoming 25, window 17,
+   horizon 17, gain 10, junction 6, validate 5, no_exit 5. Ehdotus: (a) rebuild ei hylkää ohitusta (suunnitelma
+   uudelle ikkunalle samassa framessa), (b) selvitä `back`-syy (lokita laukaisija) ja estä turha paluu, (c) sight-/oncoming-
+   marginaalit asiakkaan omista käsiohituksista (306/558 "too_cautious"). Codexille 67:n jälkeen.
+69 [x] ba822e0 (PELITESTI 0.4.17 5.12. ~23:35, Italia/Liguria 44.4N 9.7E Earthissa, beamng_earth_20261205_233519, oma ~9 min,
+   11 ohjauksen ottoa, aikaa menetetty 45 %; `brain.acceptance.episodes`) KAPEAN TIEN PATTITILANNE: hw 2.2–2.3 (tie ~4.5 m),
+   vastaantulija pysähtyy omalle puolelleen d −1.1 (lev 2.0) 6–12 m eteen, oma narrow_stop (room 0, need 2.3) → molemmat
+   seisovat ikuisesti (pelin AI ei peruuta; luokka → parked). evade reject `height` (kiviseinä/rinne reunassa),
+   backoff `no_way:height` ×5. 12 guard-odotusta, 10 ohjauksen ottoa (ge_t 2107, 2169, 2190, 2246, 2279, 2329, 2606, 2651, 2678).
+   ASIAKKAAN PÄÄTÖS 6.12.: patin purku = (1) ahtautuu ohi, jos fyysisesti mahtuu (rapsu sallittu), muuten (2) peruuttaa
+   ajettua jälkeä pitkin lähimpään leveämpään kohtaan (D_MAX pidemmäksi, height-tarkistus peruutuslinjalle) ja odottaa siellä.
+70 [ ] (sama loki) Vaurio 1.2 → 14.4: kaksi mutkakosketusta (ge_t 2241 +3.1, 2497–2499 +3.3) maltillisella nopeudella
+   (10 ja 8 m/s, ei luistoa) → EI nopeusvika (asiakas: ei ajanut liian lujaa, tarkistettu) vaan linja liian lähellä muuria
+   mutkassa (route/hw ei mitattu); loput pieniä kosketuksia kohtaamisissa/esteissä. Brief q69_71 osa 70.
+71 [ ] (sama loki) `parked reason obstacle` ×3 (ge_t 2216, 2374, 2711): obstacle hit h 0.5–1 m lat ±1 → evade reject `long`
+   → pysäköinti. Selvitä väärät esteet (muurin kulma, rinne?) vs oikeat; pitkä este ei saa lopettaa ajoa.
+   (Samassa lokissa turn_room-pysäköinnit ×2 = 67, korjattu mainissa e9cd265.)
+   (Asiakas 6.12.: Italian alueella Earthin tieverkko osin viallinen — isoja kuoppia, seiniä tiellä → 70/71 osin karttavikoja, vrt. 56.)
+73 [ ] (0.4.18-loki 003251, bolide, Englanti 52.46N −2.13E) asiakkaan bad-merkit ×7: (a) 1006/1023/1044 `parked turn_room`
+   samassa jyrkässä mutkassa (k 0.27 > kMax 0.19, room 1.43 < cNeed 2.09, turn_room height/step, vastaantulijat → corner_wait);
+   ASIAKAS: mutkat EIVÄT olleet ahtaita eikä kanttikiviriskiä → tila-arvio väärä (k/env/height), ei oikea tilanpuute;
+   (a) DIAGNOOSI (senior tarkisti geometrian): path.lua ~479/499-504 vertaa apexOffsetia (säteittäinen etäisyys kärjestä
+   puolittajaa pitkin) sivuttaisrajaan c = hwMin − inset → tien kaari ~1.4× liian tiukka (R 3.78 vs oikea ~5.2, k 0.27 > G0
+   0.206 → turnStopS → probe height/step → vown ~5612 turnEnd → park). KORJAUS: cB = c / max(cos(ath/2), 0.5) vain kolmessa
+   kaarivertailussa (lokit crn.c ennallaan, junction-haara ennallaan); testit test_path ~950-993, test_vown_turn (hw 3 ei
+   pysäkkiä, hw 2.0 yhä park). Lisäksi turn room -eventtiin probe res.at (s, rivi, dz, zRef) — height/step syy todistamatta.
+   Vaikuttaa kaikkiin mutkiin (löysempi R → nopeampi) → Codex-katselmointi.
+   (b) 680.1 aloitettu ohitus abort `rebuild` + täysjarru 25 m/s; 769.7 bold-ohitus abort oncoming 0.69 s jälkeen;
+   (c) 660–664 jarrutus 46→29 m/s hitaan (vl ~0–5) auton takia 372 m päässä; no_ground/sight/moved-hylkäykset. Good-merkki 560.7
+   = onnistunut bold-ohitus 20→52 m/s. Sonnet-analyysit (a) ja (b+c) käynnissä 6.12. ~01:00.
+   (b+c) DIAGNOOSI (senior tarkisti koodin): 1) vown.lua:13228 ennen jakajaa abort `rebuild` pelkästä driftistä (> PASS_DRIFT 2)
+   — 68 korjasi vain crossed-haaran (~13325) → käytä samaa PS.endOn-testiä, abort vain jos exit oikeasti sulkeutuu;
+   2) 660: uusi lead 372 m päässä vl 0.01 (spawn, nopeus ramppaa 0→14) → leadStop seinänä, comfortFilter (~1970) ei avaa
+   rampia koska comfortV asetettiin kun lead ei vielä 'moving' → jarru 8–10 m/s² 2.5 s; korjaus st.comfortMoving-lippu;
+   pass prep nuoresta trackista (< ~1.5 s) suunnittelee vL 4.84:llä → +151 m kasvu; 3) 769 abort 'oncoming' oli oikea
+   (respawn samaan suuntaan), nimeä 'return_car'; 4) no_ground ajoittain (edge.lua:569 tienvarren raycast-huti), sight
+   konservatiivinen (blk 7 m vasemmalla R 1.5 km kaarteessa). TEE 68b:n jälkeen (sama pass-koodi).
+76 [ ] (asiakas 6.12.) DATAKERUUTILA: AI ei lopeta ajoa (varsinkaan väärästä esteestä/ongelmasta) vaan jatkaa ja palaa
+   reitille; rikkoutunut/jumissa auto → BeamNGn recovery/reset ja jatko. Suunnitelma (senior): park-syyt (turn_room,
+   obstacle, narrow, off_road…) → odota ~5 s → uusi yritys (re-probe/backoff/reitti uudelleen tai uusi kohde) → jos yhä jumissa
+   ~20–30 s tai vaurio estää ajon (ei liiku kaasulla, isot vauriot) → recovery viimeiseen hyvään tiepisteeseen (+korjaus) ja
+   uusi ajo. Jokainen tapahtuma lokiin (`data_recover` syy, vaurio, kesto); dataset jättää recovery-ikkunat pois ja merkitsee
+   pysähdysten syyt. GE main.lua ajonohjaus + vown park-polku. ASIAKAS 6.12.: näppäin + asetus (oletus pois).
+74 [ ] (loki 20261206_005702, scintilla, Englannin kaupunki; asiakkaan bad ×5) Sonnet-analyysi:
+   a) 405–410 jarru 36→2 m/s = lead-follow (24612, 19 m/s): guard.lua:897 lead-seinän sisällä profiilin tavoite 0.1–0.8
+      eikä leadin nopeus → yliampuva täysjarru; sama perhe kuin comfort-ramppi (73b-2). Negatiiviset sIn-cross-tapahtumat
+      ovat takana tulevia autoja (traffic.lua:485 onRoad-testi ennen behind-testiä :493) — eivät jarruta, vain kohinaa.
+   b) 466.4 bold-start lead jarrutti −5 m/s² → validate 0.09 s myöhemmin; estä start kun VEH.leadBraking(id).
+   c) 228.5 turn_room park: room 0 (hw-merkki 1.2 m solmuissa 3.8–4 m keskellä) + probe height → turnEnd; EI apex-bugi.
+      Rejected-record + seisova auto → tien kaari/recover eikä park.
+      Myös 1220.3 (valvomaton UK-ajo): turn room 0.02 (hw ≈ inset), wide-kaari löytyi mutta `close`/`band_miss` ×2 → park,
+      auto seisoi ~17 min (1220→2234) → juuri 76 datatilan tapaus. Valvomaton osa muuten ilman kolareita.
+   d) 147 jonossa seisovat autot + oikeat esteparit (±1.3 m, chicane/pollarit); evade-plan pudotetaan joka uudella
+      nearer-osumalla (ids 5,4,6,7,13 6 s:ssa) → pidä plan samassa klusterissa (~3 m). 382 vastaantulijavirta + reunatarkistukset;
+      edge 3.92 vs allow 3.9 (2 cm) → marginaali/hystereesi.
+75 [ ] (sama loki 005702) AI-kolarit (Sonnet-analyysi; ei törmäyksiä toisiin autoihin):
+   a) 169.5 töyssyhyppy 29 m/s (az +41, lrn airborne, kaasu 0.8 ilmassa) → katkaise kaasu airbornessa (vown ~3830-3870);
+      myöhemmin opi töyssyt (az > 8 m/s² v > 20). Kartta-asia, matala prioriteetti.
+   b) 281.9 AUTO ROMUTTUI: ikkunan vaihto 280.469 snap_why start, hw_n 0, risteyssolmu katosi → reitti alkaa autosta,
+      ratti täysissä 0.8 s (kCmd 0.198) mutta lim none ja kaasu 0.74 → 5.8→12 m/s, beta −5.9, recover 0 (vain probing-
+      mutkassa vown 1315-1355) → tieltä ulos. KORJAUS: driveStep |steer| ≥ 0.95 ja |kCmd|v² > 0.9·lat → vPlan ≤
+      sqrt(0.8·lat/|kCmd|), probingista riippumatta; lisäksi pidä vanha ikkuna kun uusi 'line' hw_n 0 kadottaa risteyssolmun.
+   c) 362.7 ohituksessa 36 m/s sivuluisu tien reunaan: valinta none/way stop mutta profiili kiihdytti 37 m/s (> vE 30);
+      ohituslinjan raja jättää 0.35 m reunaan (pass.lua:452-455 M.edge, line.lua:207) → nopeusriippuvainen reuna
+      (TRACK_FLOOR + 0.02·max(0, v−20)) + ohitusnopeus ≤ vE kun linja reunarajalla / noneWay stop.
+72 [x] 6661e54 (ks. Työn alla) (asiakas 6.12.) Italian teillä liian hiljaa vs Suomen maantiet. Italia v_med 11.9 vs 24.4; lim none 63 % mutta osakaasu 71 %
+   (Suomi täysi 58 %). Eri auto (spz_hl2_junker vs sbr). DIAGNOOSI (Sonnet + senior tarkisti learn-tapahtumat):
+   a) junkerin opittu profiili romahti: Italiassa 18 leikkausta, 0 nostoa (accel power_slide ×6 0.57→0.15, lat slide_lost ×5
+      →0.17, brake ×6); nostot estyvät (lrn unsteady/slope), grip.lua:58 K_FLOOR 0.15, :621-624 LOSS_CUT; effective() levittää
+      leikkauksen ylempiin bineihin; profiili tallentuu → PC:n junker-profiili nyt matala. Suomi: 25 nostoa.
+   b) suunniteltu kiihtyvyys ei toteudu: lim none, ap 1.5 mutta kaasu 0.14 (pitäisi ~0.38) → nopeussäätimen I-termi ~−0.9
+      (control.lua 249-300; päätelty, ei lokattu); passFull nollaa I:n vain ohituksessa (vown ~3880, ~11686).
+   Ehdotus: (1) I ≥ 0 kun lim none ja aFF > 0 eikä hold/lift; (2) K_FLOOR ~0.35 ja/tai power_slide ei leikkaa accelia kun TCS
+   hoitaa luistoa; (3) nostot myös rinteessä/epätasaisella; (4) lokiin st.long.I + aCmd. Italian kuopat voivat tehdä vääriä
+   slide_lost-leikkauksia (vrt. env-tagi 56). Romuauto oikeasti ~1.7× heikompi 10–20 m/s; tie mutkaisempi — osa hitaudesta oikeaa.
+68b [x] 14fcc47 (ks. Työn alla). 0.4.18-loki 20261206_003251: `pass skip why rebuild` yhä 19× (movedWindow true); asiakkaan bad-merkit 375.5/410.6
+   juuri ohitusjahkailussa (myös evade `empty` hw_r 2.03). Mark-näppäimet toimivat (good 1, bad 3).
+   DIAGNOOSI (Sonnet, senior tarkisti koodin): 04d6647 toimii, koordinaatit oikein; hylkäys = ohitussuunnitelman oma kasvu
+   (+6/+21 m) jota age-pad ei kata. KORJAUS vown.lua ~12425: passShort opitaan vain kun agePad ≥ PASS_PAD_MAX (30) →
+   poista se ehto (samePass riittää), short = min(MAX, max(prev, pad + sEnd − sBack + TOL − agePad)), tallenna vain > 0.
+   Testi test_vown_pass.lua R1-kopio (~l.622) oletus-PASS_PAD_MAX:lla, lead 14 m/s, sEnd += pad + 6.3 → ≤ 2 hylkäystä, short ≈ 8.3.
+   Erikseen: `empty` 3–5 cm ohi kapeikossa (cons.lua:526-531, line.lua:207 NARROW_EDGE_MARGIN). TEE 69:n jälkeen (sama tiedosto).
+   YRITYS 6.12. ~01:20 (Sonnet): ehdon poisto + testi → 3 regressiota (PD 802 brakes, 0.4.8 A1 oncoming respawned, G1b):
+   iso opittu short (9.7–36 m) aloittaa ohituksen liian aikaisin. EI commitoitu; patch docs/patches/q68b_passshort_wip.patch.
+   → Codex-konsultaatio 02:31 jälkeen (rajaa opittava lisä? vain pieni ylitys? leadBraking?).
+57A [ ] Risteyksen suun huone: narrowSpan/narrowRoom lukee reitin keskiarvo-hw:n; junctionCut vain ei-lane-ikkunassa ja
+   L3B_CUT=false. Ehdotus: `p.junction`-näytteillä raja leveämmäksi min(mxL/mxR yli hw, CUT_MAX), kun cornerClear todistaa.
+59 [ ] (matala) ~300 km/h katto · 56 [ ] Earth-tien latausvirheiden kolarit → `env` · 54/38 [ ] risteykset tiukkoja
+47 [ ] 0.4.12–0.4.14 pelitestit · 49 [~] neuroverkkopolku · 43 [~] meet_free_gap varjosta käyttöön pelidatan jälkeen
+35 [ ] pyörähdyksestä toipuminen · 34 oppimissuunnitelma · 27/33 0.4.8 · 32/29/30/31 myöhemmin
+
+### 2026-12-05 ilta (61)
+- Seisovan auton kierto omalla kaistalla ja leveämpi uusi luotaus ensimmäisen linjan estyessä. Hylkäys lokittaa lähimmän sädeosuman.
+- Pitoväli ja uudelleenvalinta käyttävät samaa korigeometriaa seisovalle samansuuntaiselle autolle.
+- Lua 2273/0, kohdennettu 240/0. Earth-pelivarmennus auki, muutokset työpuussa.
+
 ### 2026-12-05 ilta (60 profilointi, 51C, GitHub-julkaisu)
 **Tehty:** 60 `cost`-rivit 10 s välein GE- ja auton VM:stä (fps, osioiden ms, lokin rivit/tavut) + `python3 -m brain.acceptance.cost` (Codex, 0cf4b5b); 51C rauhallinen ohituksen paluu kaarevuusrajalla myös ilman vastaantulijaa, kiireellinen paluu välitön (Codex, a0ac4c5; 60 fps 3,7 → 2,8 m/s²); GPL-3.0 + polkujen siivous (e6a4ed6); julkaisu GitHubiin snapshotina. Koko Lua 2268/0, Python 131 OK.
 **Jäi:** PC-synkkaus ja pelitesti (cost-raportista FPS-syy); 57A, 56, 54/38.

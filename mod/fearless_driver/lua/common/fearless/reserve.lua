@@ -456,11 +456,12 @@ function M.needFits(need, style)
   return finite(need) and need <= (style.trackRange or M.TRACK_RANGE)
 end
 
-function M.boldFits(needSpawn, hardMin, div, style, still)
+function M.boldFits(needSpawn, hardMin, div, style, still, sightScale)
   style = type(style) == "table" and style or {}
   local floor0 = M.boldFloor(needSpawn, style, still)
   if not (style.sightTrust == true and floor0 and finite(hardMin) and finite(div)) then return false, nil end
-  local nb = max(floor0, hardMin, div)
+  local k = sightScale or 1
+  local nb = max(floor0 * k, hardMin * k, div)
   return nb <= (style.trackRange or M.TRACK_RANGE), nb
 end
 
@@ -684,10 +685,11 @@ function M.sightOk(sight, need, needSpawn, style, opts)
   local m = finite(opts.margin) and max(opts.margin, 0) or 0
   if not (finite(sight) and finite(need)) then return nil end
   local tol = finite(opts.tol) and opts.tol or M.SIGHT_TOL
-  local fits = M.needFits(need + m, style)
-  if fits and sight >= need + m - tol then return "seen" end
+  local k = opts.sightScale or 1
+  local fits = M.needFits(need * k + m, style)
+  if fits and sight >= need * k + m - tol then return "seen" end
   local pic = finite(opts.picAge) and opts.picAge <= M.PIC_AGE and not opts.picBad
-  if fits and style.sightTrust == true and pic and finite(needSpawn) and sight >= needSpawn + m - tol then
+  if fits and style.sightTrust == true and pic and finite(needSpawn) and sight >= needSpawn * k + m - tol then
     return "trust"
   end
   -- (the bold sight also past needFits: 0.4.7 pass-047 3, below)
@@ -707,6 +709,8 @@ function M.boldWhy(sight, needSpawn, style, opts)
   opts = type(opts) == "table" and opts or {}
   local b = opts.bold
   local floor0 = M.boldFloor(needSpawn, style, type(b) == "table" and b.still == true)
+  local k = opts.sightScale or 1
+  if floor0 then floor0 = floor0 * k end
   if not (style.sightTrust == true and floor0 and type(b) == "table" and finite(b.min) and finite(b.div)
     and finite(sight)) then
     return "off", floor0
@@ -716,7 +720,7 @@ function M.boldWhy(sight, needSpawn, style, opts)
   if b.free ~= true then return "free", floor0 end
   if not (finite(opts.picAge) and opts.picAge <= M.PIC_AGE and not opts.picBad) then return "pic", floor0 end
   if sight < floor0 + m - tol then return "floor", floor0 end
-  if sight < b.min + m - tol then return "hardMin", floor0 end
+  if sight < b.min * k + m - tol then return "hardMin", floor0 end
   if not (sight > b.div + m) then return "div", floor0 end
   return nil, floor0
 end
@@ -953,7 +957,7 @@ function M.sightStep(S, path, ego, need, rayFn, style, now, opts)
           -- last clear sample), refined as the bisection goes: an older
           -- result is never returned past a blocked target (Codex P3 review #1)
           S.res = {t = sc.t, x = sc.x, y = sc.y, z = sc.z, need = sc.need, dist = max(0, sc.lo), path = sc.path,
-            s = sc.s, rhd = sc.rhd, okPath = sc.okPath, prov = true}
+            s = sc.s, rhd = sc.rhd, okPath = sc.okPath, prov = true, scan = sc}
           res = S.res
         else
           sc.k, sc.slope, sc.kc = k, slope, kc
@@ -978,6 +982,15 @@ end
 
 function M.sightBlock(S)
   return type(S) == "table" and S.res and S.res.blk or nil
+end
+
+function M.sightRayBefore(S, sight, div)
+  local res = S and S.res
+  if not res then return false end
+  local scan = res.scan
+  local block = scan and sightFinish(scan, scan.blk) or res.blk
+  return block and block.why == "ray"
+    and (not finite(block.at) or block.at - (res.dist - sight) <= div)
 end
 
 return M

@@ -1,38 +1,41 @@
 # Handoff
-Päivitetty: 2026-12-05 ~21:00 · Claude · main 510861e (+ tämä) · PC = 0.4.14 (0.4.16 EI synkattu)
-Ohjattu ajo: ei käynnissä. 5.–6.12.: sub-agentit Sonnet, Codex tappiin (1 nollauskrediitti jäljellä).
-GitHub: JS-Fi/FearlessDriver (private, GPL-3.0). origin/main 8a1d57c sisältää vielä docs/img-kuvat (poistettu mainista 90d8528). ODOTTAA asiakkaan lupaa: force push yhdeksi snapshotiksi LICENSE-commitin 52011c4 päälle + release v0.4.16-alpha uudelleen uuteen committiin (sama zip dist/fearless_driver_0.4.16.zip, notes scratchpadissa → kirjoita uudelleen CHANGELOGista). Vaihtoehto: tavallinen push (kuvat jäävät historiaan).
+Päivitetty: 2026-12-06 ~18:00 · Claude · main 7939475 (+ handoff-commit) · PC = 0.4.19, repo = 0.4.20
+Ohjattu ajo: q0420 s5 (briiffi ~/.claude/state/ohjaa-q0420.md) — VALMIS
+GitHub: JS-Fi/FearlessDriver (JULKINEN, GPL-3.0). origin/main = 921f240 (0.4.16-snapshot). Push vain pyynnöstä.
 
 ## Työn alla
-Versio 0.4.16 alpha (60 kustannusprofilointi + 51C) mainissa ja GitHubissa. Seuraava bump: main.lua, log.lua, link.lua,
-test_ge_smoke, test_link + CHANGELOG.md, docs/acceptance-tests.md, README §14 (ENGLANNIKSI, ei Rajalla-nimeä). Releaset alpha.
+Ei mitään. Versio 0.4.20 valmis repossa, odottaa asiakkaan PC-synkkaa ja pelitestiä (luvalla).
+Sisältö: mutka sivukaltevalla tiellä (bfadbc1), datatilan kohde eteenpäin (1b40f89), overtakes LHT (d45bd56),
+ohitusten rohkeus q77 (228b7b8), kapea kohtaaminen hidastaen q78 (50b0900, 8934a25), kokeilutila q82 (de1ec4e),
+katselmointikorjaukset q86 (b6bfdfd), versio (7939475). Hyväksytyt riskit: PROGRESS.md → Loki 2026-12-06 ilta.
 
 ## Tarkka jatkokohta
-0. GitHub-päätös yllä (force vs tavallinen push). README nyt: Installation and usage, yleinen pelikone, brain/ = live-loki + analyysi.
-1. Kun asiakkaan pöytäkone on käytössä: kysy lupa synkata (`tools/sync_mod.sh`), pelitesti, lokit `tools/fetch_logs.sh`.
-   Analyysi: `python3 -m brain.acceptance.cost data/pc/logs` (FPS-syy: manual vs own, osiot), `brain.acceptance.maneuvers`
-   (51B/51C lat_peak, blend_t), `laps`, `meets` (53: jääkö 18–24 m/s:n katto päälle).
-2. Jono ilman PC:tä: 57A risteyksen suun huone (KRIITTINEN Codex-katselmointi), 56 env-kolariluokka, 54/38.
+Asiakkaalta: lupa PC-synkkaan + pelitesti docs/acceptance-tests.md §0.4.20 (5 testiä). Datankeruu NN-mallille
+(4–6 × 30 min, ≥ 3 autoa, Earth). Pelitestin jälkeen: lue loki, bad-merkit → jono. Seuraava kehityskohde asiakkaan
+prioriteetin mukaan (ehdokkaat 79, 83, 85 alla).
 
-## Jono
-60 [x] 0cf4b5b `cost`-rivit 10 s välein (side veh/ge, driver, fps, osiot, lokin rivit/tavut). Vain mittaus.
-51C [x] a0ac4c5 pass_back kaarevuusraja: vapaa vastaantulokaista tai ttc ≥ 3 s; back now/urgent välitön; katkeaa heti.
-   pass_out mitattu < 4 m/s² kaikilla fps → ennallaan.
-57A [ ] Risteyksen suun huone: narrowSpan/narrowRoom lukee reitin keskiarvo-hw:n; junctionCut vain ei-lane-ikkunassa ja
-   L3B_CUT=false. Ehdotus: `p.junction`-näytteillä raja leveämmäksi min(mxL/mxR yli hw, CUT_MAX), kun cornerClear todistaa.
-59 [ ] (matala) ~300 km/h katto · 56 [ ] Earth-tien latausvirheiden kolarit → `env` · 54/38 [ ] risteykset tiukkoja
-47 [ ] 0.4.12–0.4.14 pelitestit · 49 [~] neuroverkkopolku · 43 [~] meet_free_gap varjosta käyttöön pelidatan jälkeen
-35 [ ] pyörähdyksestä toipuminen · 34 oppimissuunnitelma · 27/33 0.4.8 · 32/29/30/31 myöhemmin
+## Jono (avoimet; yksityiskohdat PROGRESS.md → Loki)
+79 [ ] ohitus jää vastaantulokaistalle: lock none whyB brake v 33 + evade keep `unprojected` → guard täysjarru (merkki 8)
+80 [ ] turn_room `legs`/`step` (tarkista dzMax:n jälkeen); datatila start_failed ×3 0,3 s:ssa → give_up (ei backoffia);
+   risteyksen yield-täysjarru → peräänajo (merkki 5); run start nopeudessa ohjauksenoton jälkeen → turn park (merkki 9)
+81 [?] peli jäätyi 13:00 (Earth odotti lohkoa 46 s); seuraavalla kerralla CPU-tila ennen sulkemista.
+83 [ ] piennarohitus nearside (asiakas: "aina kun mahtuu"): evader src pass, shoulderGround(dir nearside), Δv ≤ 15,
+   v ≤ 25 päällystämättömällä, ei jakoviivan ylitystä, abort jos lead siirtyy reunaan
+85 [ ] q78 jäljelle: (i) guard jarruttaa seisomaan ~5,6 s vastaantulijan leikatessa sisään (ii) liikkuvan
+   vastaantulijan envelope pitää stopin vaikka room-0 purettu (iii) seisova vastaantulija class "stopped" → narrowStop
+   ei koske. Hug jää ~0.26 m reunasta. (iv) q86: mahtuvan jonossa olevan B:n ei-pysäytys-haaralle oma testi.
+84 [ ] Q3 "close up when only div holds" (ohitus: aja lähemmäs, kun vain divider-etäisyys estää)
+70 [ ] mutkakosketukset muurissa (Italia) · 71 [ ] väärät `obstacle`-pysäköinnit (evade `long`)
+74a [ ] guard.lua ~897 lead-seinän sisällä tavoite leadin nopeus · 74d [ ] evade-plan samassa esteklusterissa
+75b [ ] vanha ikkuna, kun uusi 'line' hw_n 0 · 75c [ ] pass.lua M.edge(v) kytkentä · 73b-iii [?] pass prep nuoresta
+62 [~] FPS-piikit · 57A · 59 · 56 · 54/38 · 47 · 49 neuroverkkopolku · 43 · 35 · 34/27/33/32/29/30/31
 
 ## Laatuportit
-main a0ac4c5: koko Lua 2268/0 · Python unittest 131 OK · e6a4ed6: test_units 9/0 (vain polku-/konenimimuutos).
+b6bfdfd: koko Lua 2371/0 · 7939475: test_ge_smoke + test_link 30/0 · Python 171 OK · ei luajit-jäänteitä.
 
 ## Tiedä tämä nyt
-- **GitHub-julkaisu = snapshot, ei historiaa:** `git fetch origin && pub=$(git commit-tree "main^{tree}" -p origin/main
-  -m "...") && git branch -f public $pub && git push origin public:main` — vain asiakkaan pyynnöstä. Ennen: tarkista
-  `git grep -nIE "/Users/|/private/tmp|claude-501|bazzite"` = 0 ja ettei data/, reference/, tools/local.env ole puussa.
-- SSH GitHubiin toimii (avain lisätty 5.12., host key tarkistettu).
-- **Codexin kirjoitusoikeus = Claude-session nykyinen työkansio käynnistyshetkellä** (cd voi siirtää sitä).
-- Budjettiskriptin välimuisti voi jäädä vanhaksi nollauksen jälkeen: `python3 ~/.claude/hooks/codex-resets.py refresh`.
-- Koko Lua-sarja `tools/run_lua_tests.sh -j 6` (~10 min). Älä muokkaa Lua-tiedostoja, kun sarja ajaa samassa puussa.
-- Ei `pkill -f`, ei paljasta luajitia. Worktreet (q53, q51b, BeamNG_AI_Kaahari-q53, agent-*, *-048…): poisto vain luvalla.
+- Vasemmanpuoleinen liikenne Englannissa: oma kaista d ≈ −1.65, passing side +d (pass.lua `rhd`).
+- GitHub-julkaisu = snapshot (`git commit-tree "main^{tree}" -p origin/main`), vain pyynnöstä; tarkista polut ennen.
+- Koko Lua-sarja `tools/run_lua_tests.sh -j 6` (~10 min, aja taustalla); älä muokkaa Luaa sarjan aikana.
+  vown.lua/main.lua 200-local-raja → VEH.*/M.*. Python: `python3 -m unittest discover -s tests` (ei pytestiä).
+- Ei `pkill -f`, ei paljasta luajitia. Worktreet: poisto vain luvalla. `_common.sh` vaatii bashin.

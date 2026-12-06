@@ -2,9 +2,51 @@
 
 Step-by-step checks per version, run in BeamNG.drive; newest first.
 
+## 0.4.20
+
+Before the test: on the development computer `tools/sync_mod.sh` (or install the release zip), then restart BeamNG. After the run `tools/fetch_logs.sh`. Mark each item OK, or what happened and the time of day.
+
+1. Road with a side slope (camber), including a sloped straight, then real bends on the same road. **Expected:** no braking for a false "bend" on the sloped straight; normal speed through the real bends.
+2. Data-collection mode on, let the own AI finish a route and pick a new destination, several times. **Expected:** the new target lies ahead of the car; no run starts with a U-turn or by driving backwards.
+3. Two-way road behind slower traffic (also England, left-hand traffic: own lane on the left; the overtakes report must show the pass on the correct side). **Expected:** the car passes slower traffic boldly; it does not abort the return to its lane because of a car that has just appeared or respawned behind or beside it.
+4. Narrow road with an oncoming car that physically fits past. **Expected:** the car slows to about 8 m/s at the road's edge and passes without stopping, staying slow until the oncoming car is fully past. With a too-wide oncoming car (or a car queued behind that does not fit) it still stops.
+5. Data mode on for 15–30 min with traffic, then look at the log. **Expected:** the `run_start` data_mode event has `p = 0.2`; some pass/meet decisions carry `explore`. With data mode off, no `explore` entries appear.
+
+## 0.4.19
+
+Before the test: on the development computer `tools/sync_mod.sh` (or install the release zip), then restart BeamNG. In Options → Controls bind "Fearless Driver: data-collection mode on/off". After the run `tools/fetch_logs.sh`. Mark each item OK, or what happened and the time of day.
+
+1. Earth, own AI, press the data-collection key. **Expected:** "Fearless Driver: data mode on"; the setting stays on after a restart of the game and goes off with the same key.
+2. Data-collection mode on, let the own AI drive alone for 15–30 min with traffic. **Expected:** after an ordinary stop it starts again by itself within a few seconds; a car stuck for about a minute, parked three times at one place or damaged is put back on the road a little behind the problem (repaired) and drives to a new destination ("car recovered"); it never lands on another car. `data_recover` rows in the log.
+3. During a pending restart press the AI key or steer yourself. **Expected:** nothing restarts behind your back; the car stays yours until you start the AI again.
+4. Narrow road between walls or kerbs, an oncoming car stops in front of you. **Expected:** the own AI squeezes past slowly if the hard road edge leaves room; a parked facing car is waited for; otherwise it reverses (at most about 40 m) to a wider spot and passes there.
+5. Tight hairpin at speed, and a crest or jump. **Expected:** at full steering lock the car slows instead of ploughing on; in the air the throttle is off (no wheel spin on landing).
+6. Two-way road behind a slower car. **Expected:** a pass with nowhere to go does not speed up; the car does not refuse the same pass over and over; it waits while the lead brakes; a lead pulling away from a stop is followed smoothly.
+7. Sharp bends with a wide arc on an empty road. **Expected:** the car holds the full-width line through the arc and drives round; a refused entry tries again before parking.
+8. Fast open road (for example in Italy). **Expected:** the car accelerates briskly to its planned speed instead of creeping up; on a Finnish-type gravel road the driving feels as before.
+
+## 0.4.18
+
+Before the test: on the development computer `tools/sync_mod.sh` (or install the release zip), then restart BeamNG. In Options → Controls bind "Fearless Driver: mark moment good" and "... bad". After the run `tools/fetch_logs.sh`. Mark each item OK, or what happened and the time of day.
+
+1. Sharp 90° bend on a narrow road with no view round it and no traffic. **Expected:** the own AI slows down and drives round using the whole road width; no "sharp turn does not fit" stop. With an oncoming car at the bend it still stops and waits, then drives on.
+2. Own AI behind a slower car on a two-way road with free stretches. **Expected:** it starts passes sooner and seldom gives up a started pass; a return happens only when an oncoming car comes close (`pass phase back` rows carry `trigger`).
+3. Press the good / bad mark keys a few times while driving (own AI and by hand). **Expected:** a short "Fearless Driver: marked good/bad" notice each time.
+4. Turn the shadow log on and drive by hand through a few meetings on a narrow road. **Expected:** nothing changes for you; `w_meet` rows appear in the log.
+5. Afterwards: `python3 -m brain.acceptance.episodes data/pc/logs/<log>` lists the stops and slowdowns with a cause; `python3 -m brain.acceptance.cost <log>` shows spikes per minute per section and the worst frames.
+
+## 0.4.17
+
+Before the test: on the development computer `tools/sync_mod.sh` (or install the release zip), then restart BeamNG. After the run `tools/fetch_logs.sh`. Mark each item OK, or what happened and the time of day.
+
+1. Two-way road, the oncoming lane holds a standing queue and one of its cars pokes a little into your lane. **Expected:** the own AI creeps past inside its own lane (slowly, never over the centre line) instead of waiting behind it.
+2. Narrow dirt road with flat ground beside it, an oncoming car stops in front of you. **Expected:** after a few seconds the own AI sidesteps onto the flat ground and drives past; next to a ditch or kerb it still waits.
+3. Slow hairpin with an oncoming car appearing late. **Expected:** the own AI brakes on its line instead of a sharp swerve; no `lost_control` stop.
+4. Leave the car driving alone for a longer while. **Expected:** if it ever stops for loss of control while on the road, it drives on by itself after a moment (`recover` in the log); pressing AI off during the stop ends the run as before.
+
 ## 0.4.16
 
-Before the test: on the Mac `tools/sync_mod.sh` (or install the release zip), then restart BeamNG. After the run `tools/fetch_logs.sh`. Mark each item OK, or what happened and the time of day.
+Before the test: on the development computer `tools/sync_mod.sh` (or install the release zip), then restart BeamNG. After the run `tools/fetch_logs.sh`. Mark each item OK, or what happened and the time of day.
 
 1. Drive by hand for a minute, then let the own AI drive the same road for a few minutes (traffic on). **Expected:** nothing visible changes; afterwards `python3 -m brain.acceptance.cost data/pc/logs` lists `manual` and `own` with fps and the sections ranked by ms per frame, so the fps drop under the own AI can be traced.
 2. Own AI passes a slower car on a two-way road with no oncoming car or with the oncoming car still far away (at least 3 s). **Expected:** the return into the own lane is a smooth, gradual move, not a sharp flick; the `maneuver` row of the `pass_back` has `blend_t` 3.
@@ -12,7 +54,7 @@ Before the test: on the Mac `tools/sync_mod.sh` (or install the release zip), th
 
 ## 0.4.15
 
-Before the test: on the Mac `tools/sync_mod.sh`, then restart BeamNG. After the run `tools/fetch_logs.sh`. Mark each item OK, or what happened and the time of day.
+Before the test: on the development computer `tools/sync_mod.sh`, then restart BeamNG. After the run `tools/fetch_logs.sh`. Mark each item OK, or what happened and the time of day.
 
 1. Very fast car (300–400 km/h) on Earth, own AI, two-way road with oncoming traffic. **Expected:** no hard braking from about 80 m/s down to 30–47 m/s at every oncoming car when the gap is normal; the `meet_cap` rows do not oscillate; a body gap ≥ 0.8 m must not get a cap; between 0.6 and 0.8 m the cap is 30–80 m/s.
 2. Same fast car, an oncoming car appears late on a road with short sight distance. **Expected:** the car stays in its own lane (no full-road-width line in the middle of the road) when the free view is not enough for returning to the lane; `line` rows with the reason `why="sight_gate"`; no collision with the oncoming car.
@@ -26,7 +68,7 @@ Before the test: on the Mac `tools/sync_mod.sh`, then restart BeamNG. After the 
 
 ## 0.4.14
 
-Before the test: on the Mac `tools/sync_mod.sh`, then restart BeamNG. After the run `tools/fetch_logs.sh`. Mark each item OK, or what happened and the time of day.
+Before the test: on the development computer `tools/sync_mod.sh`, then restart BeamNG. After the run `tools/fetch_logs.sh`. Mark each item OK, or what happened and the time of day.
 
 1. Drive a route with stops and queues in the Junker with the own AI. **Expected:** the engine keeps running while waiting at stops and in a queue. The log has no `gear_fallback stall` entry.
 2. Try hard braking in the Junker with the own AI. **Expected:** the engine keeps running.
@@ -35,7 +77,7 @@ Before the test: on the Mac `tools/sync_mod.sh`, then restart BeamNG. After the 
 
 ## 0.4.13
 
-Before the test: on the Mac `tools/sync_mod.sh`, then restart BeamNG. After the run `tools/fetch_logs.sh`. Mark each item OK, or what happened and the time of day.
+Before the test: on the development computer `tools/sync_mod.sh`, then restart BeamNG. After the run `tools/fetch_logs.sh`. Mark each item OK, or what happened and the time of day.
 
 1. Narrow road (about 3.5–4 m), the oncoming car drives at the edge. **Expected:** the car meets it slowing down or at speed, and does not stop when the oncoming car leaves room; no contact.
 2. Wide two-lane road (about 7–8 m) after passes and braking. **Expected:** no `narrow_stop` stops at meetings; the car does not stand behind a queue for 70 s.
@@ -46,7 +88,7 @@ Before the test: on the Mac `tools/sync_mod.sh`, then restart BeamNG. After the 
 
 ## 0.4.12
 
-Before the test: on the Mac `tools/sync_mod.sh`, then restart BeamNG. After the run `tools/fetch_logs.sh`. Mark each item OK, or what happened and the time of day.
+Before the test: on the development computer `tools/sync_mod.sh`, then restart BeamNG. After the run `tools/fetch_logs.sh`. Mark each item OK, or what happened and the time of day.
 
 1. Earth, two-lane asphalt road with traffic, own AI. **Expected:** an oncoming car that stays in its lane is met at speed; no drop to about 43 km/h (12 m/s) at the meeting, and the log has no `meet_cap` entry with a cap of 12 when the gap is ≥ 0.6 m. Report: `python3 -m brain.acceptance.meets data/pc/logs --all`.
 2. Narrow road (about 4–5 m) where the car has to use the edge lane to meet. **Expected:** the car slows down (about 12 m/s) or stops to wait; no contact.
@@ -57,7 +99,7 @@ Before the test: on the Mac `tools/sync_mod.sh`, then restart BeamNG. After the 
 
 ## 0.4.11
 
-Before the test: on the Mac `tools/sync_mod.sh`, then restart BeamNG. After the run `tools/fetch_logs.sh`. Mark each item OK, or what happened and the time of day.
+Before the test: on the development computer `tools/sync_mod.sh`, then restart BeamNG. After the run `tools/fetch_logs.sh`. Mark each item OK, or what happened and the time of day.
 
 1. Earth, 6–8 m wide two-lane asphalt road with traffic, own AI. **Expected:** an oncoming car is met at speed without slowing down, and the log has no `narrow_stop` entry with the reason `room` and a space of 0 on a wide road. Meeting report: `python3 -m brain.acceptance.meets data/pc/logs --all`.
 2. Passing a platoon when there is a slower or braking car ahead. **Expected:** the return into the gap leaves a clear distance, and the car does not run into the car ahead.
@@ -66,7 +108,7 @@ Before the test: on the Mac `tools/sync_mod.sh`, then restart BeamNG. After the 
 
 ## 0.4.10
 
-Before the test: on the Mac `tools/sync_mod.sh`, then restart BeamNG (reloading mods alone leaves part of the mod stale). After the run `tools/fetch_logs.sh`. Mark each item OK, or what happened and the time of day. The locations are from the evening test of 4.12. (map Earth).
+Before the test: on the development computer `tools/sync_mod.sh`, then restart BeamNG (reloading mods alone leaves part of the mod stale). After the run `tools/fetch_logs.sh`. Mark each item OK, or what happened and the time of day. The locations are from the evening test of 4.12. (map Earth).
 
 1. Standing queue (at ~17:06, location x −2342.7 y 5666.7, or any traffic-jam or junction queue). **Expected:** the car waits ~3 s and passes or goes around the queue; no endless waiting; it does not pull out in front of an oncoming car.
 2. Narrow asphalt road (~5 m, the evening's location ge_t 240–290, about 16:59–17:00) and an oncoming car. **Expected:** the meeting is driven past slowing down, no stop at "room 0"; if both stop nose to nose, the car sets off slowly past after ~2 s or reverses.
@@ -84,7 +126,7 @@ Known limits (0.4.10):
 
 ## 0.4.9
 
-Before the test: on the Mac `tools/sync_mod.sh`, then restart BeamNG (reloading mods alone leaves part of the mod stale). After the run `tools/fetch_logs.sh`. Mark each item OK, or what happened and the time of day.
+Before the test: on the development computer `tools/sync_mod.sh`, then restart BeamNG (reloading mods alone leaves part of the mod stale). After the run `tools/fetch_logs.sh`. Mark each item OK, or what happened and the time of day.
 
 1. A wide asphalt area next to the road (e.g. a widening, a bus stop or roadside asphalt at the same level), empty road, a bend with asphalt on the outside of the curve. **Expected:** the line uses the asphalt beyond the given edge, the bend is driven at least as fast as before; `edge` event with `phase = "widen"` in the log.
 2. The same place, but with grass or gravel (a different material) next to the road. **Expected:** no widening, the line as in 0.4.8.
@@ -104,7 +146,7 @@ Known limits (0.4.9):
 
 ## 0.4.8
 
-Before the test: on the Mac `tools/sync_mod.sh`, then restart BeamNG (reloading mods alone leaves part of the mod stale). After the run `tools/fetch_logs.sh`. Mark each item OK, or what happened and the time of day.
+Before the test: on the development computer `tools/sync_mod.sh`, then restart BeamNG (reloading mods alone leaves part of the mod stale). After the run `tools/fetch_logs.sh`. Mark each item OK, or what happened and the time of day.
 
 1. A bold pass where an oncoming car appears and the pass does not finish in time (like 29.11. 23:15). **Expected:** the car returns immediately behind the car being passed into its own lane and does not stay standing in the oncoming lane in front of the oncoming car. If it stays in the oncoming lane (e.g. in front of standing oncoming cars), it returns to its own lane as soon as the lane is free; if a fast car comes from behind in its own lane, it waits for it to pass.
 2. A wide straight, a slower car ahead (e.g. 70 km/h), good visibility, no oncoming cars; also try with another car. **Expected:** the pass starts immediately and the car does not follow for long (on 29.11. the AI followed for about 30 s).
@@ -125,7 +167,7 @@ Known limits (0.4.8):
 
 ## 0.4.7
 
-Before the test: on the Mac `tools/sync_mod.sh`, then restart BeamNG (reloading mods alone leaves part of the mod stale). After the run `tools/fetch_logs.sh`. Mark each item OK, or what happened and the time of day.
+Before the test: on the development computer `tools/sync_mod.sh`, then restart BeamNG (reloading mods alone leaves part of the mod stale). After the run `tools/fetch_logs.sh`. Mark each item OK, or what happened and the time of day.
 
 1. Narrow dirt road (about 5.6 m), a slower car ahead, no oncoming cars. **Expected:** the car passes and does not get stuck in the queue; if needed it uses a flat shoulder (at most about 0.5 m beyond the road edge), not a ditch or kerb.
 2. Wide asphalt, a slower car ahead (like 16:25 of the 0.4.6 test). **Expected:** the pass starts boldly and at full throttle, and the car returns to its own lane in front of the car being passed.
@@ -149,7 +191,7 @@ Known limits (0.4.7):
 
 ## 0.4.6
 
-Before the test: on the Mac `tools/sync_mod.sh`, then restart BeamNG (reloading mods alone leaves part of the mod stale). After the run `tools/fetch_logs.sh`. Mark each item OK, or what happened and the time of day.
+Before the test: on the development computer `tools/sync_mod.sh`, then restart BeamNG (reloading mods alone leaves part of the mod stale). After the run `tools/fetch_logs.sh`. Mark each item OK, or what happened and the time of day.
 
 1. Dirt road, an oncoming car (one, then two in a row). **Expected:** the car meets at speed along its own edge and does not stop when there is room; at a narrow spot it stops only if there is not enough room.
 2. Dirt road in a bend, an oncoming car at the same place. **Expected:** no stop merely because of the bend; the car stays on the road.
@@ -172,7 +214,7 @@ Known limits (0.4.6):
 
 ## 0.4.5
 
-Before the test: on the Mac `tools/sync_mod.sh`, reload the mods. After the run `tools/fetch_logs.sh`. Mark each item OK, or what happened and the time of day.
+Before the test: on the development computer `tools/sync_mod.sh`, reload the mods. After the run `tools/fetch_logs.sh`. Mark each item OK, or what happened and the time of day.
 
 1. Platoon of 3 cars on a straight, no oncoming cars. **Expected:** one group pass, no start–cancel loop.
 2. Long platoon (4+ cars, gaps about 60 m). **Expected:** the car passes the first and returns into the gap (`pass` start `gap = {front, dFront, dRear}` in the log), then follows the next; no emergency braking.
@@ -199,7 +241,7 @@ Known limits (0.4.5):
 
 ## 0.4.4
 
-Before the test: on the Mac `tools/sync_mod.sh`, reload the mods. After the run `tools/fetch_logs.sh`. Mark each item OK, or what happened and the time of day.
+Before the test: on the development computer `tools/sync_mod.sh`, reload the mods. After the run `tools/fetch_logs.sh`. Mark each item OK, or what happened and the time of day.
 
 1. Narrow road (dirt road or narrow paved road), an oncoming car approaches, flat ground on the shoulder. **Expected:** the car meets at speed via the shoulder (the scan accepts) and returns to the road; no stop.
 2. The same, but with a ditch or obstacle on the shoulder. **Expected:** one calm stop in time, at least about 10 m before the meeting; the brake does not go on and off.
@@ -225,7 +267,7 @@ Known limits (0.4.4):
 
 ## 0.4.3
 
-Before the test: on the Mac `tools/sync_mod.sh`, reload the mods. After the run `tools/fetch_logs.sh`. Mark each item OK, or what happened and the time of day. Items 1–9 are findings from the owner's game tests, items 10–13 smaller packages and item 14 a regression check.
+Before the test: on the development computer `tools/sync_mod.sh`, reload the mods. After the run `tools/fetch_logs.sh`. Mark each item OK, or what happened and the time of day. Items 1–9 are findings from the owner's game tests, items 10–13 smaller packages and item 14 a regression check.
 
 1. Two-way road, about 6.6 m wide (hw 3.3), oncoming cars, the own car drives in its own lane. **Expected:** the car does not slow down to almost a stop at an oncoming car (before 30–44 → about 11 m/s); the oncoming car stays in its own lane and the car drives past at the same speed. Log: no cap of 12 m/s in the `lane_slow`/`meet` events when the body gap is over about 1 m.
 2. The same road without traffic, a slow car ahead (11–14 m/s), no oncoming car in view. **Expected:** the car passes boldly: the pass starts about 1 s after it becomes worthwhile, also on a road without lane data (a road of about 5.8 m) and also when a bend or hill limits visibility to about 330 m (the bold respawn model). No contact with the car being passed, and the pass does not start if an oncoming car would arrive in front. Log: `pass` event, time "worthwhile" → "starts".
@@ -255,7 +297,7 @@ Known limits (0.4.3):
 
 ## 0.4.2
 
-Before the test: on the Mac `tools/sync_mod.sh`, reload the mods. If the car was driven on sand with 0.4.0/0.4.1, clear the learned grip from the menu *Forget this car's learning*. After the run `tools/fetch_logs.sh`. Mark each item OK, or what happened and the time of day.
+Before the test: on the development computer `tools/sync_mod.sh`, reload the mods. If the car was driven on sand with 0.4.0/0.4.1, clear the learned grip from the menu *Forget this car's learning*. After the run `tools/fetch_logs.sh`. Mark each item OK, or what happened and the time of day.
 
 1. Earth, dirt road without traffic, the same route twice (same car, e.g. luxsedan). **Expected:** the line does not jump to the middle and back (no sudden sideways throw on a straight); the second run is faster than the first and the car does not drive off. Log: no `centre` jumps over short intervals in the `line` events.
 2. The same dirt road: the car slides tail first in bends and spins its wheels at starts. **Expected:** the slide looks controlled and the learned grip does not drop (the learning state in the menu does not drop during the run); log `learn_obs` slide ctl `ok` allowed, `learn` why `slide_lost` only if the car really loses it.
@@ -279,9 +321,9 @@ Interpreting the log: `tools/fetch_logs.sh`, then in the repo root `python3 -m b
 
 ## 0.4.0
 
-Before the test: on the Mac `tools/sync_mod.sh`, then start the game; own AI, obstacle detection and obstacle evasion on, *Driving line: shown* helps to see the followed cars. Mark each item #OK, or what happened (and the time of day). Also test the items of 0.3.7 and earlier versions below.
+Before the test: on the development computer `tools/sync_mod.sh`, then start the game; own AI, obstacle detection and obstacle evasion on, *Driving line: shown* helps to see the followed cars. Mark each item #OK, or what happened (and the time of day). Also test the items of 0.3.7 and earlier versions below.
 
-0. Traffic on (Traffic → 10 cars), own AI, *Start AI*; after the run `tools/fetch_logs.sh` on the Mac. **Expected:** the drive starts (no refusal) and the `traffic` log at the start of the run shows `objects` > 0 (the game's smoke test).
+0. Traffic on (Traffic → 10 cars), own AI, *Start AI*; after the run `tools/fetch_logs.sh` on the development computer. **Expected:** the drive starts (no refusal) and the `traffic` log at the start of the run shows `objects` > 0 (the game's smoke test).
 1. Utah or West Coast, traffic on (Traffic → 10 cars), own AI, a long route. **Expected:** the drive starts (no refusal); the car stays in its own lane when cars are visible and cuts bends on an empty road. During the drive *Driving line: shown* shows the followed cars as boxes.
 2. A slow car ahead on a two-lane main road. **Expected:** follows closely, passes as soon as a straight is visible and there are no oncoming cars, returns to the lane in front of the car passed.
 3. The same on a winding or hilly section. **Expected:** does not pass in a blind bend or on a crest (log `pass skip sight`); passes on the first visible straight.
@@ -295,7 +337,7 @@ Logs: `tools/fetch_logs.sh`; events to follow `traffic`, `pass`, `veh_guard`, `c
 
 ## 0.3.7
 
-Before the test: on the Mac `tools/sync_mod.sh`, then start the game; traffic off, AI stopped, car stationary. Mark each item #OK, or what happened (and the time of day). Also test the items of 0.3.6 and earlier versions below.
+Before the test: on the development computer `tools/sync_mod.sh`, then start the game; traffic off, AI stopped, car stationary. Mark each item #OK, or what happened (and the time of day). Also test the items of 0.3.6 and earlier versions below.
 
 1. Gridmap, own AI, *Profile car*. **Expected:** a notice of the manoeuvres that fit (*"profiling - steering, straight … m, circles 20/40/80/150 m"*); the car drives the manoeuvres and returns corrected to the starting place between them; finally *"profiling done - ASPHALT, lateral limit … g (confidence 100%)"*; the notice of the *Profile* item shows the latest profiling.
 2. Utah, parking lot. **Expected:** only the manoeuvres that fit are announced and driven (e.g. M1 and small circles); the car does not hit light poles or kerbs.
@@ -306,11 +348,11 @@ Before the test: on the Mac `tools/sync_mod.sh`, then start the game; traffic of
 7. After profiling, the same car on the road, own AI. **Expected:** `learn` events and a `profile` message in the log with the source `profile`; the sample's `plan.f` is close to the cap right at the start of the drive (0.70 in 0.3.5); bends faster than with an unprofiled car.
 8. R (reset) by hand in the middle of a manoeuvre (not the return phase). **Expected:** *"profiling stopped (the car was reset) - results so far saved"*.
 9. To be checked separately: the 40 m circle of M3 starts in at least 2nd gear without over-revving (when the car has an earlier own drive); the menu item changes between *Stop profiling* ↔ *Profile car*; *Start AI* during profiling shows *Stop AI* and stops the profiling; the profiling stamp survives a restart of the game.
-10. Mac: `tools/fetch_logs.sh`. Look in the log for: the events `profile_check`, `maneuver_start`, `maneuver_end`, `steer_check`, `return_request`, `return_done`, `profile_end` and the sample's `mv`.
+10. On the development computer: `tools/fetch_logs.sh`. Look in the log for: the events `profile_check`, `maneuver_start`, `maneuver_end`, `steer_check`, `return_request`, `return_done`, `profile_end` and the sample's `mv`.
 
 ## 0.3.6
 
-Before the test: on the Mac `tools/sync_mod.sh`, then start the game; own AI, obstacle detection and obstacle evasion on, *Line choice: full road* unless otherwise stated; mark each item #OK, or what happened (and the time of day). Also test the items of 0.3.5, 0.3.4 and 0.3.3 below.
+Before the test: on the development computer `tools/sync_mod.sh`, then start the game; own AI, obstacle detection and obstacle evasion on, *Line choice: full road* unless otherwise stated; mark each item #OK, or what happened (and the time of day). Also test the items of 0.3.5, 0.3.4 and 0.3.3 below.
 
 1. Utah, a winding road, *Driving line: shown*. **Expected:** the driving line goes through bends outside–inside–outside and returns closer to the middle on a straight; the wheels stay on the road.
 2. The same route twice, *Line choice: road centre* and *full road*. **Expected:** full road is faster (the time in the run summary); in the log `plan.dev` is large in bends and `line_summary` at the end of the run.
@@ -319,11 +361,11 @@ Before the test: on the Mac `tools/sync_mod.sh`, then start the game; own AI, ob
 5. Two obstacles in a row (e.g. cones 100 m apart). **Expected:** both are driven around without stopping.
 6. A parked car or another long (under 40 m) obstacle at the edge of the road (traffic off, an object from the map). **Expected:** going around from alongside.
 7. Road blocked (an obstacle across the road or an obstacle over 40 m long across the whole width). **Expected:** a stop in front of the obstacle as before.
-8. Mac: `tools/fetch_logs.sh`. Look in the log for: `plan.dev`, `plan.track`, the events `edge`, `line`, `line_summary` and `evade` (`reasons`, `keep`, `last_resort`, `returned`, `start.len`).
+8. On the development computer: `tools/fetch_logs.sh`. Look in the log for: `plan.dev`, `plan.track`, the events `edge`, `line`, `line_summary` and `evade` (`reasons`, `keep`, `last_resort`, `returned`, `start.len`).
 
 ## 0.3.5
 
-Before the test: on the Mac `tools/sync_mod.sh`, then start the game; own AI, obstacle detection on unless otherwise stated; mark each item #OK, or what happened (and the time of day). Also test the items of 0.3.4 and 0.3.3 below.
+Before the test: on the development computer `tools/sync_mod.sh`, then start the game; own AI, obstacle detection on unless otherwise stated; mark each item #OK, or what happened (and the time of day). Also test the items of 0.3.4 and 0.3.3 below.
 
 1. The same car, the same **winding** asphalt route three times. **Expected:** in the log `plan.kl` and `plan.f` rise from one run to the next, the time shortens. A bold pace → several slides may occur, but the car does not drive off and the limit drops immediately after a slide.
 2. Restart the game, the same car. **Expected:** the event `profile` (loaded) in the log, and the drive continues from the learned level.
@@ -333,21 +375,21 @@ Before the test: on the Mac `tools/sync_mod.sh`, then start the game; own AI, ob
 6. A long steep downhill with hard braking. **Expected:** `plan.bte` drops, the event `stop_cap` is logged, the speed drops and the stop is not late.
 7. **Manual car** (a configuration with "(M)" in its name), a winding route. **Expected:** the transmission mode changes to realistic for the duration of the drive and returns at the end; gears go up in acceleration before the limiter, downshifts before a bend, no over-revving and no stalling; `shift` events in the log. On sand the start is in 2nd gear, the rear stays in line.
 8. **Automatic car** (e.g. luxsedan). **Expected:** arcade as before; `gear_mode` = arcade in the log, the reason being automatic.
-9. Mac: `tools/fetch_logs.sh`. Look in the log for: `plan.kl`, `plan.f`, `plan.c`, `plan.probe`, `plan.stopA`, `plan.bte`, `plan.gear`, `plan.rpm`, `plan.gmode`; the events `learn` (reason steady / probe / probe_abort / loss / game_ai), `learn_skip`, `profile`, `stop_cap`, `shift`, `gear_mode`, `gear_fallback`, `tcs` and `pedal_model`, and the summary at the end of the run.
+9. On the development computer: `tools/fetch_logs.sh`. Look in the log for: `plan.kl`, `plan.f`, `plan.c`, `plan.probe`, `plan.stopA`, `plan.bte`, `plan.gear`, `plan.rpm`, `plan.gmode`; the events `learn` (reason steady / probe / probe_abort / loss / game_ai), `learn_skip`, `profile`, `stop_cap`, `shift`, `gear_mode`, `gear_fallback`, `tcs` and `pedal_model`, and the summary at the end of the run.
 
 ## 0.3.4
 
-Before the test: on the Mac `tools/sync_mod.sh`, then start the game; own AI, obstacle detection on unless otherwise stated. Mark each item #OK, or what happened (and the time of day). Also test the items of 0.3.3 (evasion and grip fixes) below.
+Before the test: on the development computer `tools/sync_mod.sh`, then start the game; own AI, obstacle detection on unless otherwise stated. Mark each item #OK, or what happened (and the time of day). Also test the items of 0.3.3 (evasion and grip fixes) below.
 
 1. Utah or West Coast USA, your fastest car, traffic off, a GPS destination at the end of a long straight. **Expected:** accelerates close to the car's top speed and stays on the line without oscillation; slows down for bends as before.
 2. BeamNG.Earth, motorway, a destination over 3 km away. **Expected:** the speed rises to the top on straights; no oscillation; the car stops at the destination as before (not before it at the end of the local route).
 3. An obstacle on the straight (e.g. a bollard or sign on Earth) at top speed. **Expected:** hard braking and a stop in time (*"obstacle on the road - stopped, parking brake on"*) or an evasion, no contact.
 4. From the menu *Obstacle detection: off*, a new run on a long straight. **Expected:** top speed, bends limit.
-5. Mac: `tools/fetch_logs.sh`. **Expected:** in the log samples `plan.lim` = `none` (full throttle, the engine limits) on a straight at top speed; the ms p95 of the `scan` statistics under 2 ms; on Earth the event `route_source` with the source `earth` and a small `join_d` (under a few metres); in asphalt bends `plan.beta_r` under 4°, in accelerations on sand `plan.tcs` under 1; the distances of `obstacle` hits tell the visibility on Earth.
+5. On the development computer: `tools/fetch_logs.sh`. **Expected:** in the log samples `plan.lim` = `none` (full throttle, the engine limits) on a straight at top speed; the ms p95 of the `scan` statistics under 2 ms; on Earth the event `route_source` with the source `earth` and a small `join_d` (under a few metres); in asphalt bends `plan.beta_r` under 4°, in accelerations on sand `plan.tcs` under 1; the distances of `obstacle` hits tell the visibility on Earth.
 
 ## 0.3.1
 
-Before the test: on the Mac `tools/sync_mod.sh`, then start the game. Mark each item #OK, or what happened.
+Before the test: on the development computer `tools/sync_mod.sh`, then start the game. Mark each item #OK, or what happened.
 
 1. Bind *Fearless Driver: menu* (one-time setup, step 2 in the README) and press it. **Expected:** the quick menu opens on the page *Fearless Driver*: *Start AI*, *Driver: own AI*, *Limit cap − / + (100%)*, *Driving line: hidden*, *Obstacle detection: on*, *Profile: none*. A second press closes the menu.
 2. Utah, Freeroam, traffic and parked cars off, a GPS destination 1–3 km away. Select *Start AI* from the menu with the controller. **Expected:** *"Fearless Driver: own AI driving"* (not *"release the controls first"*); the car drives along the centre line of the route and slows down before bends.
@@ -360,7 +402,7 @@ Before the test: on the Mac `tools/sync_mod.sh`, then start the game. Mark each 
 9. About 10 km drive with the own AI. **Expected:** at most one false stop because of an obstacle on an empty road.
 10. From the menu *Obstacle detection: off*, a new run to the obstacle. **Expected:** *"obstacle detection off"* (in the middle of a run followed by *"(from the next run)"*), and the next run does not stop at the obstacle.
 11. Switch to *Driver: game AI* and *Driving line: shown*, close the game and restart. **Expected:** the menu shows the same choices.
-12. Mac: `tools/fetch_logs.sh`. **Expected:** the log samples have the fields `drv` and `plan` and the obstacle search statistics `scan`.
+12. On the development computer: `tools/fetch_logs.sh`. **Expected:** the log samples have the fields `drv` and `plan` and the obstacle search statistics `scan`.
 
 ## 0.3.2
 
@@ -370,7 +412,7 @@ Before the test: on the Mac `tools/sync_mod.sh`, then start the game. Mark each 
 
 ## 0.3.3
 
-Before the test: on the Mac `tools/sync_mod.sh`, then start the game; own AI, obstacle detection on. Mark each item #OK, or what happened (and the time of day).
+Before the test: on the development computer `tools/sync_mod.sh`, then start the game; own AI, obstacle detection on. Mark each item #OK, or what happened (and the time of day).
 
 1. Open the menu. **Expected:** with the own AI the page has a new item *Obstacle evasion: on* (below the *Obstacle detection* item); with the game AI the item is not shown.
 2. Earth, the same route as at the traffic sign of 22.11. (the sign in the middle of the road). *Driving line: shown*. **Expected:** the car goes around the sign from the side and continues without stopping; the driving line bends past the sign before the car is at it, and the car returns to its line after the sign.
@@ -378,23 +420,23 @@ Before the test: on the Mac `tools/sync_mod.sh`, then start the game; own AI, ob
 4. An obstacle with a ditch, a guard rail or a steep edge next to it. **Expected:** the car stops in front of the obstacle as in 0.3.2 (*"obstacle on the road - stopped, parking brake on"*).
 5. From the menu *Obstacle evasion: off*, a new run to the sign of item 2. **Expected:** *"obstacle evasion off"*; the car stops in front of the sign as in 0.3.2.
 6. A long drive (about 10 km on Earth) with evasion on. **Expected:** no needless evasions on an empty road, no driving off; the drive feels as smooth as in 0.3.2.
-7. Mac: `tools/fetch_logs.sh`. **Expected:** in the log at item 2 the `evade` events in the order probe → plan → start → done; the `scan` statistics of the samples do not grow noticeably during the evasion.
+7. On the development computer: `tools/fetch_logs.sh`. **Expected:** in the log at item 2 the `evade` events in the order probe → plan → start → done; the `scan` statistics of the samples do not grow noticeably during the evasion.
 
 ## 0.3.3 (grip fixes, evening of 22.11.)
 
-Before the test: on the Mac `tools/sync_mod.sh`, then start the game; own AI, luxsedan (or another powerful rear-wheel-drive car). The version number is still 0.3.3; the new code can be recognised from the `plan.tcs` and `plan.slide` fields of the log samples. Mark each item #OK, or what happened (and the time of day).
+Before the test: on the development computer `tools/sync_mod.sh`, then start the game; own AI, luxsedan (or another powerful rear-wheel-drive car). The version number is still 0.3.3; the new code can be recognised from the `plan.tcs` and `plan.slide` fields of the log samples. Mark each item #OK, or what happened (and the time of day).
 
 1. Dirt road, the car's own traction control off (as on 22.11.), start from standstill. **Expected:** the car accelerates without the rear stepping out; the rear tyres may spin briefly, but the car stays on the line and does not stop with the reason *lost_control*.
 2. The same with the car's traction control on. **Expected:** equally controlled or calmer.
 3. Brisk bends on sand (limiter 1.0). **Expected:** if the rear kicks out, the steering turns briefly in the direction of the slide (countersteer), the throttle eases and the car returns to its line; no spin.
 4. Ordinary winding drive on asphalt (Utah or West Coast USA). **Expected:** the drive as before; the steering does not twitch in bends.
 5. If the car lightly bumps into something, **expected:** the drive continues. A clear crash still stops it (*"Fearless Driver: crash detected, stopping"*).
-6. Mac: `tools/fetch_logs.sh`. **Expected:** in the samples `plan.tcs` under 1 in accelerations on sand, `plan.slide` over 0 only during kick-outs; in asphalt driving `plan.slide` stays at 0 and `plan.beta_r` under 4°.
+6. On the development computer: `tools/fetch_logs.sh`. **Expected:** in the samples `plan.tcs` under 1 in accelerations on sand, `plan.slide` over 0 only during kick-outs; in asphalt driving `plan.slide` stays at 0 and `plan.beta_r` under 4°.
 
 ## 0.2
 
 1. Bind the action (one-time setup, step 2 in the README). **Expected:** *Fearless Driver: AI on/off* is found in the Gameplay category. #OK
-2. Utah or West Coast USA, Freeroam, a GPS destination 1–3 km away; the brain running on the Mac and `config.json` in place. #OK
+2. Utah or West Coast USA, Freeroam, a GPS destination 1–3 km away; the brain running on the brain computer and `config.json` in place. #OK
 3. Drive normally and press the button. **Expected:** the notice *"Fearless Driver: AI driving (aggression 0.6)"*; the AI drives the route over the full width of the road and avoids other cars; the state `driving` on the brain's status line. #OK
 4. Nudge the stick. **Expected:** *"Fearless Driver: control returned to you"*, steering returns immediately without a jerk. #OK
 5. In a curve, press just the brake or the throttle. **Expected:** steering returns, and the steering angle does not jerk. #OK
@@ -404,6 +446,6 @@ Before the test: on the Mac `tools/sync_mod.sh`, then start the game; own AI, lu
 9. Aggression + / −. **Expected:** *"Fearless Driver: aggression 0.7"* etc. (limits 0.3–1.0, step 0.1); a run in progress speeds up or calms down. #OK, or at least I think 1.0 was more aggressive.
 10. The button without a destination. **Expected:** *"Fearless Driver: set a GPS destination first (big map, M)"*. The button during a taxi mission. **Expected:** *"Fearless Driver: another system controls the car (mission, scenario or taxi)"*. #OK
 11. Items 3–8 both at the current ~24 fps (iGPU) and with the RX 7900 GRE.
-12. Mac: `tools/fetch_logs.sh`. **Expected:** `data/pc/logs/*.jsonl` files; the brain showed the status line during the drive.
+12. On the development computer: `tools/fetch_logs.sh`. **Expected:** `data/pc/logs/*.jsonl` files; the brain showed the status line during the drive.
 
 If an item does not work, note the item number, the time of day and what happened, and fetch the logs with `tools/fetch_logs.sh` — the log has the events (`ai_on`, `ai_refused`, `override`, `takeover_effective`, `stopping`, `parked`, `released`, `aggression`).

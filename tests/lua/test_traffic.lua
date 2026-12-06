@@ -49,6 +49,27 @@ end
 
 -- Classification -------------------------------------------------------------------------------
 
+-- 0.4.19: a car behind the own car and slightly off the road, drifting towards it, was "crossing"
+-- (the not-on-road branch came before the behind test): noise events with a negative sIn.
+T.test("traffic: an off-road car behind is behind; an off-road crossing car ahead is still crossing", function()
+  local C = straight()
+  local S = TR.new({})
+  run(S, {
+    car("behindOff", 8, -30, -2, 10), -- 8 m off the centre (hw 3.5, margin 3), moving in, 30 m behind
+    car("behindOffStill", 12, -30, 0, 0),
+    car("aheadOff", 8, 80, -2, 10),
+    car("crossAhead", -30, 80, 15, 0),
+  }, 0, C)
+  T.eq(S.tracks.behindOff.onRoad, false, "behindOff: off the road, onRoad assigned")
+  T.eq(S.tracks.behindOff.class, "behind", "off-road car behind (moving in)")
+  T.eq(S.tracks.behindOffStill.class, "behind", "off-road car behind, standing")
+  T.eq(S.tracks.aheadOff.onRoad, false, "aheadOff: off the road")
+  T.eq(S.tracks.crossAhead.class, "crossing", "off-road crossing car ahead")
+  T.eq(S.tracks.crossAhead.onRoad, false, "crossAhead: onRoad assigned")
+  local a = S.tracks.aheadOff.class
+  T.ok(a == "crossing" or a == "off", "off-road car ahead is never behind: " .. tostring(a))
+end)
+
 T.test("traffic: lead, oncoming, crossing, parked, stopped, behind and off on a straight", function()
   local C = straight()
   local S = TR.new({})

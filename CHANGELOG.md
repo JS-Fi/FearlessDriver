@@ -2,7 +2,39 @@
 
 Semantic versioning; newest first. Development versions are marked with their in-game test status.
 
-## 0.4.16 — 2026-12-05 (alpha, not yet tested in game)
+## 0.4.20 — 2026-12-06 (alpha, not yet tested in game)
+
+- Cambered roads: a bend on a road with a side slope is read on its real height difference, so the car no longer brakes for a false "bend" on a sloped straight and reads bends correctly on cambered roads.
+- Data mode picks its next target ahead of the car and swaps a route that would start backwards.
+- The overtakes report recognises left-hand traffic.
+- Bolder passing: a committed pass's return is no longer aborted at once by a respawned or freshly seen same-direction car (0.65 s grace), nor by a car ahead of the gap's front car in the return lane; a bold group pass wins over a gap pass when no oncoming car is tracked.
+- Narrow meetings: when the oncoming car physically fits, the car drives past slowly (about 8 m/s) at the road's edge instead of stopping dead; the slow pass lasts until the oncoming car is fully past; a squeeze past a standing car survives the pick moving to a car queued behind it and keeps its low speed cap; a car queued behind that does not fit still gets a stop.
+- Data mode exploration: in about one case in five, data mode tries a bolder pass (needs less sight) or a tighter narrow meeting, logged per decision (new `explore` column, dataset builder version 7) so the neural-network dataset covers bolder choices. Normal driving is unchanged.
+
+## 0.4.19 — 2026-12-06 (alpha, not yet tested in game)
+
+- Data-collection mode: a new key "Fearless Driver: data-collection mode on/off" (unbound by default, saved setting, default off) keeps the own AI driving unattended. After a stop it starts again; a car that is stuck for 60 s, parks three times at the same place or gets damaged is repaired at a free road point of its own earlier driving at least 30 m back and drives on to a new random destination (at most 6 recoveries in 10 min, then the mode gives up). The AI key or the owner taking over cancels any pending restart. Recoveries are logged as `data_recover`, and the dataset drops decisions whose outcome overlaps a recovery.
+- Narrow-road standoff: on a narrow road between walls the car squeezes past on the hard road bound, keeps waiting for a parked facing car, and otherwise reverses (at most 40 m) to a wider spot; the reverse gets time for its distance and checks the whole body.
+- Full steering lock beyond the grip caps the speed, and the throttle is cut while the car is in the air (airborne is judged from the total wheel load).
+- Overtaking: a pass with no way left to choose holds the plan's end speed instead of accelerating; a pass plan's small growth is learned so the same pass is not refused again and again; a pass waits while the lead brakes, aborts on lead drift only when the exit closes, and a return conflict with a same-direction car is logged as `return_car`. A standing lead that starts moving opens the comfortable entry again.
+- Sharp turns are judged by the road's own arc across both legs, a refused probe is retried before parking, and the full-width line holds through a wide arc.
+- Slow acceleration on fast roads (seen in Italy): the speed loop unwinds a negative integrator while the car lags the planned acceleration, and acceleration is planned from at least 0.35 of the grip; the log carries the loop's I term and command.
+
+## 0.4.18 — 2026-12-06 (alpha, not yet tested in game)
+
+- Sharp blind turn on an empty road: the car keeps the accepted full-width arc and takes the turn slowly instead of switching to a lane line it cannot drive; a refused entry ("sharp turn does not fit") retries from standing or backs up a little (at most twice) before it parks; the lane hold ends once the oncoming car has passed.
+- Overtaking with less hesitation: a rebuilt driving window no longer throws away a prepared pass, and a started pass goes back only for an urgent oncoming car or an exit that is closing (lead drift alone no longer sends it back); every return logs its trigger.
+- Learning data: two new keys, "Fearless Driver: mark moment good" and "... bad" (unbound by default), log a `mark` that the dataset links to the ~20 s before it; the shadow log records the owner's own meetings (`w_meet`, dataset source `hand_meet`); the dataset's train/val split is stratified per source.
+- Measurements: `cost` rows count frames over 8/16/33 ms per section and log the worst frame's context (sections, situation tag); the drive section is split into sub-sections. New report `python3 -m brain.acceptance.episodes` lists stops and slowdowns with their cause and time lost.
+
+## 0.4.17 — 2026-12-05 (alpha, partly tested in game: the sharp-turn stop, pass hesitation and narrow-road standoffs came from its test)
+
+- No more waiting behind a standing car that pokes into the own lane beside a full oncoming queue: the car creeps past inside its own lane, trying a wider line on the right when the first is blocked; a blocked evasion logs the nearest scan hit.
+- Standoff on a narrow dirt road: a standing or crawling car starts its sidestep from where it stands, and level, clear ground beside a narrow dirt road counts as room (the swept body is still probed for kerbs, ditches and posts).
+- No false loss-of-control stop in a slow hairpin: a late lane switch that would jump the aim more than 1 m brakes on the current line instead, and a heading error caused by our own line change does not count.
+- Recovery: after a loss-of-control stop the car drives on when it stands on the road facing the right way (at most twice a minute, logged as `recover`); off-road, crash, damage and the AI-off key still end the run.
+
+## 0.4.16 — 2026-12-05 (alpha, partly tested in game: the stops below came from its test)
 
 - Per-frame cost profiling: `cost` log rows every 10 s from the GE and vehicle Lua VMs (frame time, fps, per-section ms, log volume); report `python3 -m brain.acceptance.cost`.
 - Gentler pass return: a calm return limits its curvature request like the lane entry when the oncoming lane is clear or the meeting is at least 3 s away; urgent returns stay immediate.
@@ -286,7 +318,7 @@ Semantic versioning; newest first. Development versions are marked with their in
 - Any steering or pedal movement by the player returns control immediately, and the player's gearbox mode is restored.
 - The watchdog stops the car in a controlled way if the mod's GE side stops responding. Reset and reloads (Ctrl+L, Ctrl+R) are handled.
 - All driving (player and AI) is logged to a JSONL file (`rajalla/logs/`).
-- Optional brain link: the brain on the Mac follows the run and prints a status line once a second, but does not steer. The address is in the file `rajalla/config.json`.
+- Optional brain link: the brain on another computer follows the run and prints a status line once a second, but does not steer. The address is in the file `rajalla/config.json`.
 - The diagnostic mode (0.1.0) remains for Earth driving. It and an AI run are not active at the same time.
 
 ## 0.1.0 — 2026-11-21 (development version, not yet tested in game)

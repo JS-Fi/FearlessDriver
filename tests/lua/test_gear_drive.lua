@@ -429,7 +429,7 @@ T.test("gear drive: braking for a bend shifts down before it, none over LAT_MAX 
   local pts, total = track({{len = 800}, {r = 60, deg = 90, right = true}, {len = 500}})
   start(game, pts, total, nil, "obstacles = false")
   local atLimit, entryGear, entryBusy, corner, vMin, s = 0, nil, nil, 0, math.huge, nil
-  local inBend, exitRpm, prevLat = false, nil, nil
+  local inBend, exitRpm, prevLat, overT = false, nil, nil, 0
   drive(game, 120, function(g, _, _, newShifts)
     local vs = vgear(g).debugState()
     local o = vs and vs.obs
@@ -443,7 +443,11 @@ T.test("gear drive: braking for a bend shifts down before it, none over LAT_MAX 
     end
     prevLat = o.lat
     if lat > 0.8 then atLimit = atLimit + 1 end
-    if lat > G.LAT_MAX then
+    -- the bend: LAT_MAX exceeded for 0.2 s on end (0.4.19: the turn-in's
+    -- transient peaks at 0.47-0.50 at 34 m/s, where 3rd is the ideal; a run
+    -- 0.03 m/s apart crossed 0.5 there for a frame or two)
+    overT = lat > G.LAT_MAX and overT + (g.frameDt and g.frameDt(g) or W.FRAME_DT) or 0
+    if overT >= 0.2 then
       inBend, vMin = true, min(vMin, o.v or vMin)
       if not entryGear then entryGear, entryBusy = vs.gear, vgear(g).shifting("r1") end
     elseif inBend and not exitRpm then

@@ -684,6 +684,35 @@ T.test("probe: swept ground probe with opts.kerb rejects a 14 x 10 cm kerb betwe
   T.eq(swept(low).ok, true, "a 9 cm kerb (under MAX_STEP) passes")
 end)
 
+-- 0.4.19 log 20261206_122824: a wide turn probe on a cambered road parked for
+-- "height" at its outer lines (0.25-0.31 m off the centre reference) though
+-- the cross slope was within MAX_SLOPE. The height limit grows with a line's
+-- offset (PR.dzMax); a ditch or step on the shoulder is still rejected.
+T.test("probe: a wide swept probe on a 12 % cross slope passes, a 0.3 m drop beside it is still rejected (0.4.19)", function()
+  -- (along the centre: an offset candidate line changes its lateral over its
+  -- ramps, which the swept probe's end-only reference cannot follow on a slope)
+  local line = candidateLine(road(0, 200), 0)
+  local function swept(ground)
+    local gp = PR.newGround(line, HALF, {rng = fixed(0.5), swept = 2.0, kerb = true})
+    local cast, frames = R.caster(R.newWorld({ground = ground})), 0
+    while gp.state == "probing" and frames < 1000 do
+      PR.stepGround(gp, cast, 120)
+      frames = frames + 1
+    end
+    return PR.groundResult(gp)
+  end
+  T.near(PR.dzMax(0), PR.MAX_DZ, 1e-9, "the centre keeps MAX_DZ")
+  T.ok(PR.dzMax(2.95) > 0.12 * 2.95, "an outer line's limit covers a 12 % slope")
+  local res = swept(function(_, y) return 0.12 * y end)
+  T.eq(res.ok, true, "a 12 % cross slope over a 6 m wide probe: " .. tostring(res.reason)
+    .. " dz " .. tostring(res.at and res.at.dz) .. " k " .. tostring(res.at and res.at.k))
+  -- a 0.3 m drop under the outer metre of one side, along x 60-70
+  res = swept(function(x, y) return 0.12 * y - ((x > 60 and x < 70 and -y > 2.0) and 0.3 or 0) end)
+  T.eq(res.ok, false, "the drop is rejected")
+  T.ok(res.reason == "step" or res.reason == "slope" or res.reason == "height" or res.reason == "kerb",
+    "a ground reject: " .. tostring(res.reason))
+end)
+
 -- fearless_vobstacle wiring --------------------------------------------------
 
 local function vec3(x, y, z) return {x = x, y = y, z = z} end

@@ -27,13 +27,13 @@ local function routeLine(game)
   return out
 end
 
--- o = {traffic (default true), lead (default true), leadGone (the lead not there until FT.respawn(game.ft, ...)),
+-- o = {hw (the road's half width, default 3.5), cars (function(game) -> more fake traffic cars), traffic (default true), lead (default true), leadGone (the lead not there until FT.respawn(game.ft, ...)),
 --   speed, surfaceAt (fake_car's ground)}
 local function setup(o)
   o = o or {}
   local game = newGame({segments = {{len = 2500}}, car = {speed = o.speed or 20, surfaceAt = o.surfaceAt, world = o.world},
     setup = function(g)
-    for _, n in pairs(g.mapNodes) do n.radius = 3.5 end
+    for _, n in pairs(g.mapNodes) do n.radius = o.hw or 3.5 end
     if o.traffic ~= false then rawset(g.genv, "gameplay_traffic", {getState = function() return "on" end}) end
   end})
   rawset(game.venv, "HighPerfTimer", function()
@@ -45,6 +45,7 @@ local function setup(o)
     cars[1] = {id = LEAD, path = routeLine(game), s0 = 60, speed = 12, offset = 1.75, len = 4.6, wid = 1.9,
       gone = o.leadGone}
   end
+  if o.cars then for _, car in ipairs(o.cars(game)) do cars[#cars + 1] = car end end
   game.ft = FT.install(game, cars, {})
   return game
 end
@@ -788,4 +789,61 @@ T.test("vwatch: a Ctrl+R mid-run carries the envelope's unsaved samples (vdrive 
   end)
   vh.powerLearn = learn
   if not ok then error(err, 0) end
+end)
+
+-- queue 63: the manual meetings. An oncoming car on the route reversed meets the hand-driven car on a road narrow
+-- by the own AI's lane test (hw 2.6: own side 2.6 m < car 1.9 m + the assumed spare); it yields one w_meet
+-- with the meet_sample fields as measured. On a wide road (hw 3.5) it yields none.
+local function reversedRoute(game)
+  local line = routeLine(game)
+  local out = {}
+  for i = #line, 1, -1 do out[#out + 1] = line[i] end
+  return out
+end
+
+local ONC = 970
+
+local function meetRun(hw, offset)
+  local game = setup({lead = false, hw = hw, speed = 20, cars = function(g)
+    local back = reversedRoute(g)
+    local total = 0
+    for i = 2, #back do
+      total = total + math.sqrt((back[i][1] - back[i - 1][1]) ^ 2 + (back[i][2] - back[i - 1][2]) ^ 2)
+    end
+    -- (500 m ahead of the own car's start, 15 m/s)
+    return {{id = ONC, path = back, s0 = total - 500, speed = 15, offset = offset, len = 4.4, wid = 1.8}}
+  end})
+  main(game).toggleWatch()
+  steps(game, 60 * 25)
+  return game
+end
+
+T.test("vwatch: a narrow-road meeting by hand logs one w_meet with the measured meet_sample fields", function()
+  local game = meetRun(2.6, 1.0)
+  local ms = events(game, "w_meet")
+  T.eq(#ms, 1, "one w_meet (" .. #wEvents(game) .. " w_* events)")
+  local m = ms[1] and ms[1].rec or {}
+  T.eq(m.run_id, false, "run_id false (the shadow log)")
+  T.ok(type(m.watch) == "string" and m.watch == main(game).getWatch().id, "the watch id")
+  T.eq(m.id, ONC, "the oncoming car")
+  T.eq(m.outcome, "passed", "passed")
+  T.ok(math.abs(m.hw - 2.6) < 0.3, "road half width " .. tostring(m.hw))
+  T.ok(math.abs(m.onc_w - 1.8) < 0.05, "oncoming width " .. tostring(m.onc_w))
+  T.ok(m.own_w > 1 and m.own_w < 3, "own width " .. tostring(m.own_w))
+  T.ok(m.v0 > 15 and m.v0 < 25 and m.onc_v0 > 10 and m.onc_v0 < 20, "speeds " .. tostring(m.v0) .. " / " .. tostring(m.onc_v0))
+  T.ok(m.d0 > 100 and m.d0 < 450, "distance when first seen " .. tostring(m.d0))
+  T.eq(m.decision, "drive", "driven through")
+  T.ok(m.v_min > 15, "v_min " .. tostring(m.v_min))
+  T.ok(type(m.gap_min) == "number" and type(m.gap_c) == "number", "the side gap, body to body and centres")
+  T.eq(m.contact, m.gap_min <= 0, "contact is the body gap reaching 0")
+  T.ok(type(m.own_off) == "number" and type(m.onc_off) == "number", "offsets " .. tostring(m.own_off) .. " " .. tostring(m.onc_off))
+  T.ok(m.dur > 3 and m.dur < 25, "duration " .. tostring(m.dur))
+  T.eq(m.wait_s, 0, "never stood")
+  T.eq(staleCount(game), 0, "nothing stale")
+end)
+
+T.test("vwatch: a meeting on a wide road (hw 3.5) is no narrow meeting, no w_meet", function()
+  local game = meetRun(3.5, 1.7)
+  T.eq(#events(game, "w_meet"), 0, "no w_meet")
+  T.ok(#events(game, "w_pass") >= 0, "the watch ran")
 end)

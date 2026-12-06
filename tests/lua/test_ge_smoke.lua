@@ -116,7 +116,7 @@ T.test("GE smoke: the log is valid JSONL with a header, samples and events", fun
   for line in game.files[files[1]]:gmatch("[^\n]+") do lines[#lines + 1] = json.decode(line) end
   T.eq(lines[1].type, "header", "header first")
   T.eq(lines[1].schema, 1, "schema")
-  T.eq(lines[1].mod_version, "0.4.16", "mod version")
+  T.eq(lines[1].mod_version, "0.4.20", "mod version")
   T.eq(lines[1].veh_id, W.VEH_ID, "header vehicle")
   for i = 2, #lines do
     local r = lines[i]
@@ -227,13 +227,13 @@ T.test("GE smoke: the actions file parses and calls fearless_main guardedly", fu
     T.ok(type(a.title) == "string" and a.title:find("^Fearless Driver"), name .. " title")
     T.ok(type(a.desc) == "string" and #a.desc > 0, name .. " desc")
     T.eq(a.binding, nil, name .. " has no default binding")
-    local ext, fn = a.onDown:match("^if (fearless_%w+) then (fearless_%w+%.%w+)%(%) end$")
+    local ext, fn = a.onDown:match("^if (fearless_%w+) then (fearless_%w+%.%w+)%(.-%) end$")
     T.ok(ext and fn and fn:find(ext .. ".", 1, true) == 1, name .. " onDown: " .. a.onDown)
     calls[fn or "?"] = true
   end
-  T.eq(n, 5, "five actions (0.4.4: the shadow log's fearless_watch)")
+  T.eq(n, 8, "eight actions (0.4.4: fearless_watch; queue 64: fearless_mark_good / _bad; fearless_data_mode)")
   for _, fn in ipairs({"fearless_main.toggle", "fearless_main.aggressionUp", "fearless_main.aggressionDown",
-    "fearless_menu.open", "fearless_main.toggleWatch"}) do T.ok(calls[fn], fn) end
+    "fearless_menu.open", "fearless_main.toggleWatch", "fearless_main.mark", "fearless_main.toggleDataMode"}) do T.ok(calls[fn], fn) end
   -- Every onDown runs without fearless_main loaded (guard) and with it.
   local game = W.gameLikeGE()
   for _, a in pairs(actions) do T.ok(E.exec(game.genv, a.onDown), "runs unloaded: " .. a.onDown) end

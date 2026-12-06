@@ -21,6 +21,9 @@
 --     destination changed mid-run, or a run adopted from a `status` reply
 --     whose goal GE never saw, leaves the stop to the AI's route end);
 --   * the heartbeat every frame while the car drives for us;
+--   * the data-collection mode (fearless/datamode, HANDOFF 76; key fearless_data_mode,
+--     a saved setting, default off): the own AI's park is retried, a stuck or broken
+--     car is recovered (teleport + repair) and the AI goes on to a new random destination;
 --   * game hooks (vehicle switch/spawn/destroy, level start/end, AI route
 --     end, the car's map rebuild) and Ctrl+L / Ctrl+R recovery;
 --   * the route re-sent to the car after a map rebuild or a stall request
@@ -40,7 +43,7 @@
 local M = {}
 M.dependencies = {"fearless_util", "fearless_log", "fearless_profiles", "fearless_profiler", "fearless_tunestore"}
 
-local MOD_VERSION = "0.4.16"
+local MOD_VERSION = "0.4.20"
 local LOG_TAG = "fearless"
 local NOTICE_CATEGORY = "fearless"
 local NOTICE_TTL = 5
@@ -91,7 +94,7 @@ local SNAP = require("fearless/snap")
 local LANES = require("fearless/lanes")
 local PROFILE = require("fearless/profile")
 M.cost = require("fearless/cost").new(nil, {"update", "run", "window", "materials", "polls", "log_tick", "vehicle_message",
-  "log_encode", "log_write"})
+  "log_encode", "log_write"}, "update")
 M.cost.rows, M.cost.bytes = 0, 0
 local PROFILE_RUNS_KEPT = 8     -- started runs whose late profile messages are still saved
 
@@ -1840,6 +1843,8 @@ local function startRun()
   queue(veh, string.format(DRAW_CMD, tostring(showLine)))
   local profileOpt, profileEvents = profileOption(veh, id, vehId)
   local tuneOpt, tuneEvent = "", nil
+  local exploreP = w and M.dm.on and M.dm.EXPLORE_P or nil
+  local exploreOpt = exploreP and ", explore = {p = " .. num(exploreP) .. "}" or ""
   if w then tuneOpt, tuneEvent = M.tuneOption() end
   if w then
     local seq = nextSeq()
@@ -1852,7 +1857,7 @@ local function startRun()
         "start(%s, {}, {driver = %q, cap = %s, obstacles = %s, evasion = %s, line = %q, "
           .. "path = {seq = %s, goalDist = %s, pts = %s, lanes = %s, rhd = %s, junctions = %s%s}%s})",
         quote(id), "own", num(cap), tostring(obstacles), tostring(evasion), line, num(seq), goalL,
-        ptsL, lanesL, rhdL, j, M.matsArg(m, ", mats = "), profileOpt .. tuneOpt)
+        ptsL, lanesL, rhdL, j, M.matsArg(m, ", mats = "), profileOpt .. tuneOpt .. exploreOpt)
     end
     local full, jCut, dropped = M.fitCall(w, matsL, call)
     command(veh, full)
@@ -1871,6 +1876,7 @@ local function startRun()
   end
   for _, f in ipairs(profileEvents) do logEvent("profile", f) end
   logTraffic()
+  if M.dm.on then logEvent("data_mode", {on = true, why = "run_start", p = exploreP}) end
   pcall(M.wx.poll, true, "run")
   pcall(M.route.poll, "run")
 end
@@ -1892,7 +1898,14 @@ function M.toggle()
       pf.stop("button")
       return
     end
-    if OWNED_DRIVING[state] then releaseRun() else startRun() end
+    M.dm.cancelPending()
+    if OWNED_DRIVING[state] then
+      releaseRun()
+    else
+      startRun()
+      local dm = M.dm.inst
+      if state == STARTING and dm and dm.phase == "gave_up" then dm:reset() end
+    end
   end)
   if not ok then logMsg("E", "toggle failed: " .. errText(err)) end
 end
@@ -1994,6 +2007,181 @@ function M.windowMaterials(pts)
   return okCall and out or nil
 end
 function M.trafficState() return trafficActive() end
+
+-- Data-collection mode -------------------------------------------------------------
+-- The state machine is fearless/datamode; this is its env: the run mirror, the
+-- owner's start path (startRun), the car's teleport + repair, a random GPS
+-- destination, and the log. Only the own driver's runs are served. (Kept in the
+-- table M.dm: this file is at Lua's limit of 200 local variables.)
+M.dm = {on = false, inst = nil, DEST_MIN_M = 400, DEST_FALLBACK_M = 150, DEST_MAX_M = 4000, DEST_CONE = 0.5,
+  EXPLORE_P = 0.2,
+  BACK_AT_M = 25,
+  END_STOPPED = {driver_error = true, stop_stalled = true, reversing = true}}
+
+-- A random drivable map node DEST_MIN_M..DEST_MAX_M from the car (else any beyond
+-- DEST_FALLBACK_M), set as the GPS destination like the big map's click does
+-- (core_groundMarkers.setPath, docs/api-notes.md 4b). The route appears when the
+-- game has planned it (datamode waits for it). Returns whether a node was set.
+-- (0.4.19 game test: a node behind the car made the run start with a U-turn
+-- right after a recovery, and the car stopped turning round.) Nodes within
+-- DEST_CONE of the car's heading come first, so the car drives on forward.
+function M.dm.setDestination()
+  local dm = M.dm
+  local ok, res = pcall(function()
+    local m, gm = G("map"), G("core_groundMarkers")
+    local veh = vehicleById(runVehId) or playerVehicle()
+    if not (m and gm and veh) then return nil end
+    local p, f = veh:getPosition(), veh:getDirectionVector()
+    local fl = sqrt(f.x * f.x + f.y * f.y)
+    local ahead, near, far = {}, {}, {}
+    for name, n in pairs(m.getMap().nodes) do
+      if n.pos and n.links and next(n.links) then
+        local dx, dy = n.pos.x - p.x, n.pos.y - p.y
+        local d = sqrt(dx * dx + dy * dy)
+        if d >= dm.DEST_MIN_M and d <= dm.DEST_MAX_M then
+          if fl > 1e-6 and (dx * f.x + dy * f.y) / (d * fl) >= dm.DEST_CONE then ahead[#ahead + 1] = name end
+          near[#near + 1] = name
+        elseif d >= dm.DEST_FALLBACK_M then
+          far[#far + 1] = name
+        end
+      end
+    end
+    local pool = #ahead > 0 and ahead or #near > 0 and near or far
+    if #pool == 0 then return nil end
+    local name = pool[math.random(#pool)]
+    gm.setPath(name, {clearPathOnReachingTarget = false})
+    return name
+  end)
+  if not ok then logMsg("E", "data mode destination failed: " .. errText(res)) end
+  return ok and res ~= nil
+end
+
+-- Whether the planned GPS route leaves backwards: its first point at least
+-- BACK_AT_M from the car lies behind the car's heading (the run would start
+-- with a U-turn). False without a route or a car.
+function M.dm.routeBack()
+  local ok, res = pcall(function()
+    local path = routePath()
+    local veh = vehicleById(runVehId) or playerVehicle()
+    if not (path and veh) then return false end
+    local p, f = veh:getPosition(), veh:getDirectionVector()
+    for _, q in ipairs(path) do
+      local pos = q.pos
+      if pos then
+        local dx, dy = pos.x - p.x, pos.y - p.y
+        if dx * dx + dy * dy >= M.dm.BACK_AT_M * M.dm.BACK_AT_M then return dx * f.x + dy * f.y < 0 end
+      end
+    end
+    return false
+  end)
+  if not ok then logMsg("E", "data mode route check failed: " .. errText(res)) return false end
+  return res == true
+end
+
+function M.dm.transform(pose)
+  local v3, p, d = G("vec3"), pose.pos, pose.dir
+  return v3(p[1], p[2], p[3] or 0), G("quatFromDir")(v3(d[1], d[2], d[3] or 0), v3(0, 0, 1))
+end
+
+-- Check the requested spot before safeTeleport, which would move the car to
+-- another spot itself. Use the repaired bounds and the same ref-node offset as spawn.lua.
+-- A failed check (no bounds on an odd vehicle) reads as free: safeTeleport still moves off a car.
+function M.dm.occupied(pose)
+  local ok, res = pcall(M.dm.overlaps, pose)
+  if not ok then logMsg("E", "data mode occupied check failed: " .. errText(res)) return false end
+  return res == true
+end
+
+function M.dm.overlaps(pose)
+  local veh = vehicleById(runVehId) or playerVehicle()
+  local pos, rot, half, center
+  for _, other in ipairs(G("getAllVehicles")()) do
+    if idOf(other) ~= idOf(veh) and other:getActive() then
+      local v3 = G("vec3")
+      if not center then
+        pos, rot = M.dm.transform(pose)
+        rot = G("quat")(0, 0, 1, 0) * rot
+        local bounds = veh.initialCollidableNodePosBB
+        half = bounds:getExtents() * 0.5
+        center = pos + rot * (bounds:getCenter() - veh:getInitialNodePosition(veh:getRefNodeId()))
+      end
+      local box = other:getWorldBox()
+      local h = box:getExtents() * 0.5
+      if G("overlapsOBB_OBB")(center, rot * v3(half.x, 0, 0), rot * v3(0, half.y, 0), rot * v3(0, 0, half.z),
+          box:getCenter(), v3(h.x, 0, 0), v3(0, h.y, 0), v3(0, 0, h.z)) then return true end
+    end
+  end
+  return false
+end
+
+-- The car at pose ({pos, dir}) and repaired: spawn.safeTeleport with resetVehicle, as the profiler's.
+function M.dm.teleport(pose)
+  local ok, err = pcall(function()
+    local veh = vehicleById(runVehId) or playerVehicle()
+    local pos, rot = M.dm.transform(pose)
+    G("spawn").safeTeleport(veh, pos, rot, false, nil, false, false, true)
+  end)
+  if not ok then logMsg("E", "data mode teleport failed: " .. errText(err)) end
+  return ok
+end
+
+function M.dm.instance()
+  local dm = M.dm
+  if not dm.inst then
+    dm.inst = require("fearless/datamode").new({
+      state = function() return state end,
+      startRun = startRun,
+      release = function()
+        local id = runId
+        command(runVehicle(), string.format("release(%s, %q)", quote(id), "data_mode"))
+        releasedLoggedRun = id
+        detach()
+      end,
+      occupied = dm.occupied,
+      teleport = dm.teleport,
+      setDestination = dm.setDestination,
+      hasRoute = function() return routePath() ~= nil end,
+      routeBack = dm.routeBack,
+      event = function(name, fields) logEvent(name == "data_mode" and name or "data_recover", fields) end,
+      notice = function(msg) notice(msg) end,
+    })
+    dm.inst:setOn(dm.on)
+  end
+  return dm.inst
+end
+
+-- A run of the own AI ended (parked / the AI fell over): the mode decides what next.
+function M.dm.runEnded(kind, reason)
+  local dm = M.dm
+  if not dm.on or runDriver ~= "own" then return end
+  local ok, err = pcall(function() dm.instance():runEnded(kind, reason) end)
+  if not ok then logMsg("E", "data mode failed: " .. errText(err)) end
+end
+
+function M.dm.sample(msg)
+  local dm = M.dm
+  if not dm.on or runDriver ~= "own" or msg.veh_id ~= runVehId then return end
+  local ok, err = pcall(function()
+    dm.instance():sample({pos = msg.pos, dir = msg.dir, speed = msg.speed, damage = msg.damage})
+  end)
+  if not ok then logMsg("E", "data mode sample failed: " .. errText(err)) end
+end
+
+-- Whatever the mode had pending ends (vehicle switch, level end): never on another car or map.
+function M.dm.stop()
+  if M.dm.inst then M.dm.inst:reset() end
+end
+
+function M.dm.cancelPending()
+  if M.dm.on and M.dm.inst then M.dm.inst:cancelPending() end
+end
+
+function M.dm.update(dtSim)
+  local dm = M.dm
+  if not dm.on or not dm.inst then return end
+  local ok, err = pcall(dm.inst.update, dm.inst, isFinite(dtSim) and dtSim > 0 and math.min(dtSim, MAX_DT) or 0)
+  if not ok then logMsg("E", "data mode update failed: " .. errText(err)) end
+end
 
 -- Settings ---------------------------------------------------------------------------
 -- Every setter takes silent = no notice, no log event and no save (a saved
@@ -2133,9 +2321,49 @@ function M.toggleWatch() return M.setWatch(not win.watch.on) end
 
 function M.getWatch() return {on = win.watch.on, id = win.watch.id} end
 
+-- The data-collection mode (key fearless_data_mode, a saved setting, default off).
+function M.setDataMode(on, silent)
+  if type(on) ~= "boolean" then return false end
+  M.dm.on = on
+  M.dm.instance():setOn(on)
+  if silent then return true end
+  notice("Fearless Driver: data mode " .. (on and "on" or "off"))
+  logEvent("data_mode", {on = on, why = "toggle"})
+  settingsChanged()
+  return true
+end
+
+function M.toggleDataMode() return M.setDataMode(not M.dm.on) end
+
+-- The mode's state machine (tests, diagnostics).
+function M.dataInfo() return M.dm.instance() end
+
+-- The owner's "this moment was good / bad" key (fearless_mark_good / _bad): one
+-- `mark` event with who drives, the run state and the car's place and speed; the
+-- dataset tooling links it to the ~20 s before it. Works with no run, driving by
+-- hand or with either AI; it changes nothing else. With no log open the event
+-- goes nowhere, and the notice says so.
+local MARK_KINDS = {good = true, bad = true}
+
+function M.mark(kind)
+  if not MARK_KINDS[kind] then return false end
+  local running = state ~= MANUAL
+  local veh = (running and runVehicle()) or playerVehicle()
+  local pos, vel = vecOf(veh, "getPosition"), vecOf(veh, "getVelocity")
+  local fields = {value = kind, drv = running and (runDriver or "game") or "player", state = state,
+    run_id = running and runId or false}
+  if pos then fields.x, fields.y, fields.z = round2(pos[1]), round2(pos[2]), round2(pos[3]) end
+  if vel then fields.speed = round2(sqrt(vel[1] * vel[1] + vel[2] * vel[2] + vel[3] * vel[3])) end
+  logEvent("mark", fields)
+  local l = L()
+  local saved = l and type(l.isOpen) == "function" and l.isOpen()
+  notice("Fearless Driver: marked " .. kind .. (saved and "" or " (not saved - logging is off)"))
+  return true
+end
+
 function M.getSettings()
   return {driver = driver, aggression = aggression, cap = cap, obstacles = obstacles, evasion = evasion,
-    showLine = showLine, line = line}
+    showLine = showLine, line = line, dataMode = M.dm.on}
 end
 
 function M.getState()
@@ -2259,6 +2487,7 @@ local function applyRunMessage(kind, msg)
     if msg.reason == "busy" then sendStatus(vehicleById(msg.veh_id)) end
   elseif kind == "override" then
     -- Never answered with a command (a disable would undo the player's input).
+    M.dm.cancelPending()
     setState(MANUAL)
     runNotice("Fearless Driver: control returned to you")
     msgEvent("override", msg)
@@ -2267,6 +2496,10 @@ local function applyRunMessage(kind, msg)
     stopReason = msg.reason
     runNotice(STOP_NOTICE[msg.reason] or ("Fearless Driver: AI stopping (" .. tostring(msg.reason) .. ")"))
     msgEvent("stopping", msg)
+  elseif kind == "recover" then
+    setState(DRIVING)
+    stopReason = nil
+    msgEvent("recover", msg)
   elseif kind == "parked" then
     setState(PARKED)
     local why = runDriver == "own" and msg.reason or (stopReason == "obstacle" and stopReason)
@@ -2279,8 +2512,10 @@ local function applyRunMessage(kind, msg)
       parkedNotice()
     end
     msgEvent("parked", msg)
+    M.dm.runEnded("parked", msg.reason)
   elseif kind == "released" then
     local was = state
+    M.dm.cancelPending()
     setState(MANUAL)
     if msg.reason == "button" then
       if was ~= MANUAL then runNotice("Fearless Driver: AI off") end
@@ -2295,6 +2530,7 @@ local function applyRunMessage(kind, msg)
       runNotice(STOPPED_NOTICE[msg.reason] or ("Fearless Driver: AI off (" .. tostring(msg.reason) .. ")"))
     end
     msgEvent("stopped", msg)
+    if was ~= MANUAL and M.dm.END_STOPPED[msg.reason] then M.dm.runEnded("stopped", msg.reason) end
     if msg.reason == "reset" then M.route.vehicleReset() end
   elseif kind == "reroute_request" then
     -- The car has seen no AI input for a while: send the route once more.
@@ -2371,6 +2607,7 @@ local function handleMessage(msg)
     -- A sample of the attached run keeps GE's run info fresh (the Ctrl+R
     -- fallback's 5 s limit) during long steady stretches without messages.
     if attached and msg.run_id ~= nil and msg.run_id == runId and msg.veh_id == runVehId then runInfoT = geT end
+    M.dm.sample(msg)
     logSample(msg)
     return
   end
@@ -2542,6 +2779,7 @@ function M.onUpdate(dtReal, dtSim)
   if isFinite(dtSim) and dtSim > 0 then geSimT = geSimT + math.min(dtSim, MAX_DT) end
   local ok, err = cost:measure("run", pcall, frame, dtReal)
   if not ok then logMsg("E", "onUpdate failed: " .. errText(err)) end
+  M.dm.update(dtSim)
   cost:start("polls")
   if geT - M.wx.pollT >= M.wx.period then pcall(M.wx.poll, false) end
   if M.route.resetDue then
@@ -2628,6 +2866,7 @@ end)
 
 M.onVehicleSwitched = guardedHook("onVehicleSwitched", function(oldId, newId)
   runGen = runGen + 1
+  M.dm.stop()
   if state ~= MANUAL then
     command(vehicleById(runVehId) or vehicleById(oldId), string.format("stop(%s, %q)", quote(runId), "vehicle_switch"))
     detach()
@@ -2645,6 +2884,7 @@ end)
 -- goes at once instead of up to WINDOW_PERIOD_S later.
 M.onBeamNGEarthRebased = guardedHook("onBeamNGEarthRebased", function(info)
   FAR.invalidate()
+  if M.dm.inst then M.dm.inst:clearPositions() end
   M.matCache = nil -- the material extents' cache is keyed by world coordinates
   local own = runDriver == "own" and (state == STARTING or state == DRIVING)
   local seq = own and M.cost:measure("window", sendWindow, "rebase") or nil
@@ -2662,6 +2902,7 @@ end)
 
 M.onClientEndMission = guardedHook("onClientEndMission", function()
   FAR.reset()
+  M.dm.stop()
   M.matCache = nil
   if state ~= MANUAL then
     command(runVehicle(), string.format("disable(%s, %q)", quote(runId), "mission_end"))

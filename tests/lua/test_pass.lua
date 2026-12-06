@@ -611,6 +611,20 @@ T.test("pass: probe - the lead's body stays at its route offset where the path's
   T.near(pb2.runs[1].lo, EARTH_D - EARTH_HWID - 1.16, 1e-6, "the inner face on the path")
 end)
 
+-- 0.4.18 (log 20261206_005702 ge_t 362.7): the pass line's edge margin grows with the passing speed above 20 m/s
+-- (0.02 m per m/s in 5 m/s steps, at most 0.4 m); without a speed and at or below 20 m/s it is the plain margin (the fit's).
+T.test("pass: edge - speed-aware: +0.3 m at 36 m/s, unchanged without a speed and below 25 m/s", function()
+  local base = PS.edge()
+  T.near(base, 0.35, 1e-9, "the plain margin")
+  T.near(PS.edge(nil), base, 1e-9, "no speed")
+  T.near(PS.edge(10), base, 1e-9, "10 m/s")
+  T.near(PS.edge(20), base, 1e-9, "20 m/s")
+  T.near(PS.edge(24.9), base, 1e-9, "below the first 5 m/s step")
+  T.near(PS.edge(25) - base, 0.1, 1e-9, "25 m/s: +0.1 m")
+  T.near(PS.edge(36) - base, 0.3, 1e-9, "36 m/s: +0.3 m (the 35 m/s step)")
+  T.near(PS.edge(100) - base, 0.4, 1e-9, "capped at +0.4 m")
+end)
+
 T.test("pass: probe -> cons - the Earth pass the fit accepts gets bounds, the lead's face as the fit's (0.4.6)",
   function()
   local path, plan = earthCase()

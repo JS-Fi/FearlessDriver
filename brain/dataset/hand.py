@@ -35,6 +35,12 @@ hw        ``hw``                                           road half-width at th
                                                            ``P.pointAt(path, pw.s).hw``; vown passes ``pw.hw``)
 ========  ===============================================  =====================================================
 
+``w_meet`` (the owner's own meetings with oncoming cars, ``fearless_vwatch`` ``meetStep``) maps onto meet fv1 the
+same way, only where the field is the ``dec`` feature of the own AI's meeting (vown ``VEH.meetDecision``) at the
+meeting's start: ``v`` <- ``v0``, ``onc_v`` <- ``onc_v0``, ``d`` <- ``d0``, ``hw``, ``own_w``, ``onc_w``. The
+AI's knobs, caps and stop room/need, ``strip``, ``standing`` and ``oncStill`` have no hand counterpart (None);
+``holds`` is a closest-approach outcome here (a label column, as in ``meet_sample``), not a feature.
+
 Not available in ``w_pass`` (None): ``boldMin`` (w_pass has ``hardMin``, a different quantity), ``marginA``,
 ``marginB``, ``okB``, ``tm``.
 """
@@ -72,6 +78,23 @@ def pass_features(rec: dict[str, Any]) -> list[float | int | None]:
         "hw": _num(rec.get("hw")),
     }
     return [mapped.get(name) for name in FEATURES[("pass", 1)]]
+
+
+MEET_ACT = {"drive": "go", "slow": "slow", "stop": "stop"}  # the AI's dec acts (go / slow / stop)
+
+
+def meet_features(rec: dict[str, Any]) -> list[float | int | None]:
+    """The meet fv1 vector of a ``w_meet`` record (None where the mapping above has no field)."""
+    mapped = {"v": _num(rec.get("v0")), "onc_v": _num(rec.get("onc_v0")), "d": _num(rec.get("d0")),
+              "hw": _num(rec.get("hw")), "own_w": _num(rec.get("own_w")), "onc_w": _num(rec.get("onc_w"))}
+    return [mapped.get(name) for name in FEATURES[("meet", 1)]]
+
+
+def meet_row(rec: dict[str, Any]) -> dict[str, Any]:
+    """Label-free fields of a ``hand_meet`` row (outcome columns are added as for ``meet_sample``)."""
+    dec = rec.get("decision")
+    return {"watch": rec.get("watch"), "t": rec.get("t"), "did": rec.get("did"), "tgt": rec.get("id"),
+            "act": MEET_ACT.get(dec) if isinstance(dec, str) else None, "why": "hand", "x": meet_features(rec)}
 
 
 def _verdict(rec: dict[str, Any]) -> str | None:

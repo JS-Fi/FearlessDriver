@@ -293,18 +293,38 @@ class AnalysisFixesTest(unittest.TestCase):
                 main([str(p)])
         return out.getvalue()
 
-    def test_a_pass_on_the_right_and_a_standing_lead_are_marked(self) -> None:
+    def test_a_nearside_pass_and_a_standing_lead_are_marked(self) -> None:
         right = self.run_recs(passing(own_d=4.5, lead_d=1.5, dOwn=[3.0, 3.5, 3.8, 4.0, 4.0]))
-        self.assertEqual([(o.side, o.clean) for o in right.overtakes], [("right", False)])
+        self.assertEqual([(o.side, o.clean) for o in right.overtakes], [("near", False)])
         standing = self.run_recs(passing(lead_v=0.0))
         self.assertEqual([(o.standing, o.clean) for o in standing.overtakes], [(True, False)])
         left = self.run_recs(passing())
-        self.assertEqual([(o.side, o.standing, o.clean) for o in left.overtakes], [("left", False, True)])
+        self.assertEqual([(o.side, o.standing, o.clean) for o in left.overtakes], [("far", False, True)])
         text = self.report(passing(own_d=4.5, dOwn=[3.0, 3.5, 3.8, 4.0, 4.0]) + passing("car2", 40.0, lead_v=0.0))
-        self.assertIn("[right side]", text)
+        self.assertIn("[nearside]", text)
         self.assertIn("[standing lead]", text)
-        self.assertIn("2 overtakes: 0 clean, the AI would have tried 0 of them; 0 crashed, 1 on the right, "
+        self.assertIn("2 overtakes: 0 clean, the AI would have tried 0 of them; 0 crashed, 1 nearside, "
                       "1 of a standing lead", text)
+
+    def test_left_hand_traffic_is_inferred_and_mirrors_the_sides(self) -> None:
+        """Own lane at d < 0, oncoming at d > 0 (England): d > 0 is across the divider and the
+        nearside is beyond the lead towards more negative d."""
+        def lht(recs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            onc = [trcar(t + 0.2, [{"id": f"o{t}", "s": 50.0, "d": 1.6, "dir": "oncoming", "class": "lead"},
+                                   {"id": f"s{t}", "s": 80.0, "d": -1.6, "dir": "same", "class": "lead"}])
+                   for t in range(5)]
+            return onc + recs
+        # a normal pass in the oncoming lane: dOwn > 0 is across, the pass is a far one (clean)
+        far = self.run_recs(lht(passing(own_d=1.5, lead_d=-1.5, dOwn=[-1.2, -0.5, 0.5, 1.0, 1.0])))
+        self.assertEqual([(o.t_cross, o.side, o.clean) for o in far.overtakes], [(12.0, "far", True)])
+        # beyond the near edge without crossing: more negative d than the lead by > RIGHT_DIFF_M
+        near = self.run_recs(lht(passing(own_d=-4.5, lead_d=-1.5, dOwn=[-3.0, -3.5, -3.8, -4.0, -4.0])))
+        self.assertEqual([(o.side, o.clean) for o in near.overtakes], [("near", False)])
+        self.assertIn("[nearside]", self.report(lht(passing(own_d=-4.5, lead_d=-1.5,
+                                                            dOwn=[-3.0, -3.5, -3.8, -4.0, -4.0]))))
+        # without the oncoming-car evidence the same far pass reads as right-hand traffic: not across
+        self.assertEqual(self.run_recs(passing(own_d=1.5, lead_d=-1.5, dOwn=[-1.2, -0.5, 0.5, 1.0, 1.0])).overtakes[0].t_cross,
+                         10.0)
 
     def test_crash_from_a_damage_jump(self) -> None:
         recs = passing() + [tele(t / 2, 20.0, 0.0 if t / 2 < 13.0 else 900.0) for t in range(16, 40)]
@@ -328,7 +348,7 @@ class AnalysisFixesTest(unittest.TestCase):
                 r["verdict"] = "pass"
             recs.append(r)
         text = self.report(recs)
-        self.assertIn("3 overtakes: 2 clean, the AI would have tried 1 of them; 1 crashed, 0 on the right", text)
+        self.assertIn("3 overtakes: 2 clean, the AI would have tried 1 of them; 1 crashed, 0 nearside", text)
 
 
 if __name__ == "__main__":

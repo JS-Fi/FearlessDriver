@@ -98,6 +98,8 @@ M.BLOCK_STILL_S = 3   -- s standing still: a car in the own corridor blocks it (
 -- window's below this (fearless/traffic's oncoming threshold, ONCOMING_DEG)
 M.FACING_COS = math.cos(math.rad(TR.ONCOMING_DEG))
 M.MEET_SHOULDER = 2.5 -- m beyond each road edge: the shoulder a blocker's probe reaches (plan 4.2, 8.10)
+M.FIELD_SHOULDER = 3.5 -- m of candidate ground for a close standing meeting on a loose road
+M.CRAWL_V = 2         -- m/s
 M.QUEUE_TOL = 1       -- m: opts.queueSkip: a queue car's far face this far past a parked car's near face still covers it
 -- opts.stuckWait: a standing car facing the own way within TR.LEAD_DEG of the window (the lead cone)
 M.SAME_COS = math.cos(math.rad(TR.LEAD_DEG))
@@ -129,9 +131,9 @@ local function devAt(win, s)
   return da + (db - da) * t
 end
 
-local function skipped(skip, obsId, trackId, kind)
+local function skipped(skip, obsId, trackId, kind, squeeze)
   if type(skip) == "table" then return skip[obsId] == true or skip[trackId] == true end
-  if type(skip) == "function" then return skip(obsId, trackId, kind) == true end
+  if type(skip) == "function" then return skip(obsId, trackId, kind, squeeze) == true end
   return false
 end
 
@@ -249,6 +251,24 @@ local function blocks(b, cor, win, stuck)
   return nil
 end
 
+-- A standing same-way car mostly over the divider, beside an occupied
+-- opposing lane on a two-lane road. Try the remaining asphalt on the right.
+local function queueSqueeze(T, win, b, pad)
+  local tr, p = b.tr, b.tr.pr
+  if not (p and p.d < 0 and (p.lf == nil or p.lf == 1) and (p.lb == nil or p.lb == 1)
+    and not (tr.vUnk or tr.velBad or tr.dirBad) and finite(tr.speed) and tr.speed < TR.STILL_V) then return false end
+  local edge = b.hi - pad + devAt(win, (b.sF + b.sB) / 2)
+  if edge <= 0 or edge > 1 then return false end
+  for _, other in pairs(T.tracks) do
+    if other.pr and other.pr.d < 0 and (other.cosPsi or 1) < M.FACING_COS
+      and (other.class == "oncoming" or other.class == "parked")
+      and finite(other.ds) and other.ds >= 0 and other.ds <= (tr.ds or 0) + 30
+      and finite(other.speed) and other.speed < TR.STILL_V
+      and not (other.vUnk or other.velBad or other.dirBad) then return true end
+  end
+  return false
+end
+
 function M.probe(T, win, ego, opts)
   opts = type(opts) == "table" and opts or {}
   if type(T) ~= "table" or type(T.tracks) ~= "table" or type(win) ~= "table" or type(win.pts) ~= "table"
@@ -259,6 +279,7 @@ function M.probe(T, win, ego, opts)
   local pad = finite(opts.pad) and opts.pad >= 0 and opts.pad or M.PARK_PAD
   local reach = finite(opts.reach) and opts.reach or CN.LOCAL_REACH
   local sh = finite(opts.shoulder) and opts.shoulder > 0 and min(opts.shoulder, PR.P_MAX) or nil
+  local survey = opts.field and M.FIELD_SHOULDER or sh
   local stuck = finite(opts.stuckWait) and opts.stuckWait >= 0 and opts.stuckWait or nil
   -- (a stuckWait car is decided from farther: opts.reachSame, at least reach)
   local reachS = stuck and finite(opts.reachSame) and max(opts.reachSame, reach) or reach
@@ -289,14 +310,18 @@ function M.probe(T, win, ego, opts)
       local member = standing[tr.id]
       if cand or sh or member then
         -- (the coarse cut: its centre within reach + a car length beyond the own front)
-        local b = boxOn(win, tr, ego, pad, egoFront + reachS + 10, sh)
+        local b = boxOn(win, tr, ego, pad, egoFront + reachS + 10, survey)
         local kind = b and b.road and (member and "same" or cand and blocks(b, opts.corridor, win, stuck))
         if kind and (member or not covered(b, kind)) then
+          b.queueSqueeze = opts.queueSqueeze and kind == "same" and queueSqueeze(T, win, b, pad) or nil
           boxes[#boxes + 1] = b
           if (b.sF >= egoFront or member and b.sF + pad >= egoFront)
             and b.sF - egoFront <= (kind == "same" and reachS or reach)
-            and not skipped(opts.skip, M.id(tr.id), tr.id, kind)
+            and not skipped(opts.skip, M.id(tr.id), tr.id, kind, b.queueSqueeze)
             and (not near or before(b, near)) then
+            b.closeMeeting = opts.field and kind == "other" and not (tr.vUnk or tr.velBad or tr.dirBad)
+              and finite(tr.speed) and tr.speed < TR.STILL_V
+              and b.sF - egoFront <= 8 or nil
             near = b
           end
         elseif b and sh then
@@ -313,6 +338,7 @@ function M.probe(T, win, ego, opts)
   local group = standing[near.tr.id]
   local parkedNear = not group and near.tr.class == "parked"
   if parkedNear and not stuck then sh = nil end
+  if near.closeMeeting and opts.field then sh = survey end
   -- every blocker beside the nearest one's stretch blocks its cells (with
   -- the shoulder every other tracked car there as well, 8.2)
   local members, occ = {}, {}
@@ -346,6 +372,7 @@ function M.probe(T, win, ego, opts)
   local tr = near.tr
   return {id = M.id(tr.id), track = tr.id, d = max(0, near.sF - egoFront), lat = near.lat, x = tr.x, y = tr.y,
     z = finite(tr.z) and tr.z or 0, t = opts.now, retry = true, src = "traffic", members = ids, standing = group or nil,
+    queueSqueeze = near.queueSqueeze, crawl = near.closeMeeting,
     probe = {state = "done", mapped = true, own = true, long = false, cells = cells, hits = {near.lat},
       runs = runs, sFront = near.sF, sBack = sB, len = sB - near.sF, age = 0}}
 end

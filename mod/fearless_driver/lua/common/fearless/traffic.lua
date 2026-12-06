@@ -482,6 +482,10 @@ local function classOf(T, tr)
   if not pr then return "off" end
   local onRoad = abs(pr.d) <= pr.hw + M.ROAD_MARGIN and abs(tr.z - pr.z) <= M.ROAD_DZ
   tr.onRoad = onRoad
+  -- (0.4.19) a car behind the own car is "behind" on or off the road: off the road it was "crossing"
+  -- (a car slightly off the lane behind the own car: noise events with a negative sIn)
+  local egoHalf = T.egoPose and finite(T.egoPose.halfLen) and T.egoPose.halfLen or M.DEFAULT_LEN / 2
+  if tr.ds and tr.ds < -(egoHalf + tr.len / 2) then return "behind" end
   if not onRoad then return crosses(T, tr) and "crossing" or "off" end
   -- (0.4.8 fix B, F4: a slow first sample is no stillness, tr.vUnk)
   local still = (tr.speed or 0) < M.STILL_V and not tr.vUnk
@@ -489,8 +493,6 @@ local function classOf(T, tr)
     and abs(pr.d) + tr.wid / 2 > pr.hw - M.PARK_EDGE then
     return "parked"
   end
-  local egoHalf = T.egoPose and finite(T.egoPose.halfLen) and T.egoPose.halfLen or M.DEFAULT_LEN / 2
-  if tr.ds and tr.ds < -(egoHalf + tr.len / 2) then return "behind" end
   if still and ownSide(T, tr) then return "stopped" end
   local cs = tr.cosPsi or 1
   if cs > LEAD_COS then return "lead" end

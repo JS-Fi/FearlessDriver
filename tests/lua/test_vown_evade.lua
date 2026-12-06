@@ -325,7 +325,9 @@ local function blockedShoulderCase(name, ground, why)
 end
 
 T.test("own evasion #3: a box across the whole road + a ditch on both shoulders -> stops without contact", function()
-  blockedShoulderCase("#3", ditchGround, "height")
+  -- (0.4.19: the outer line's height limit grows with the cross slope, PR.dzMax;
+  -- the ditch's edge is caught as a step)
+  blockedShoulderCase("#3", ditchGround, "step")
 end)
 
 T.test("own evasion #3b: a box across the whole road + kerbs -> stops without contact", function()

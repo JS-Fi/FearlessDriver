@@ -1,7 +1,7 @@
 """Streaming read of one game log for the AI decision events.
 
-One pass, line by line: ``dec`` / ``dec_out`` / ``meet_sample`` records, the ``meet`` drop-"fits" records (the
-needless-stop test), the weather (``wx`` events) and the car identity (``profile`` events). Bad lines are counted, never fatal.
+One pass, line by line: ``dec`` / ``dec_out`` / ``meet_sample`` records, the shadow log's ``w_meet`` records, the ``meet`` drop-"fits" records (the
+needless-stop test), the weather (``wx`` events), the owner's ``mark`` events, the data-collection mode's ``data_recover`` events and the car identity (``profile`` events). Bad lines are counted, never fatal.
 """
 
 from __future__ import annotations
@@ -26,9 +26,12 @@ class RawLog:
     outs: list[dict[str, Any]] = field(default_factory=list)
     samples: list[dict[str, Any]] = field(default_factory=list)
     fits: dict[Any, list[dict[str, Any]]] = field(default_factory=dict)  # run_id -> meet drop/"fits" records
+    wmeets: list[dict[str, Any]] = field(default_factory=list)  # ``w_meet``: the hand-driven meetings (shadow log)
     # BeamNG.Earth weather: the ``wx`` records in file order, and for every ``decs`` entry the latest one seen
     # before it (None when the log had none yet)
     wxs: list[dict[str, Any]] = field(default_factory=list)
+    marks: list[dict[str, Any]] = field(default_factory=list)  # the owner's ``mark`` events (marks.mark_records)
+    recovers: list[dict[str, Any]] = field(default_factory=list)  # data-collection mode's ``data_recover`` events
     dec_wx: list[dict[str, Any] | None] = field(default_factory=list)
     rejects: Counter = field(default_factory=Counter)
 
@@ -90,9 +93,15 @@ def read_log(path: Path) -> RawLog:
             elif ev == "wx":
                 cur_wx = rec
                 log.wxs.append(rec)
+            elif ev == "mark":
+                log.marks.append(rec)
+            elif ev == "data_recover":
+                log.recovers.append(rec)
             elif ev == "meet_sample":
                 if rec.get("did") is not None:  # old samples carry none: not a decision's outcome
                     log.samples.append(rec)
+            elif ev == "w_meet":
+                log.wmeets.append(rec)
             elif ev == "meet" and rec.get("phase") == "drop" and rec.get("reason") == "fits":
                 log.fits.setdefault(rid, []).append(rec)
     return log

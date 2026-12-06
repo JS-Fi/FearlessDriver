@@ -230,13 +230,18 @@ end
 -- past the lift's deceleration and stays until the demand is back within it.
 local BRAKE_ON = 0.3
 local A_MEAS_TAU = 0.2 -- s: the measured acceleration's smoothing
-M.BRAKE_ON = BRAKE_ON
+local UNWIND_LAG = 0.5 -- m/s^2: the acceleration lag under the plan that unwinds a negative I (p.unwind)
+local UNWIND_K = 1     -- 1/s: the unwind's rate per m/s^2 of lag
+local UNWIND_DV = 0.2  -- m/s: not while the car is this far ahead of the plan's speed
+local UNWIND_T = 1     -- s: the lag holds this long first (a launch, a shift's or the pedal's lag pass sooner)
+M.BRAKE_ON, M.UNWIND_LAG, M.UNWIND_K, M.UNWIND_DV, M.UNWIND_T = BRAKE_ON, UNWIND_LAG, UNWIND_K, UNWIND_DV, UNWIND_T
 
 -- Pedals for planned speed vPlan (m/s) and acceleration aPlan (m/s^2) at
 -- current speed v, frame dt (s). p = {kv = 0.8, ki = 0.3, iMax = 1.5, aAccel,
 -- aBrake, hold, aCoast} (aAccel/aBrake = available accelerations now, m/s^2 > 0;
 -- hold = true: the throttle is cut downstream, by traction control; aCoast =
--- the deceleration with both pedals released, m/s^2 >= 0, default 0).
+-- the deceleration with both pedals released, m/s^2 >= 0, default 0; unwind =
+-- true: a negative I unwinds while the car lags the plan's acceleration).
 -- Returns throttle, brake (0..1, never both > 0) and aCmd (m/s^2). The
 -- integrator does not wind further in the direction the output is saturated,
 -- nor upwards while held (the car lags the plan on purpose; a wound-up I
@@ -255,8 +260,8 @@ function M.longitudinal(st, vPlan, aPlan, v, dt, p)
   local e = num(vPlan, 0) - v
   local aCmd = aPlan + kv * e + num(st.I, 0)
   dt = num(dt, 0)
-  -- the car's own acceleration (only the coast band uses it)
-  if aCoast > 0 and dt > 0 and num(st.vPrev) then
+  -- the car's own acceleration (the coast band and the unwind use it)
+  if (aCoast > 0 or p.unwind == true) and dt > 0 and num(st.vPrev) then
     local a = (v - st.vPrev) / dt
     local am = num(st.aMeas, a)
     st.aMeas = am + (a - am) * min(1, dt / A_MEAS_TAU)
@@ -278,6 +283,20 @@ function M.longitudinal(st, vPlan, aPlan, v, dt, p)
     local coasting = aCoast > 0 and aCmd <= 0 and not brakeOn and num(st.aMeas, 0) <= aPlan
     if not ((dI > 0 and satHigh) or (dI < 0 and (satLow or coasting))) then
       st.I = clamp(num(st.I, 0) + dI, -iMax, iMax)
+    end
+    -- (0.4.19, 72) unwind: a negative I while the car accelerates
+    -- UNWIND_LAG under the plan's acceleration on a partial pedal (not at
+    -- full: there I changes no pedal) and is not ahead of its speed, for
+    -- UNWIND_T on end, returns towards 0 at UNWIND_K * the lag (the caller
+    -- asks only where the profile follows the car's speed, so the speed
+    -- error stays ~0 and the loop above never sees the lag). A car tracking the plan's acceleration
+    -- keeps its I (a strong car's negative I is its steady state).
+    if p.unwind == true and p.hold ~= true and num(st.I, 0) < 0 and num(st.aMeas) and aCmd < aAccel
+      and st.aMeas < aPlan - UNWIND_LAG and e > -UNWIND_DV then
+      st.lagT = num(st.lagT, 0) + dt
+      if st.lagT >= UNWIND_T then st.I = min(0, st.I + UNWIND_K * (aPlan - st.aMeas) * dt) end
+    else
+      st.lagT = nil
     end
   end
   local throttle = clamp(aCmd / aAccel, 0, 1)

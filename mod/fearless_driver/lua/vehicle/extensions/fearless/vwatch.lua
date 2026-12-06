@@ -65,6 +65,18 @@
 --           wish took, fearless/grip minLimit over fearless_vlearn contactNow: nil = the
 --           default) and grip (the wish's lateral factor at v, fp * k / K0 * mu: the
 --           game's friction coefficient, getStaticFrictionCoef, 1 without one)
+--   w_meet  one per passed oncoming car that met the manual driver on a narrow road (queue 63; the own AI's
+--           meet_sample as it happened by hand, flat fields): t, watch, id, did ("m1", ...), hw (the road's
+--           half width at the start, m), own_w, onc_w (the bodies' widths), v0, onc_v0 (speeds when the
+--           meeting opened, m/s), d0 (the distance then, m), decision (stop: the car stood, v_min < STOP_V |
+--           slow: v_min < MEET_SLOW_F x v0 | drive), contact (gap_min <= 0), gap_min (the least body gap
+--           beside, EV.quadGap), gap_c (the centres' lateral gap less the half widths), dmg (the damage's
+--           rise, nil unknown), contact_dmg, holds (the oncoming car held its lane at the closest approach,
+--           fearless/meet holdsLane; nil without the style's knobs), own_off, onc_off (at the closest
+--           approach: the least distance of the own / the oncoming body's corners from the divider on their
+--           side, m, < 0 over it), v_min, wait_s (s standing), outcome (passed | lost), dur. The criterion is
+--           the own AI's narrow meeting (fearless/lanemode narrowAt) on the watch path's lane marks (markNarrow:
+--           line's lane test with the assumed-road spare, no speed-dependent tracking allowance)
 --   w_power {v, a, n} the car's full-throttle envelope (fearless_vown powerWatch: the
 --           manual driving's full-throttle frames teach it as the run's "power"
 --           record; 0.4.7 pass-047 4): every counted bin's centre, value and samples
@@ -77,11 +89,23 @@ local RS = require("fearless/reserve")
 local P = require("fearless/path")
 local STYLE = require("fearless/style")
 local PROFILE = require("fearless/profile")
+local LM = require("fearless/lanemode")
+local LN = require("fearless/line")
+local LANES = require("fearless/lanes")
+local EV = require("fearless/evade")
+local MT = require("fearless/meet")
 
 M.STALE_S = 2     -- s of the car's clock without a window: the watch pauses
 M.LOG_S = 0.5     -- s between w_pass records while a lead exists
 M.ONC_MAX = 5
 M.RAY_TOL = 0.05  -- m: fearless_vown RAY_TOL
+-- the manual meetings (w_meet; fearless_vown's VEH.MEET_* the same values)
+M.MEET_LOST_S = 3      -- s without the track: the meeting is sent as lost (if the cars were beside) or dropped
+M.MEET_MAX_S = 90      -- s: a meeting open this long is dropped (a car that never passes)
+M.MEET_SLOW_F = 0.8    -- v_min under this x v0: decision "slow"
+M.MEET_DMG = 50        -- the damage's rise that is a contact (VEH.HIT_DAMAGE)
+M.MEET_NEAR_LON = 15   -- m along the heading: the closest approach is read within it
+M.STOP_V = 0.5         -- m/s: the owner stopped (decision "stop")
 
 local sqrt, floor, max, huge = math.sqrt, math.floor, math.max, math.huge
 
@@ -190,6 +214,156 @@ local function oncoming(T)
   return out
 end
 
+-- The own AI's narrow test on the watch path: fearless/line laneBounds marks a sample narrow when its own side
+-- (2 hw lf / (lf + lb), the assumed two-way road 1 + 1 where the map has no counts) is narrower than the car
+-- + the spare (LANE_ASSUME_SPARE; the speed-dependent tracking allowance of a counted road is left out), and
+-- sets lown / lneed / lhw; fearless/lanemode narrowAt then judges the stretch around the meeting point. The
+-- marks depend on the car's half width (w.narrowHw) and are redone for every window (w.narrowOf).
+local function markNarrow(path, halfWidth)
+  local rhd = path.rhd == true
+  for _, p in ipairs(path.pts) do
+    p.narrow, p.lown, p.lneed, p.lhw, p.lanes = nil, nil, nil, nil, nil
+    if finite(p.hw) and p.hw > 0 and p.hwGiven ~= false then
+      local lf, lb = p.lf, p.lb
+      local counted = finite(lf) and finite(lb) and lb >= 1 and lf >= 0
+      local assumed = not counted and not (finite(lf) and finite(lb))
+      if assumed then lf, lb = 1, 1 end
+      if counted or assumed then
+        local hwc = math.min(p.hw, LN.HW_MAX)
+        local own = 2 * hwc * lf / (lf + lb)
+        local div = LANES.divider(lf, lb, hwc, rhd)
+        local need = 2 * halfWidth + LN.LANE_ASSUME_SPARE
+        p.lown, p.lneed, p.lhw, p.lanes = own, need, hwc, assumed and "assumed" or "counted"
+        p.narrow = (lf + lb == 1 or not div or own < need - 1e-9) or nil
+      end
+    end
+  end
+end
+
+local function damageNow()
+  local ok, d = pcall(function() return G("beamstate").damage end)
+  return ok and finite(d) and d or nil
+end
+
+-- (fearless_vown VEH.meetOffs on the raw route: no line deviation) The least distance (m) of the own body's
+-- corners from the divider on the own side and of the oncoming body's on its side (< 0: over it).
+local function meetOffs(path, k, d, tr)
+  if not (finite(k.rx) and finite(k.ry) and finite(tr.x) and finite(tr.y) and finite(tr.byaw)) then return nil, nil end
+  local sg = path.rhd and -1 or 1
+  local function side(q, z, sgn)
+    local best
+    for _, cn in ipairs(q) do
+      local pq = P.project(path, cn.x, cn.y, nil, z)
+      local p = pq and path.pts[pq.i]
+      if not (p and finite(pq.lat)) then return nil end
+      local dv = 0
+      if not p.narrow and finite(p.hw) and p.hw > 0 then
+        dv = LANES.divider(p.lf, p.lb, math.min(p.hw, LN.HW_MAX), path.rhd) or 0
+      end
+      local o = sgn * (pq.lat - dv)
+      best = best and math.min(best, o) or o
+    end
+    return best
+  end
+  local hl = (finite(tr.len) and tr.len or 4.5) / 2
+  local wid = finite(tr.wid) and tr.wid > 0 and tr.wid or 1.9
+  local own = EV.corners(k.rx, k.ry, k.fx, k.fy, d.front, d.rear, d.halfWidth)
+  local box = EV.corners(tr.x, tr.y, math.cos(tr.byaw), math.sin(tr.byaw), hl, hl, wid / 2)
+  return side(own, k.z, sg), side(box, tr.z or k.z, -sg)
+end
+
+local function meetSend(c, id, r, outcome, clk)
+  local gmin = r.gapQ or r.gap_c
+  local dec = r.v_min < M.STOP_V and "stop" or (finite(r.v0) and r.v_min < M.MEET_SLOW_F * r.v0) and "slow" or "drive"
+  send(c, "w_meet", {id = id, did = r.did, hw = r2(r.hw), own_w = r2(r.own_w), onc_w = r2(r.onc_w), v0 = r2(r.v0),
+    onc_v0 = r2(r.onc_v0), d0 = r2(r.d0), decision = dec, contact = gmin ~= nil and gmin <= 0 or nil,
+    gap_min = r2(gmin), gap_c = r2(r.gap_c), dmg = r2(r.dmg),
+    contact_dmg = finite(r.dmg) and r.dmg >= M.MEET_DMG or nil,
+    holds = r.holds, own_off = r2(r.own_off), onc_off = r2(r.onc_off), v_min = r2(r.v_min), wait_s = r2(r.wait_s),
+    outcome = outcome, dur = r2(clk - r.t0)})
+end
+
+-- One frame of the manual meetings (the own AI's VEH.meetSampleStep on what the car does by hand): an oncoming
+-- car within the lane sight whose meeting point is on a narrow stretch opens a record; it follows the cars'
+-- gap, the own speed and the damage, and is sent once the car's rear is behind the own rear ("passed") or
+-- when its track has been gone MEET_LOST_S ("lost", only if the cars were beside).
+local function meetStep(c, T, path, pw, k, d, v, style, clk)
+  w.meets, w.meetDone = w.meets or {}, w.meetDone or {}
+  local recs, done = w.meets, w.meetDone
+  if w.narrowOf ~= path or w.narrowHw ~= d.halfWidth then
+    markNarrow(path, d.halfWidth)
+    w.narrowOf, w.narrowHw = path, d.halfWidth
+  end
+  local dt = w.meetT and math.min(math.max(clk - w.meetT, 0), 0.25) or 0
+  w.meetT = clk
+  local tracks = T.tracks or {}
+  for id in pairs(done) do
+    local tr = tracks[id]
+    if not (tr and tr.class == "oncoming") then done[id] = nil end
+  end
+  local sight = LM.sight(v, style)
+  local dmgNow = damageNow()
+  local hw = P.pointAt(path, pw.s).hw
+  for id, tr in pairs(tracks) do
+    if tr.class == "oncoming" and not recs[id] and not done[id] and finite(tr.ds) and tr.ds > 0 and tr.ds <= sight then
+      local vO = finite(tr.speed) and finite(tr.cosPsi) and max(-tr.speed * tr.cosPsi, 0) or 0
+      local sm = pw.s + tr.ds * v / max(v + vO, LM.CLOSE_MIN)
+      if LM.narrowAt(path, sm) then
+        w.meetN = (w.meetN or 0) + 1
+        recs[id] = {did = "m" .. w.meetN, t0 = clk, seen = clk, hw = hw, own_w = 2 * d.halfWidth,
+          onc_w = finite(tr.wid) and tr.wid or nil, v0 = v, onc_v0 = tr.speed, d0 = tr.ds, v_min = v, wait_s = 0,
+          dmg0 = dmgNow, dmg = dmgNow and 0 or nil}
+      end
+    end
+  end
+  for id, r in pairs(recs) do
+    local tr = tracks[id]
+    if tr then r.seen = clk end
+    r.v_min = math.min(r.v_min, v)
+    if v < M.STOP_V then r.wait_s = r.wait_s + dt end
+    if finite(dmgNow) and finite(r.dmg0) then r.dmg = max(r.dmg or 0, dmgNow - r.dmg0) end
+    local passed = false
+    if tr and finite(tr.x) and finite(tr.y) and finite(k.x) and finite(k.fx) then
+      local dx, dy = tr.x - k.x, tr.y - k.y
+      local lon, lat = dx * k.fx + dy * k.fy, math.abs(dx * k.fy - dy * k.fx)
+      local wid = finite(tr.wid) and tr.wid > 0 and tr.wid or 1.9
+      local len = finite(tr.len) and tr.len or 4.5
+      if math.abs(lon) < (d.front + d.rear + len) / 2 then
+        local gap = lat - d.halfWidth - wid / 2
+        r.gap_c = r.gap_c and math.min(r.gap_c, gap) or gap
+        if finite(tr.byaw) and finite(k.rx) and finite(k.ry) then
+          local own = EV.corners(k.rx, k.ry, k.fx, k.fy, d.front, d.rear, d.halfWidth)
+          local box = EV.corners(tr.x, tr.y, math.cos(tr.byaw), math.sin(tr.byaw), len / 2, len / 2, wid / 2)
+          local gq = EV.quadGap(own, box)
+          r.gapQ = r.gapQ and math.min(r.gapQ, gq) or gq
+        end
+      end
+      -- the closest approach: whether the oncoming car held its lane, the offsets from the divider
+      if math.abs(lon) < (r.lonMin or M.MEET_NEAR_LON) then
+        r.lonMin = math.abs(lon)
+        if finite(style.meetLat0) and finite(style.meetLatV) then
+          local ok, h = pcall(MT.holdsLane, tr, path.rhd == true, style.meetLatV)
+          r.holds = ok and h ~= nil and h ~= false
+        end
+        r.own_off, r.onc_off = meetOffs(path, k, d, tr)
+      end
+      -- (fully past: its rear behind the own rear, as fearless_vown VEH.meetPassed)
+      local yaw = finite(tr.byaw) and tr.byaw or tr.myaw
+      if finite(yaw) then
+        local q = P.project(path, tr.x - math.cos(yaw) * len / 2, tr.y - math.sin(yaw) * len / 2, nil, tr.z)
+        passed = q ~= nil and finite(q.s) and q.s < pw.s - d.rear
+      end
+    end
+    if passed then
+      recs[id], done[id] = nil, true
+      meetSend(c, id, r, "passed", clk)
+    elseif clk - r.seen >= M.MEET_LOST_S or clk - r.t0 >= M.MEET_MAX_S then
+      recs[id], done[id] = nil, true
+      if (r.gapQ or r.gap_c) ~= nil then meetSend(c, id, r, "lost", clk) end
+    end
+  end
+end
+
 local COPY = {"sub", "mode", "dPass", "tPass", "need", "needSpawn", "np", "vWish", "vL", "gap", "ids", "by", "onc", "fit",
   "dDiv", "bold", "floor", "hardMin", "boldDiv", "boldWhy", "bound", "dRet", "vt", "vlat", "gapId", "gapWhy", "gaps", "dFront",
   "dRear", "nb", "gapRef", "queue"}
@@ -224,6 +398,7 @@ function M.tick(c, simT)
     local vt = VT()
     if vt then pcall(vt.finish, w.id) end
     w.path, w.pathT, w.blk, w.crest, w.paused = nil, nil, nil, nil, true
+    w.meets, w.meetDone, w.meetT = nil, nil, nil
     send(c, "w_pause", {why = "window"})
     return
   end
@@ -260,6 +435,7 @@ function M.tick(c, simT)
   else
     w.sight, w.crest = nil, nil
   end
+  meetStep(c, T, path, pw, k, d, max(k.speed or 0, 0), style, clk)
   if not fresh then return end
   local v = max(k.u or 0, 0)
   local picAge = finite(T.okT) and finite(T.clock) and T.clock - T.okT or nil

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stand-alone fake game client for testing the Mac<->PC UDP path.
+"""Stand-alone fake game client for testing the brain<->game UDP path.
 
 Stdlib only; does not import from brain/, so it can be copied alone to the
 Linux PC. Sequence: hello -> pings -> states -> probe_summary -> bye.

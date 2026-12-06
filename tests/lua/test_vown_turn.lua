@@ -9,6 +9,7 @@
 local T = require("testlib")
 local S = require("sim")
 local FC = require("fake_car")
+local FT = require("fake_traffic")
 local CL = require("chain_lib")
 local R = require("fake_rays")
 local P = require("fearless/path")
@@ -170,6 +171,7 @@ local function drive(nodes, v0, ground, o)
   local car = {speed = v0, world = R.newWorld({ground = ground})}
   for key, v in pairs(o.car or {}) do car[key] = v end
   local game = CL.newGame(car)
+  if o.setup then o.setup(game) end
   CL.start(game, nodes, raw, v0, PR.defaults("test|turn|0", {model = "test", config = "turn", hash = "0"}),
     string.format("line = %q, cap = 0.99, obstacles = %s, g0 = %.3f", "full", tostring(o.obstacles ~= false), o.g0 or G0))
   local res = {kMax = 0, jump = 0, game = game, hole = math.huge, latOut = 0, exitOut = 0, minJ = math.huge, events = {},
@@ -182,7 +184,8 @@ local function drive(nodes, v0, ground, o)
       seq, nextCut = seq + 1, nextCut + 0.5
       local pts = cutAt(nodes, raw, game.car.x, game.car.y, FC.speed(game.car), oldPts)
       oldPts = pts
-      CL.cmd(game, string.format('fearless_vdrive.setPath("r1", %d, %s, nil)', seq, CL.literal(pts)))
+      local lanes = o.lanes and string.format("{%d, 1, 1}", #pts) or "nil"
+      CL.cmd(game, string.format('fearless_vdrive.setPath("r1", %d, %s, nil, %s)', seq, CL.literal(pts), lanes))
     end
     S.step(game)
     local vown = CL.vown(game)
@@ -452,15 +455,28 @@ T.test("turn fix 3: a long car's front corner sweeps beyond the old probe band: 
   end
   print(string.format("    long car: a drop 1.8-2.2 m outside the arc; %s; %s", phases(r), env))
   T.ok(phases(r):find("room", 1, true) ~= nil, "the probe refused the band: " .. phases(r))
+  -- (74c) a probe's height refusal is retried before the run ends; (73a)
+  -- its "room" log names the refusing sample
+  local _, retries = phases(r):gsub("retry", "")
+  T.eq(retries, 2, "re-probed twice before the stop: " .. phases(r))
+  local at = nil
+  for _, m in ipairs(r.events) do
+    local f = m.fields or m
+    if f.turn_room == "height" and f.at_s then at = f end
+  end
+  T.ok(at and type(at.at_dz) == "number" and type(at.line_len) == "number",
+    "the height refusal logs its sample: " .. tostring(at and at.at_s))
   T.ok(r.trail:find("parked(turn_room)", 1, true) ~= nil, "a named controlled stop: " .. r.trail)
   T.ok(not r.trail:find("off_road", 1, true) and not r.trail:find("lost_control", 1, true), "no other stop")
   T.ok(r.minJ > 5, string.format("stopped before the junction: %.1f m from J", r.minJ))
 end)
 
-T.test("turn fix 4: an 85 deg bend within G0 (k 0.226) drives through with detection off, as on f8ee6a6", function()
-  local nodes = junction(3.1, 85)
+-- (73a) hw 2.72: the road arc's apex at the inset edges' corner (k 0.22;
+-- hw 3.1 was k 0.226 by the old apex measure, now 0.167 within kMax)
+T.test("turn fix 4: an 85 deg bend within G0 (k 0.22) drives through with detection off, as on f8ee6a6", function()
+  local nodes = junction(2.72, 85)
   for _, obs in ipairs({false, true}) do
-    local r = drive(nodes, 8, nil, {hw = 3.1, obstacles = obs})
+    local r = drive(nodes, 8, nil, {hw = 2.72, obstacles = obs})
     local f = r.events[1] and (r.events[1].fields or r.events[1])
     print(string.format("    85 deg, detection %s: s %.0f of J %.0f, k %s, %s", tostring(obs), r.s, r.jS,
       tostring(f and f.k), phases(r)))
@@ -503,10 +519,7 @@ T.test("turn fix 6: a standing start 20 m before the junction waits for the prob
   T.ok(r.s >= r.jS + 60, "through the junction: " .. r.trail)
 end)
 
--- (0.4.5 PG fix 3: a car standing closer than VEH.turnBlend before the
--- probed band never gets the wide arc: its controlled stop, no path_end
--- park while the probe runs; 8ee2d2a drove this one wide from 10 m)
-T.test("turn fix 6b: a standing start 10 m before the junction: the probe, then refused as too close, a controlled stop",
+T.test("turn fix 6b: a standing start 10 m before the junction re-probes the late entry and drives through",
   function()
   local nodes = junction(1.8)
   local from = {}
@@ -514,10 +527,9 @@ T.test("turn fix 6b: a standing start 10 m before the junction: the probe, then 
   local r = drive(from, 0, nil, {car = {x = 0, y = 90}})
   print(string.format("    standing start 10 m: s %.0f of J %.0f, %s", r.s, r.jS, phases(r)))
   T.ok(phases(r):find("room:close", 1, true) ~= nil, "refused as too close: " .. phases(r))
-  T.ok(not r.trail:find("path_end", 1, true), "no path_end park: " .. r.trail)
-  T.ok(r.trail:find("parked(turn_room)", 1, true) ~= nil, "the controlled stop: " .. r.trail)
-  T.ok(not r.trail:find("off_road", 1, true) and not r.trail:find("lost_control", 1, true), "no other stop")
-  T.ok(r.beyond <= 0.01, string.format("the body on the road: %.2f m", r.beyond))
+  T.ok(phases(r):find("retry", 1, true) and r.s >= r.jS + 60, "through the junction after a retry")
+  T.ok(not r.trail:find("parked", 1, true) and not r.trail:find("stopping", 1, true), "no stop: " .. r.trail)
+  T.ok(r.beyond <= 0.01, string.format("the body within the road and band: %.2f m", r.beyond))
 end)
 
 -- 0.4.5 PG fix 2 (Codex's review of 37e9555) ---------------------------------
@@ -1249,8 +1261,13 @@ T.test("D fix 5 (round 3): the hold's clock starts standing at the record's stop
   T.ok(r.state == "ok", "no hold_max far before the stop: " .. tostring(r.why))
   if not stopS then return end
   k, pr = kAt(path, P.pointAt(path, stopS - 1).y, 0)
+  st.laneBuild = {}
+  st.traffic = {tracks = {[42] = {class = "oncoming", cosPsi = -1, ds = 20, speed = 5}}}
   VEH.turnStep(c, k, pr, nil)
-  T.ok(r.tHold ~= nil and st.turnHold == true, "standing 1 m before its stop: held, the clock runs")
+  T.ok(r.tHold == nil and st.turnHold, "a tracked meeting pauses the lane window's clock")
+  st.traffic.tracks = {}
+  VEH.turnStep(c, k, pr, nil)
+  T.ok(r.tHold ~= nil and st.turnHold == true, "the unreleased lane window's clock runs after the car leaves")
   st.t = st.t + VEH.TURN_HOLD_MAX_S + 0.1
   VEH.turnStep(c, k, pr, nil)
   T.ok(r.state == "rejected" and r.why == "hold_max", "after TURN_HOLD_MAX_S there: refused, " .. tostring(r.why))
@@ -1273,7 +1290,7 @@ T.test("D fix 5 (round 3): the hold's clock starts standing at the record's stop
   if not s2 then return end
   k2, pr2 = kAt(path2, P.pointAt(path2, s2 - 1).y, 0)
   VEH2.turnStep(c2, k2, pr2, reb)
-  T.ok(st2.turnEnd == r2, "standing at it: today's turn_room end")
+  T.ok(r2.retries == 1 and not st2.turnEnd and st2.turnHold, "standing at it: the first re-probe holds the car")
 end)
 
 T.test("D fix 6: the earlier stop only where the car can brake for it; once adopted it stays", function()
@@ -1397,6 +1414,137 @@ T.test("D fix 8 + 9: a closed lane turn is re-checked at the retry's rate; the r
   r.sampled, st.hits = nil, {}
   VEH.turnFlush(c2)
   T.eq(got[2], "run_end", "the run ends otherwise: run_end")
+end)
+
+local Q67_G0 = 0.219
+local function blindBend()
+  local nodes = junction(3.8, 90)
+  for _, p in ipairs(nodes) do if p.x < -1 then p.hw = 2.6 end end
+  return nodes
+end
+
+local function sbrAt(y)
+  return {y = y, track = 1.75, wheelbase = 2.7, maxWheelAngle = math.atan(Q67_G0 * 2.7)}
+end
+
+T.test("q67: a blind empty 90 degree bend keeps the full-width arc and its slow cap", function()
+  local checked, wide, lane, cap = false, false, false, nil
+  local apexV = 0
+  local r = drive(blindBend(), 6, nil, {hw = 3.8, g0 = Q67_G0, lanes = true, car = sbrAt(55),
+    setup = function(game) FT.install(game, {}) end,
+    onFrame = function(game, vown, st)
+      local V = vown.debugVeh()
+      if game.car.y > 76 then V.sightScan = function() return 17.9 end end
+      if game.car.y > 77 and game.car.x > -12 then
+        if st.traffic and st.traffic.ego and st.traffic.ego.lb == 1 then
+          local gate = V.fullLineGate({u = FC.speed(game.car)}, nil)
+          checked = checked or (gate and gate.clear == 17.9)
+        end
+        local rec = st.turns and st.turns[1]
+        if not lane and st.laneMode == "lane" then
+          lane = string.format("x %.2f y %.2f (%s)", game.car.x, game.car.y, tostring(st.path.turns ~= nil))
+        end
+        wide = wide or (rec and rec.wideOn == true)
+        local caps = V.turnCaps(st.path)
+        if caps then cap = caps[1][3] end
+        if game.car.x < -0.5 and game.car.x > -4 then apexV = max(apexV, FC.speed(game.car)) end
+      end
+    end})
+  T.ok(checked, "17.9 m would trigger the sight gate")
+  T.ok(wide and not lane, "full-width arc with no lane switch at the bend: " .. tostring(lane) .. " " .. phases(r))
+  T.eq(cap, 4, "the wide arc plans for 4 m/s")
+  T.ok(apexV > 0 and apexV < 5, "measured speed stays below 5 m/s near the apex: " .. apexV)
+  T.ok(r.s >= r.jS + 60 and not r.trail:find("parked", 1, true), "drove through: " .. r.trail)
+end)
+
+T.test("q67: a tracked oncoming car still holds the blind bend, then the turn releases the lane hold", function()
+  local traffic, meet, waited, released, continued = nil, false, 0, nil, nil
+  local car = sbrAt(55)
+  local r = drive(blindBend(), 6, nil, {hw = 3.8, g0 = Q67_G0, lanes = true, car = car,
+    setup = function(game)
+      traffic = FT.install(game, {{id = 25871, path = {{-40, 100, 0}, {0, 100, 0}, {0, 0, 0}},
+        s0 = 20, speed = 0.8, offset = 1.4, len = 4.9, wid = 2.04}})
+    end,
+    onFrame = function(game, vown, st)
+      vown.debugVeh().sightScan = function() return 17.9 end
+      meet = meet or (st.laneMode == "lane" and st.laneL and st.laneL.meetOnc and st.laneL.meetOnc.id == 25871)
+      if not released and st.laneMode == "lane" and st.turnStopS and FC.speed(game.car) < 0.2
+        and game.car.y > 68 and game.car.y < J.y then
+        waited = waited + 1
+        if waited == 25 then FT.remove(traffic, 25871) released = game.t end
+      end
+      if released and not continued and st.lineNow == "full" and FC.speed(game.car) > 0.5 then continued = game.t end
+    end})
+  T.ok(meet and released, "lane and meeting stop for the tracked oncoming car: " .. phases(r))
+  T.ok(continued and continued - released < 3, "the traffic hold releases promptly: " .. tostring(continued))
+  T.ok(r.s >= r.jS + 60 and not r.trail:find("parked", 1, true), "drove through after the meeting: " .. r.trail)
+end)
+
+local function retryBlindBend(narrow, backoff)
+  local stood, passed, wide
+  local nodes = blindBend()
+  if narrow then for _, p in ipairs(nodes) do p.hw = 1.6 end end
+  local car = sbrAt(73)
+  if backoff then car.gearbox = FC.gearbox({type = "dctGearbox"}) end
+  local r = drive(nodes, 0, nil, {hw = 3.8, g0 = Q67_G0, car = car,
+    setup = function(game) FT.install(game, {}) end,
+    onFrame = function(game, vown, st)
+      local r = st.turns and st.turns[1]
+      if not stood and r and r.state == "probing" then
+        local V = vown.debugVeh()
+        local rear = V.turnCar()
+        FC.place(game.car, backoff and 1.25 or 0, game.car.y + r.line[1].y + 0.92 - rear.y, nil, 0)
+        if backoff then
+          rear = V.turnCar()
+          st.boTrace = {}
+          for d = 18, 0, -1 do st.boTrace[#st.boTrace + 1] = {x = rear.x, y = rear.y - d, z = 0} end
+        end
+        stood = game.t
+      end
+      if narrow and not wide then
+        local V = vown.debugVeh()
+        wide = V.turnWide
+        V.turnWide = function(tw)
+          local rec = V.turnRec(tw)
+          if rec and rec.state == "ok" then
+            -- The probe provides too little clearance for the swept body.
+            rec.bandL, rec.bandR = 0.3, 0.3
+            for i = 1, #rec.bands.d do rec.bands.l[i], rec.bands.r[i] = 0.3, 0.3 end
+            for _, p in ipairs(rec.line) do p.bl, p.br = 0.3, 0.3 end
+          end
+          return wide(tw)
+        end
+      end
+      if not passed and game.car.x < -12 then passed = game.t end
+    end})
+  local n = 0
+  for _, m in ipairs(r.events) do if (m.fields or m).phase == "retry" then n = n + 1 end end
+  return r, n, stood, passed
+end
+
+T.test("q67: a rear axle 0.92 m inside the band re-probes standing and drives on", function()
+  local r, n, stood, passed = retryBlindBend(false)
+  T.ok(phases(r):find("room:close", 1, true) and n == 1, "late entry and one fresh probe: " .. phases(r))
+  T.ok(passed and stood and passed - stood < 15, "past the corner within 15 s")
+  T.ok(r.s >= r.jS + 60 and not r.trail:find("parked", 1, true), "drove through: " .. r.trail)
+end)
+
+T.test("q67: a band that is too narrow still parks after two retries", function()
+  local r, n = retryBlindBend(true)
+  T.ok(phases(r):find("room:band_miss", 1, true) and n == 2, "two retries and the band still misses: " .. phases(r))
+  T.ok(r.trail:find("parked(turn_room)", 1, true) and r.s < r.jS, "controlled stop before the bend: " .. r.trail)
+end)
+
+T.test("q67: a late entry that cannot blend backs up on the trace and retries", function()
+  local r, n, stood, passed = retryBlindBend(false, true)
+  local backed
+  for _, m in ipairs(r.game.vmsgs) do
+    local f = m.fields or m
+    if m.kind == "backoff" and f.phase == "end" then backed = f.d end
+  end
+  T.ok(n == 2 and backed and backed > 2, "second retry backed up: " .. tostring(backed) .. " " .. phases(r))
+  T.ok(passed and stood and passed - stood < 25, "past the corner within 25 s: " .. r.trail)
+  T.ok(not r.trail:find("parked", 1, true), "drove through: " .. r.trail)
 end)
 
 return T

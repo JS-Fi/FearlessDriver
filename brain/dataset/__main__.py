@@ -20,7 +20,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--all", action="store_true", help="every log of a folder, not only the newest day's")
     ap.add_argument("--since", help="logs of a folder from this time stamp on, e.g. 20261126_1800")
     ap.add_argument("--out", type=Path, default=Path("data/learn"), help="output folder (default data/learn)")
-    ap.add_argument("--val-frac", type=float, default=0.2, help="share of session+car groups in val (default 0.2)")
+    ap.add_argument("--val-frac", type=float, default=0.2, help="share of each source's rows in val, whole session+car groups (default 0.2)")
     ap.add_argument("--no-write", action="store_true", help="only print the report")
     args = ap.parse_args(argv)
     missing = [str(p) for p in args.paths if not p.exists()]

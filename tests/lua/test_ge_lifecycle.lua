@@ -553,9 +553,9 @@ local function readActions()
   return list
 end
 
-T.test("actions file: valid JSON, five tlua actions with title/desc and no default bindings", function()
+T.test("actions file: valid JSON, eight tlua actions with title/desc and no default bindings", function()
   local list = readActions()
-  T.eq(#list, 5, "five actions (0.4.4: the shadow log's fearless_watch)")
+  T.eq(#list, 8, "eight actions (0.4.4: the shadow log's fearless_watch; 0.4.18: the two mark keys; data-collection mode key)")
   for _, a in ipairs(list) do
     local d = a.def
     T.eq(type(d), "table", a.name .. " is an object")
@@ -578,6 +578,8 @@ T.test("actions file: each onDown calls its fearless_main/fearless_menu function
   for _, fname in ipairs({"toggle", "aggressionUp", "aggressionDown", "toggleWatch"}) do
     M[fname] = function() calls[#calls + 1] = fname end
   end
+  M.mark = function(kind) calls[#calls + 1] = "mark_" .. tostring(kind) end
+  M.toggleDataMode = function() calls[#calls + 1] = "toggleDataMode" end
   rawset(game.genv, "fearless_menu", {open = function() calls[#calls + 1] = "open" end})
   local called = {}
   for _, a in ipairs(list) do
@@ -587,7 +589,7 @@ T.test("actions file: each onDown calls its fearless_main/fearless_menu function
     T.eq(#calls - before, 1, a.name .. ".onDown calls exactly one function")
     called[calls[#calls]] = (called[calls[#calls]] or 0) + 1
   end
-  for _, fname in ipairs({"toggle", "aggressionUp", "aggressionDown", "open", "toggleWatch"}) do
+  for _, fname in ipairs({"toggle", "aggressionUp", "aggressionDown", "open", "toggleWatch", "mark_good", "mark_bad", "toggleDataMode"}) do
     T.eq(called[fname], 1, fname .. " is bound to exactly one action")
   end
 
