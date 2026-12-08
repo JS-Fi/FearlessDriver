@@ -189,6 +189,23 @@ T.test("edge probe: the budget per frame, the reach ahead of the car and followi
   T.eq(E.stepProbe(pr2, nil, 40, 0, 0), 0, "no caster")
 end)
 
+T.test("edge probe: the far reach (q124c) only on request: REACH_FAR_T s of speed up to REACH_MAX", function()
+  local c = caster(function() return 0 end)
+  local function front(v, far)
+    local pr = E.newProbe(road(0, 1200), E.newMap())
+    for _ = 1, 200 do E.stepProbe(pr, c.cast, E.BUDGET, 0, v, nil, nil, nil, far) end
+    return pr.front
+  end
+  -- (a probe's front is its last sample's s: the samples every STEP m)
+  local function floorStep(x) return math.floor(x / E.STEP) * E.STEP end
+  T.eq(front(40), floorStep(math.max(E.REACH, E.REACH_T * 40)), "without it the ordinary reach at 40 m/s")
+  T.eq(front(40, false), front(40), "far = false is the ordinary reach")
+  T.eq(front(40, true), floorStep(math.min(E.REACH_MAX, E.REACH_FAR_T * 40)), "far: REACH_FAR_T s of speed at 40 m/s")
+  T.ok(front(40, true) > front(40), "the far reach lies beyond the ordinary one")
+  T.eq(front(60, true), floorStep(E.REACH_MAX), "far: at most REACH_MAX m at 60 m/s")
+  T.eq(front(5, true), front(5), "far at a crawl: never less than the ordinary reach")
+end)
+
 T.test("edge probe: a street kerbed on both sides keeps the start's reach and every face at 40 m/s", function()
   -- kerbs at |u| > 2.5 on both sides of every sample (the edge points at 3.6)
   local zAt = function(_, y) return math.abs(y) > 2.5 and 0.15 or 0 end

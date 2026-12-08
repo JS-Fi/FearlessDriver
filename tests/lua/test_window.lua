@@ -496,3 +496,102 @@ T.test("window: two junctions thinned into one point keep both junctions' legs, 
     if p.junction then T.eq(p.jlegs, nil, "unknown with the middle junction legless") end
   end
 end)
+
+-- (q128) A straight one-way motorway north from (0, 0): spec = {{from_m, lf, hw}, ...}
+-- gives each node's lanes of the edge to the next node and its radius.
+local function motorway(len, step, spec, lb)
+  local out = {}
+  for d = 0, len, step do
+    local lf, hw = spec[1][2], spec[1][3]
+    for _, s in ipairs(spec) do if d >= s[1] then lf, hw = s[2], s[3] end end
+    out[#out + 1] = {x = 0, y = d, z = 0, hw = hw, lf = lf, lb = lb or 0}
+  end
+  return out
+end
+
+local function lanesOf(route)
+  local t = {}
+  for i, p in ipairs(route) do t[i] = tostring(p.lf) end
+  return table.concat(t, ",")
+end
+
+T.test("window bridgeNarrow: a short narrow edge between two wide ones keeps the wide lanes and width (ge_t 104, ++ + ++)", function()
+  -- (the log: edge "++" half width 4, then "+" 2.74, then "++" 3.91)
+  local r = motorway(400, 20, {{0, 2, 4}, {40, 1, 2.74}, {110, 2, 3.91}})
+  WIN.bridgeNarrow(r)
+  for i, p in ipairs(r) do
+    T.eq(p.lf, 2, "lanes at " .. i)
+    T.ok(p.lb == 0, "still one-way")
+    T.ok(p.hw >= 3.91 - 1e-9, "width at " .. i .. ": " .. p.hw)
+  end
+end)
+
+T.test("window bridgeNarrow: a narrow edge followed by MORE lanes than before it is no dip (2-1-3 comes through unchanged)", function()
+  local r = motorway(400, 20, {{0, 2, 4}, {40, 1, 2.74}, {110, 3, 5.5}})
+  local before = lanesOf(r)
+  WIN.bridgeNarrow(r)
+  T.eq(lanesOf(r), before, "lanes")
+  T.eq(r[4].hw, 2.74, "the narrow part's width")
+end)
+
+T.test("window bridgeNarrow: the narrow edge right at the car is bridged only when the car drove a wide one (a ramp joining a motorway is not)", function()
+  local r = motorway(400, 20, {{0, 1, 2.74}, {80, 2, 3.91}})
+  r[1].lf, r[1].lb = nil, nil -- (the car's own point: no lanes)
+  for _, at in ipairs({false, {lf = 1, lb = 0, hw = 2.74}, {lf = 2, lb = 1, hw = 4}}) do
+    WIN.bridgeNarrow(r, {at = at or nil})
+    T.eq(r[2].lf, 1, "a ramp's lanes")
+    T.eq(r[2].hw, 2.74, "a ramp's width")
+  end
+  WIN.bridgeNarrow(r, {at = {lf = 2, lb = 0, hw = 4}})
+  for i = 2, 4 do T.eq(r[i].lf, 2, "lanes at " .. i) end
+  T.ok(r[2].hw >= 3.91 - 1e-9 and r[4].hw >= 3.91 - 1e-9, "width bridged")
+end)
+
+T.test("window bridgeNarrow: a real narrowing (a lane ends and stays) comes through unchanged", function()
+  local r = motorway(400, 20, {{0, 2, 4}, {200, 1, 2.74}})
+  local before = lanesOf(r)
+  WIN.bridgeNarrow(r)
+  T.eq(lanesOf(r), before, "lanes")
+  T.eq(r[#r].hw, 2.74, "width")
+  T.eq(r[8].hw, 4, "the wide part is untouched")
+end)
+
+T.test("window bridgeNarrow: a narrowing held over more than NARROW_MAX m comes through even when it widens again", function()
+  local r = motorway(600, 20, {{0, 2, 4}, {100, 1, 2.74}, {300, 2, 4}})
+  local before = lanesOf(r)
+  WIN.bridgeNarrow(r)
+  T.eq(lanesOf(r), before, "lanes")
+  T.eq(r[8].hw, 2.74, "width in the narrow part")
+end)
+
+T.test("window bridgeNarrow: a real exit (the ramp is narrow and does not rejoin) is not widened", function()
+  -- a ramp: one lane, leaves the carriageway, ends in a different road (two-way)
+  local r = motorway(200, 20, {{0, 2, 4}, {60, 1, 2.74}})
+  for i = 9, #r do r[i].lf, r[i].lb = 1, 1 end
+  local before = lanesOf(r)
+  WIN.bridgeNarrow(r)
+  T.eq(lanesOf(r), before, "lanes")
+  T.eq(r[5].hw, 2.74, "ramp width")
+end)
+
+T.test("window bridgeNarrow: never touches a two-way road or changes one-way information", function()
+  local r = motorway(400, 20, {{0, 2, 4}, {40, 1, 2.74}, {110, 2, 3.91}}, 1)
+  local before = lanesOf(r)
+  WIN.bridgeNarrow(r)
+  T.eq(lanesOf(r), before, "two-way: lanes")
+  T.eq(r[4].hw, 2.74, "two-way: width")
+  -- a one-way stretch between two-way ones is no sandwich of one carriageway
+  r = motorway(400, 20, {{0, 2, 4}, {40, 1, 2.74}, {110, 2, 3.91}})
+  for i = 1, #r do if r[i].y >= 110 or i == 1 then r[i].lb = 1 end end
+  before = lanesOf(r)
+  WIN.bridgeNarrow(r)
+  T.eq(lanesOf(r), before, "mixed: lanes")
+  T.eq(r[4].hw, 2.74, "mixed: width")
+end)
+
+T.test("window bridgeNarrow: the bridged lanes and widths are the cut window's", function()
+  local w = WIN.cut(WIN.bridgeNarrow(motorway(400, 20, {{0, 2, 4}, {40, 1, 2.74}, {110, 2, 3.91}})), 300)
+  for i, p in ipairs(w.pts) do
+    T.ok(p.lf == 2 and p.hw >= 3.91 - 1e-9, "cut point " .. i .. ": lf " .. tostring(p.lf) .. " hw " .. tostring(p.hw))
+  end
+end)

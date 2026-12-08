@@ -14,7 +14,8 @@
 --     axles' lateral grip ends (the car plows wide).
 --   * Velocity is a free 2D vector. Lateral tyre grip turns it towards the
 --     heading (slipTau) within the friction circle each axle has left after
---     its longitudinal force. Load moves between the axles with cgHeight.
+--     its longitudinal force (rearTracks: the rear axle's velocity, not the
+--     centre's, as a slowly rolling car in a tight turn). Load moves between the axles with cgHeight.
 --   * Throttle: accelMax, above accelMax * v = powerAccel the power limit
 --     (reverseAccelMax in reverse). Brake torque per axle (brakeFront bias),
 --     parking brake on the rear axle. Without ABS an axle whose brake
@@ -565,11 +566,12 @@ local function substep(car, h, thr, brk, pbrk, steerGain)
   -- Lateral grip turns the velocity towards the heading (gripping axles; a
   -- slide uses its axle forces).
   local latTot = latF + latR
-  local aY = slideAY or clamp(u * car.r - w / p.slipTau, -latTot, latTot)
+  local wRoll = p.rearTracks and car.r * p.wheelbase * p.frontWeight or 0
+  local aY = slideAY or clamp(u * car.r - (w - wRoll) / p.slipTau, -latTot, latTot)
 
   -- Grade along the heading.
   local rise = groundZ(car, car.x + c * 0.5, car.y + s * 0.5) - groundZ(car, car.x - c * 0.5, car.y - s * 0.5)
-  local aLong = propF + propR - G * rise
+  local aLong = propF + propR - G * rise - wRoll * car.r -- (the steered front wheels' share: no speed out of the turn)
 
   local vx = car.vx + (aLong * c + aY * s) * h
   local vy = car.vy + (aLong * s - aY * c) * h
@@ -650,7 +652,8 @@ function FC.step(car, dt)
   local vals = car.electrics.values
   local thr, brk = clamp(vals.throttle or 0, 0, 1), clamp(vals.brake or 0, 0, 1)
   local pbrk = clamp(vals.parkingbrake or 0, 0, 1)
-  local steerGain = clamp(vals.steering_input or 0, -1, 1) * car.p.maxWheelAngle
+  local steering = clamp(vals.steering_input or 0, -1, 1)
+  local steerGain = car.p.steerAngle and car.p.steerAngle(steering) or steering * car.p.maxWheelAngle
   -- the engine's torque and the brake pressure follow the pedals with a lag
   -- (pedalTau s, first order; 0: at once)
   local tau = car.p.pedalTau or 0

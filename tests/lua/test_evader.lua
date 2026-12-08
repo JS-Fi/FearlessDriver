@@ -1189,3 +1189,18 @@ test("evader shifted: a strict reuse of a probe moved 10 m takes near samples of
   io.write(string.format("evader shifted: strict, 10 m: at road s 25 the line %.2f, the probe %.2f\n", lat, probed))
   T.ok(math.abs(lat - moved(25)) < 0.05 and math.abs(probed - lat) > 0.5, "off the probed track at the same road point")
 end)
+
+test("q104: the obstacle's picture loses its cell probe before the commitment -> still committed, no error", function()
+  local win, io, ev = road(300), fakeIo(), EVR.new()
+  local obs = pole()
+  local rec
+  for _ = 1, 40 do
+    rec = EVR.step(ev, ctxOf(win, obs), io)
+    if rec then break end
+    if #io.order > 0 then
+      obs.probe = nil
+      for key in pairs(io.res) do io.res[key] = {state = "done", ok = true} end
+    end
+  end
+  T.ok(rec ~= nil, "committed: " .. phases(io))
+end)

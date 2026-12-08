@@ -25,7 +25,7 @@ T.test("decision log: skip, start, done share one id and outcome", function()
   st.t = 1.5
   veh.passSkip(c, 42, "busy", nil, 22, 3.5)
   T.eq(#events, 1, "identical skip grouped")
-  T.deepEq(events[1], {name = "dec", fields = {dv = 1, kind = "pass", fv = 1, did = "p1",
+  T.deepEq(events[1], {name = "dec", fields = {dv = 1, kind = "pass", fv = 2, did = "p1",
     seq = 1, tgt = 42, gen = 3, act = "wait", why = "busy", x = {v = 20.12, vL = 12.35, gapL = 0, hw = 3.5}}},
     "only computed features present")
   veh.passSkip(c, 42, "horizon", {cars = 2}, 22, 3.5)
@@ -33,7 +33,7 @@ T.test("decision log: skip, start, done share one id and outcome", function()
   local plan = {ids = {42}, vL = 12, dPass = 50.129, tPass = 2.01}
   st.t, st.hitDmg, st.pass = 2.25, {d = 10.1}, {id = 42}
   veh.passLog(c, {phase = "start", id = 42, sight_by = "seen", back = false}, nil, plan, 23)
-  T.deepEq(events[3], {name = "dec", fields = {dv = 1, kind = "pass", fv = 1, did = "p1", seq = 3, tgt = 42,
+  T.deepEq(events[3], {name = "dec", fields = {dv = 1, kind = "pass", fv = 2, did = "p1", seq = 3, tgt = 42,
     gen = 3, act = "start", why = "seen", x = {v = 23, vL = 12, gapL = 0, ids = 1, gapMode = 0, dPass = 50.13,
       tPass = 2.01, okB = 0}}}, "start fields")
   st.t, st.hitDmg = 6.75, {d = 12.5}

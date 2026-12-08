@@ -546,6 +546,10 @@
   välimuisti, hakubudjetti).
 
 ## Loki
+### 2026-12-07 yö (q92–q97: ohitusmalli, versio 0.4.21)
+**Tehty:** keskeytyvät ohitukset (a5415a4, b85c326); arvomalli lopputuloksista (ce15e94, nn-research §11); malli päättää ohituksista, opittu ja oppiva tila (q97); aloitusmalli 64e330e5d0d0 lokeista 0.4.13+ (406 AI-aloitusta + asiakkaan ohitukset). Codex katselmoi q93, q96, q97.
+**Opittu:** `dec_out.dmg` on usein 0 kolarissakin → vauriot telemetriasta; datatilan korjaus pudotti kolariohituksen datasta. **Jäi:** PC-synkka, pelitesti, opetus 0.4.21:n ajoista.
+
 ### 2026-12-06 ilta (ohjattu ajo q0420: versio 0.4.20)
 **Tehty:** asiakkaan 0.4.19-pelitestin (England, 12 bad-merkkiä) korjaukset: mutkan luotaus sivukaltevalla tiellä (bfadbc1), datatilan kohde eteenpäin (1b40f89), overtakes-raportti vasemmanpuoleinen liikenne (d45bd56), q77 ohitusten rohkeus (228b7b8), q78 kapea kohtaaminen hidastaen reunassa (50b0900, 8934a25), q82 datatilan kokeilutila p 0.2 + dataset v7 (de1ec4e). Codex-katselmoinnit ×3 → q86 korjaukset b6bfdfd (gap_front_skip vain paluukaistalla, hidas ohitus loppuu vasta oman perän ohi, A:n hidas ohitus ei estä pysäytystä mahtumattomalle B:lle — mahtuva B ei pysähdy, säilytetyn squeeze/slow-katon cap A:n kohdalle pick-vaihdossa, vanhentuneen gen:n kohtaaminen ei avaa näytettä). Versio 0.4.20 (7939475).
 **Hyväksytyt riskit:** q82 #1 datatilan poisto kesken ajon jättää kokeilun päälle ajon loppuun · q82 #3 pysäytyksen vaihtuessa A→B explore-merkintä voi olla väärä · mahtuvan jonossa olevan B:n "ei pysäytystä" -haara ilman omaa yksikkötestiä (queuedMeeting-asetelmassa B ei osu hitaaseen kaistaan).

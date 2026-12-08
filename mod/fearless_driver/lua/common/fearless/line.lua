@@ -573,6 +573,103 @@ local function fullBounds(pts, halfWidth, speedAt, trackMin, ex, kerbs)
   return lo, hi
 end
 
+-- (q115) One lane of a one-way carriageway (opts.lane = {i (fearless/lanepick's
+-- lane from the left, the outer shoulder n + 1, left-hand traffic 0), n (the
+-- lanes at the car), d (its centre there)}): a sample's lanes are its map
+-- width / lf each. LANE_KEEP: the line's room each side of the lane's centre.
+M.LANE_KEEP = 0.25
+M.LANE_SPARE = 0.5 -- m: a lane narrower than the car and this is none
+M.SH_EDGE = 0.5    -- m: the body to the paved shoulder's edge
+M.SH_OUT = 0.8     -- m: ... and at most this far outside the map's width
+
+-- The lanes of sample p and their width, or nil (not a known one-way road with two lanes the car fits in).
+function M.laneWidth(p, halfWidth)
+  local lf = p.lf
+  if not (finite(lf) and lf >= 2 and p.lb == 0 and finite(p.hw) and p.hw > 0) then return nil end
+  local w = 2 * p.hw / lf
+  if w < 2 * halfWidth + M.LANE_SPARE then return nil end
+  return lf, w
+end
+
+-- The centre (right +) of the car on p's paved outer shoulder (p.wr; left-hand traffic p.wl, q113), or nil: no
+-- room beside a car in the outer lane. Never the median's side.
+function M.shoulderC(p, halfWidth, rhd)
+  local lf, w = M.laneWidth(p, halfWidth)
+  local x = p.wr
+  if rhd then x = p.wl end
+  if not (lf and finite(x)) then return nil end
+  local c = min(x - M.SH_EDGE - halfWidth, p.hw + halfWidth + M.SH_OUT)
+  if c < p.hw - w / 2 + 2 * halfWidth + M.LANE_SPARE then return nil end
+  return rhd and -c or c
+end
+
+-- The lane's centre on sample p (on the shoulder also its edge), or nil (the whole road); ln = opts.lane, st: {i, n, c} carried along the
+-- samples: where the lane count changes the lane nearest the last one goes on.
+local function laneCentre(p, halfWidth, rhd, ln, st)
+  local lf, w = M.laneWidth(p, halfWidth)
+  if not lf then return nil end
+  local outer = rhd and 1 or lf
+  if ln.i == (rhd and 0 or ln.n + 1) then
+    local c = M.shoulderC(p, halfWidth, rhd)
+    local x = p.wr
+    if rhd then x = p.wl end
+    if c then st.sh, st.shX = c, x end
+    -- (ln.open: beyond the extents' range it goes on as it was)
+    if c or (ln.open and x == nil and st.sh) then return st.sh, st.shX end
+    return (outer - (lf + 1) / 2) * w
+  end
+  if st.n ~= lf then
+    local best, bd = 1, huge
+    for i = 1, lf do
+      local e = abs((i - (lf + 1) / 2) * w - st.c)
+      if e < bd - 1e-6 then best, bd = i, e end
+    end
+    st.i, st.n = best, lf
+  end
+  st.c = (st.i - (lf + 1) / 2) * w
+  return st.c
+end
+
+-- Every sample's laneCentre: c, sh (the shoulder's edge). A lane count's change moves the centres by a step:
+-- averaged over LANE_EVEN_T s at v both ways, twice (the line moves over like in a change, a single lane's
+-- centre 0 counted in). Not the shoulder: it ends where it ends.
+M.LANE_EVEN_T = 0.5
+local function laneCentres(pts, halfWidth, rhd, ln, v, sCar)
+  local n = #pts
+  local c, sh, x, step = {}, {}, {}, false
+  if n == 0 then return c, sh end
+  -- (the lane count's walk starts at the car: forwards from its sample, backwards behind it, not at the window's first one)
+  local iC = 1
+  if finite(sCar) then
+    iC = n
+    for i = 1, n do
+      if rawS(pts[i]) >= sCar then iC = i break end
+    end
+  end
+  local function walk(from, to, dir)
+    local st = {i = ln.i, n = ln.n, c = ln.d}
+    for i = from, to, dir do
+      local p = pts[i]
+      c[i], sh[i] = laneCentre(p, halfWidth, rhd, ln, st)
+      x[i] = c[i] or (p.lf == 1 and p.lb == 0 and 0) or x[i - dir] or st.c
+    end
+  end
+  walk(iC, n, 1)
+  walk(iC - 1, 1, -1)
+  for i = 2, n do step = step or abs(x[i] - x[i - 1]) > 0.1 end
+  for _ = 1, step and not next(sh) and 2 or 0 do
+    local y, lo, hi, sum, R = {}, 1, 0, 0, M.LANE_EVEN_T * max(v or 0, 5)
+    for i, p in ipairs(pts) do
+      while hi < n and pts[hi + 1].s <= p.s + R do hi = hi + 1 sum = sum + x[hi] end
+      while pts[lo].s < p.s - R do sum = sum - x[lo] lo = lo + 1 end
+      y[i] = sum / (hi - lo + 1)
+    end
+    x = y
+  end
+  for i in pairs(c) do c[i] = sh[i] and c[i] or x[i] end
+  return c, sh
+end
+
 -- The steepest slope (m sideways per m) of the way into the lane for a
 -- shift of h m at v m/s (see LANE_SLOPE_MAX, LANE_ALAT); v nil or <= 0: the
 -- cap.
@@ -644,7 +741,7 @@ end
 -- (the band's middle up to hold, then sliding in with it) reaches left and
 -- right, so the road's room is passed only by a car that is beyond it (a
 -- shoulder evasion's line, 0.4.3 5d), never by the band's LANE_MIN_W / 2.
-local function applyEntry(pts, lo, hi, e, rhd)
+local function applyEntry(pts, lo, hi, e, rhd, oneWay)
   local n = #pts
   local sCar = finite(e.sCar) and e.sCar or pts[1].s
   local hold = finite(e.hold) and max(e.hold, sCar) or sCar
@@ -679,6 +776,9 @@ local function applyEntry(pts, lo, hi, e, rhd)
   local slope = max(M.BOUND_SLOPE, min(need, cap))
   e.h, e.slope, e.late = h, slope, need > cap * (1 + 1e-6)
   e.sLane = hold + M.laneEntryLength(h, e.v, slope)
+  -- (q115) a lane change (entry.change(h) -> its length, m): the whole move, its end as soft as its start
+  local len = type(e.change) == "function" and e.change(h) or nil
+  if len then e.late, e.sLane = false, hold + len end
   local kap = softK(e.v)
   local x1 = kap and slope / kap or 0
   local firm = max(hold, finite(e.meetS) and e.meetS or deadline)
@@ -687,13 +787,22 @@ local function applyEntry(pts, lo, hi, e, rhd)
     local p = pts[i]
     local s = rawS(p)
     local a, b
+    if len and (e.cont or h > M.LANE_MIN_W) and s <= e.sLane then p.chg = true end -- (fearless/speed CHANGE_SHARE)
     if s <= hold then
       local c = prevAt(s)
       a, b = c - w, c + w
     else
       local x = s - hold
       local r = x <= x1 and 0.5 * kap * x * x or slope * (x - 0.5 * x1)
+      if len then
+        local y = len > 0 and min(x / len, 1) or 1
+        r = h * (y < 0.5 and 2 * y * y or 1 - 2 * (1 - y) * (1 - y)) + max(0, x - len) * slope
+      end
       a, b = dStart - w + r, dStart + w - r
+    end
+    if oneWay and finite(p.lb) and p.lb > 0 then
+      -- (q115, a lane of a one-way road) the new samples are two-way: the old line is not kept on the oncoming side
+      if rhd then b = min(b, hi[i]) else a = max(a, lo[i]) end
     end
     if p.narrow and s > firm then
       -- the meeting's stretch: the inner bound holds
@@ -842,6 +951,9 @@ local function laneBounds(pts, halfWidth, speedAt, trackMin, ex, rhd, entry, lx,
   local assume, hug, mt = lx and lx.assume, lx and lx.hug, lx and lx.meet
   local onc, oncS = lx and lx.onc, lx and lx.oncS
   local dv = {} -- (a sample's divider, for onc's and oncS's cap)
+  local ln = lx and lx.lane
+  local lnC, lnSh
+  if ln then lnC, lnSh = laneCentres(pts, halfWidth, rhd, ln, entry and entry.v, entry and entry.sCar) end
   local relief = M.EDGE_MARGIN - M.NARROW_EDGE_MARGIN
   local left, right = {}, {}
   local left0, right0 = mt and {} or nil, mt and {} or nil
@@ -916,6 +1028,20 @@ local function laneBounds(pts, halfWidth, speedAt, trackMin, ex, rhd, entry, lx,
       elseif div then
         if rhd then hi = div - halfWidth - M.LANE_DIV_MARGIN else lo = div + halfWidth + M.LANE_DIV_MARGIN end
         dv[i] = div
+      elseif ln then
+        -- (q115) the lane's centre, within the road's own room alone: the car is well inside the map's width
+        -- there, an edge not probed yet says nothing about the lane
+        local c, sh = lnC[i], lnSh[i]
+        if c then
+          local kp = M.LANE_KEEP
+          if sh then
+            if rhd then rmL[i], p.reL = sh - halfWidth, sh else rmR[i], p.reR = sh - halfWidth, sh end
+            p.lsh = sh
+          end
+          local a, b = rmL[i] and -rmL[i] + kp or -huge, rmR[i] and rmR[i] - kp or huge
+          if a <= b then c = min(max(c, a), b) end
+          lo, hi = c - kp, c + kp
+        end
       end
     end
     local k = finite(p.k) and p.k or 0
@@ -973,7 +1099,7 @@ local function laneBounds(pts, halfWidth, speedAt, trackMin, ex, rhd, entry, lx,
     end
   end
   local outL, outR = nil, nil
-  if type(entry) == "table" then outL, outR = applyEntry(pts, lo, hi, entry, rhd) end
+  if type(entry) == "table" then outL, outR = applyEntry(pts, lo, hi, entry, rhd, ln ~= nil) end
   local capL, capR = laneLimits(pts, rmL, rmR, kmL, kmR, mo, rhd, entry, outL, outR)
   local hold = outL and (finite(entry.hold) and max(entry.hold, finite(entry.sCar) and entry.sCar or pts[1].s)
     or (finite(entry.sCar) and entry.sCar or pts[1].s)) or -huge
@@ -1120,7 +1246,8 @@ end
 -- has its line moved off the divider as far as its room keeps LANE_MIN_W),
 -- opts.oncStopped ({sA, sZ}: a stopped car facing us, P1k item 5: the body
 -- kept off the divider there only as far as the corridor stays LANE_MIN_W,
--- the narrow test as without it); its
+-- the narrow test as without it), opts.lane (q115: one lane of a one-way
+-- carriageway, laneCentre); its
 -- opts.kerbs narrows the room every lane bound keeps to (0.4.3 5d).
 function M.bounds(mode, car, opts)
   if mode == "centre" then return nil, "centre" end
@@ -1159,9 +1286,10 @@ function M.bounds(mode, car, opts)
       or (type(oc) == "table" and finite(oc.sA) and finite(oc.sZ) and {sA = oc.sA, sZ = oc.sZ}) or nil
     local ocS = type(opts) == "table" and opts.oncStopped or nil
     local oncS = type(ocS) == "table" and finite(ocS.sA) and finite(ocS.sZ) and {sA = ocS.sA, sZ = ocS.sZ} or nil
-    if type(opts) == "table" and (opts.assumeTwoWay == true or opts.narrowHug == true or mt or onc or oncS) then
+    if type(opts) == "table" and (opts.assumeTwoWay == true or opts.narrowHug == true or mt or onc or oncS
+      or type(opts.lane) == "table") then
       lx = {assume = opts.assumeTwoWay == true, hug = opts.narrowHug == true, meet = mt, onc = onc or nil,
-        oncS = oncS}
+        oncS = oncS, lane = type(opts.lane) == "table" and opts.lane or nil}
     end
     -- the narrow test's own speed and tracking (opts.speedLocal,
     -- opts.trackLocal: the local planned speed and the p95 at it; either

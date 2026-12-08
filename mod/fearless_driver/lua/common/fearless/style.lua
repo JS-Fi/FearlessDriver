@@ -9,6 +9,9 @@ M.fearless = {
   -- Following (plan 3.6 and 10.2)
   minGap = 4,          -- m: the least bumper gap to a car ahead (also behind its stopping point)
   headway = 0.5,       -- s: the comfort gap v * headway (a target, not the safety bound, 10.2)
+  followT = 0.5,       -- s: the wanted time gap behind a moving lead not braking hard (q117, the owner's 7.12.: "far
+                       -- too long"; fearless/guard followGap: 0.3 .. 1.2 s, at least 5 m); headway and followSlack
+                       -- size the gap behind a lead braking hard, standing or unknown
   leadDecelMax = 10,   -- m/s^2: the upper bound of a leader's braking (its stopping point, 10.2)
   obsDelay = 0.1,      -- s: the observation delay added to the reaction time (10.2, 10.3)
   followSlack = 0.25,  -- s: the comfort gap's margin v * followSlack over the safety bound, so the
@@ -22,6 +25,9 @@ M.fearless = {
   -- Overtaking (plan 3.7, 10.4, 10.9)
   passGain = 1,        -- m/s: own wish speed over the leader's that makes a pass worth it (0.4.6 G, the
                        -- customer's decision 29.11. "Kyllä, kaikki": 2 -> 1; the gravel holds sat at 1.6-1.9)
+  runT = 1.0,          -- s: the run (q122): a wanted pass keeps the speed up to a slower car until the last braking
+                       -- point plus this much time of the closing speed (vown VEH.runHold; the code's least is 0.4 s)
+  stretchT = 12,       -- s: a pass whose passed car speeds up goes on, its return moved, while it gets by within this (q122)
   passGap = 5,         -- m: rear bumper ahead of the passed car when the pass ends
   passMargin = 30,     -- m: meeting point of a visible oncoming car beyond the pass
   vAssume = 25,        -- m/s: the least speed assumed for an unseen oncoming car

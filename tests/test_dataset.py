@@ -12,6 +12,7 @@ from typing import Any
 
 from brain.acceptance.overtakes import analyse, clean_counts
 from brain.dataset.__main__ import main
+from brain.dataset import hand
 from brain.dataset.build import assign_split, build, report
 from brain.dataset.schema import FEATURES
 from tests.test_overtakes import synthetic
@@ -78,14 +79,40 @@ class DatasetTest(unittest.TestCase):
 
     def test_explore_column_preserves_policy_and_missing_values(self) -> None:
         passing = {"k": 0.65, "u": 0.11}
-        meeting = {"m": 0.31, "u": 0.07}
+        meeting = {"act": "go", "p": 0.33, "m": 10, "u": 0.51}
         rows, manifest = self.rows([header(),
-                                    dec("p1", 1, "start", {}, explore=passing),
+                                    dec("p1", 1, "start", {}, explore=passing, pm="try"),
                                     dec("m1", 1, "slow", {}, kind="meet", explore=meeting),
                                     dec("p2", 1, "wait", {}, explore=False),
                                     dec("p3", 1, "wait", {})])
         self.assertEqual([row["explore"] for row in rows], [passing, meeting, False, None])
-        self.assertEqual(manifest["builder_version"], 7)
+        self.assertEqual([row["pm"] for row in rows], ["try", None, None, None])
+        self.assertEqual(manifest["builder_version"], 14)
+        self.assertEqual([row["t"] for row in rows], [11.0, 11.0, 11.0, 11.0])
+        self.assertEqual({row["mod"] for row in rows}, {"0.4.13"})
+
+    def test_pass_flex_preserves_each_draw_and_counts_started_outcomes(self) -> None:
+        refused = {"want": 60, "p": 1 / 6, "fit": [10, 35, 60], "got": 60}
+        fallback = {"want": 60, "p": 1 / 6, "fit": [10], "got": 10}
+        rule = {"p": 0.5, "fit": [10, 35], "got": 35}
+        rows, man = self.rows([header(),
+                               dec("p1", 1, "wait", {}, flex=refused),
+                               dec("p1", 2, "start", {}, flex=fallback),
+                               dec_out("p1", flex=fallback),
+                               dec("p2", 1, "wait", {}, flex=rule),
+                               dec("p3", 1, "wait", {})])
+        self.assertEqual([row["flex"] for row in rows], [refused, fallback, rule, None])
+        self.assertEqual(man["counts"]["by_flex_res"], {"10|done": 1})
+        self.assertIn("ai pass flex m|res: 10|done 1", report(man))
+
+    def test_meet_outcome_columns_act1_lost_hit_rule_and_old_rows_none(self) -> None:
+        x = {name: 1.0 for name in MEET}
+        rows, _ = self.rows([header(), profile(),
+                             dec("m1", 1, "go", x, kind="meet"), dec("m2", 1, "go", x, kind="meet"),
+                             sample("m1", act1="go", lost=2.35, hit=True, rule="stop"), sample("m2")])
+        got = [{k: r[k] for k in ("act1", "lost", "hit", "rule")} for r in rows]
+        self.assertEqual(got[0], {"act1": "go", "lost": 2.35, "hit": True, "rule": "stop"})
+        self.assertEqual(got[1], {"act1": None, "lost": None, "hit": None, "rule": None})
 
     def test_pass_wait_then_start_share_outcome(self) -> None:
         rows, man = self.rows([header(), profile(),
@@ -94,6 +121,7 @@ class DatasetTest(unittest.TestCase):
                                dec_out("p1")])
         self.assertEqual([r["source"] for r in rows], ["ai_pass", "ai_pass"])
         self.assertEqual([r["act"] for r in rows], ["wait", "start"])
+        self.assertEqual([r["t"] for r in rows], [11.0, 12.0])
         self.assertEqual({(r["res"], r["t_wait"], r["t_man"], r["gap"], r["onc_t"]) for r in rows},
                          {("done", 2.5, 6.0, 1.2, 14.0)})
         self.assertEqual(rows[0]["car"], CAR)
@@ -112,6 +140,20 @@ class DatasetTest(unittest.TestCase):
         self.assertIsNone(x["vL"])
         self.assertEqual(len(rows[0]["x"]), len(PASS))
 
+    def test_pass_v2_appends_abilities_and_keeps_v1_rows(self) -> None:
+        rows, manifest = self.rows([header(),
+                                    dec("p1", 1, "wait", {"v": 20}),
+                                    dec("p1", 2, "start", {"v": 21, "aAcc": 3.25, "aBrk": 6.75, "aLat": 8}, fv=2),
+                                    dec("p2", 1, "wait", {"v": 12, "aAcc": 0}, fv=2),
+                                    dec_out("p1"), dec_out("p2")])
+        self.assertEqual([r["fv"] for r in rows], [1, 2, 2])
+        self.assertEqual(len(rows[0]["x"]), len(PASS))
+        self.assertEqual(rows[1]["x"][-3:], [3.25, 6.75, 8])
+        self.assertEqual(rows[2]["x"][-3:], [0, None, None])
+        self.assertEqual([r["res"] for r in rows], ["done", "done", "done"])
+        self.assertEqual(manifest["features"]["pass:2"], PASS + ["aAcc", "aBrk", "aLat"])
+        self.assertEqual(manifest["rejects"], {})
+
     def test_bad_and_extra_features_counted(self) -> None:
         rows, man = self.rows([header(), dec("p1", 1, "start", {"v": "fast", "vL": True, "wat": 3.0})])
         x = dict(zip(PASS, rows[0]["x"]))
@@ -122,7 +164,7 @@ class DatasetTest(unittest.TestCase):
 
     def test_unknown_versions_rejected_with_reason(self) -> None:
         bad_fv = dec("p2", 1, "start", {"v": 1.0})
-        bad_fv["fv"] = 2
+        bad_fv["fv"] = 3
         bad_dv = dec("p3", 1, "start", {"v": 1.0})
         bad_dv["dv"] = 9
         rows, man = self.rows([header(), bad_fv, bad_dv, dec_out("p2"), dec_out("p3")])
@@ -283,6 +325,7 @@ class DatasetTest(unittest.TestCase):
         hp = [r for r in rows if r["source"] == "hand_pass"]
         hs = [r for r in rows if r["source"] == "hand_skip"]
         self.assertEqual(len(hp), 1)
+        self.assertEqual({r["mod"] for r in hp + hs}, {"0.4.13"})
         self.assertEqual((hp[0]["tgt"], hp[0]["act"], hp[0]["ai_verdict"], hp[0]["fsrc"]), ("car1", "start", "sight", "w_pass"))
         self.assertTrue(hp[0]["clean"])
         self.assertTrue(hp[0]["too_cautious"])  # clean pass the AI refused ("sight")
@@ -292,6 +335,43 @@ class DatasetTest(unittest.TestCase):
         self.assertEqual([(r["tgt"], r["act"], r["ai_verdict"]) for r in hs], [("car2", "wait", "pass")])
         self.assertEqual(man["counts"]["hand_pass"]["clean"], clean)  # matches the overtakes report
         self.assertEqual(man["counts"]["too_cautious"], 1)
+
+    def test_hand_rows_get_abilities_from_the_cars_envelope(self) -> None:
+        power = {"event": "w_power", "run_id": False, "ge_t": 5.0, "veh_id": 7, "v": [17.5, 22.5], "a": [4.0, 3.0],
+                 "n": [9, 9]}
+        newer = dict(power, ge_t=11.5, a=[4.0, 2.0])
+        other_car = dict(power, ge_t=6.0, veh_id=8, a=[9.0, 9.0])
+        extra = {"veh_id": 7, "grip": 1.0, "stopA": 5.0}
+        recs = [dict(r, **extra) if r.get("event") == "w_pass" else r for r in synthetic()]
+        with tempfile.TemporaryDirectory() as d:
+            rows, _ = build([write(d, [header(), profile(), power, other_car, newer] + recs[1:])])
+        hp = [r for r in rows if r["source"] == "hand_pass"][0]
+        hs = [r for r in rows if r["source"] == "hand_skip"][0]
+        self.assertEqual((hp["fv"], hs["fv"]), (2, 2))
+        x = dict(zip(FEATURES[("pass", 2)], hp["x"]))
+        self.assertEqual(len(hp["x"]), len(FEATURES[("pass", 2)]))
+        self.assertEqual((x["v"], x["aAcc"], x["aLat"], x["aBrk"]), (20.0, 3.0, 5.59, 5.0))  # v 20: halfway 4.0 -> 2.0
+
+    def test_hand_rows_without_an_envelope_stay_fv1(self) -> None:
+        recs = [dict(r, veh_id=7, grip=1.0, stopA=5.0) if r.get("event") == "w_pass" else r for r in synthetic()]
+        with tempfile.TemporaryDirectory() as d:
+            rows, _ = build([write(d, [header(), profile()] + recs[1:])])
+        hp = [r for r in rows if r["source"] == "hand_pass"]
+        self.assertEqual([(r["fv"], len(r["x"])) for r in hp], [(1, len(PASS))])
+
+    def test_abilities_rebuild_the_envelope_the_way_the_ai_reads_it(self) -> None:
+        env = hand.envelopes([(1.0, 7, [2.5, 7.5, 12.5], [3.0, 5.0, 4.0]), (9.0, 7, [2.5, 7.5, 12.5], [3.5, 5.5, 4.5])])
+        rec = {"ge_t": 5.0, "veh_id": 7, "v": 7.5, "grip": 1.0, "stopA": 9.0}
+        self.assertEqual(hand.abilities(rec, env), {"aAcc": 5.0, "aBrk": 5.59, "aLat": 5.59})  # older record
+        self.assertEqual(hand.abilities({**rec, "ge_t": 9.5}, env)["aAcc"], 5.5)  # the newest record
+        self.assertEqual(hand.abilities({**rec, "grip": 0.5}, env)["aAcc"], 4.66)  # capped by aLat 2.8 / 0.6
+        self.assertEqual(hand.abilities({**rec, "v": 20.0}, env)["aAcc"], 2.5)  # constant power above the top bin: 4 * 12.5 / 20
+        self.assertIsNone(hand.abilities({**rec, "ge_t": 0.5}, env))  # no record yet
+        self.assertIsNone(hand.abilities({**rec, "veh_id": 8}, env))  # another car
+        self.assertIsNone(hand.abilities({**rec, "stopA": None}, env))
+        self.assertIsNone(hand.abilities({**rec, "grip": None}, env))
+        self.assertEqual(hand.abilities({**rec, "v": 1.0}, env)["aAcc"], 3.0)  # inside the lowest bin
+        self.assertIsNone(hand.abilities({**rec, "v": 1.0}, hand.envelopes([(1.0, 7, [12.5], [4.0])])))  # no bin there
 
     def test_wx_columns_follow_the_latest_wx_in_file_order(self) -> None:
         rows, _ = self.rows([header(), profile(),
@@ -379,6 +459,19 @@ class DatasetTest(unittest.TestCase):
         self.assertEqual(man["rejects"]["data_recover_window"], 2)
         self.assertNotIn("orphan_outcome", man["rejects"])
 
+    def test_a_pass_whose_crash_caused_the_recovery_is_kept_with_its_hit(self) -> None:
+        def tele(ge_t: float, damage: float) -> dict[str, Any]:
+            return {"ge_t": ge_t, "t": ge_t - 5, "speed": 20.0, "damage": damage}
+
+        rows, _ = self.rows([header(), profile(), dec("crash", 80, "wait", {"v": 1.0}),
+                             dec("crash", 85, "start", {"v": 1.0}), tele(94, 3), tele(96, 3), tele(98, 5183),
+                             recover(98.3, "teleport", why="damage"), dec_out("crash", ge_t=98.3, res="end"),
+                             tele(99, 0), dec("after", 90, "start", {"v": 1.0}), dec_out("after", ge_t=103.0),
+                             dec("stuck", 190, "start", {"v": 1.0}), dec_out("stuck", ge_t=204.0),
+                             recover(203.0, "teleport", why="stuck")])
+        kept = [(r["did"], r["act"], r["hit"], r["t_out"]) for r in rows]
+        self.assertEqual(kept, [("crash", "start", 5180, 98.3)])  # (its wait row is left out as before)
+
     def test_marks_stay_in_their_own_session(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             a = write(d, [header(), dec("p1", 1, "start", {"v": 1.0}), mark(25.0)], name=NAME)
@@ -415,6 +508,87 @@ class DatasetTest(unittest.TestCase):
             self.assertFalse((Path(d) / "x").exists())
         self.assertIn("ai_pass 1", out.getvalue())
         self.assertIn("res: done 1", out.getvalue())
+
+
+def tele(ge_t: float, damage: float = 0.0, speed: float = 20.0) -> dict[str, Any]:
+    return {"ge_t": ge_t, "t": ge_t - 5, "speed": speed, "damage": damage}
+
+
+def tr_car(ge_t: float, *cars: tuple[Any, str, float]) -> dict[str, Any]:
+    """A ``tr_car`` row; a car is (id, dir, s), 2 m to the side at 20 m/s."""
+    return {"event": "tr_car", "run_id": "r1", "ge_t": ge_t,
+            "cars": [{"id": i, "dir": d, "s": s, "d": -2.0, "v": 20.0, "class": "oncoming"} for i, d, s in cars]}
+
+
+def cross(ge_t: float, car: Any = 5) -> dict[str, Any]:
+    return {"event": "cross", "run_id": "r1", "ge_t": ge_t, "id": car, "phase": "yield", "why": "yield"}
+
+
+def crash_log(traffic: list[dict[str, Any]], kind: str = "pass", **sample_kw: Any) -> list[dict[str, Any]]:
+    """A decision at 11 s, 20 m/s telemetry every second and a damage rise of 3000 at 29.5 s (the outcome at 30 s)."""
+    x = {name: 1.0 for name in (PASS if kind == "pass" else MEET)}
+    rec = [header(), profile(), dec("c1", 1, "start" if kind == "pass" else "go", x, kind=kind),
+           *[tele(float(t), 3000.0 if t >= 30 else 0.0) for t in range(8, 32)], tele(29.5, 3000.0), *traffic]
+    return rec + ([dec_out("c1", ge_t=30.0, res="end")] if kind == "pass" else [sample("c1", ge_t=30.0, **sample_kw)])
+
+
+APPROACH = [tr_car(26.0, (5, "oncoming", 100.0)), tr_car(27.0, (5, "oncoming", 70.0)),
+            tr_car(28.0, (5, "oncoming", 40.0)), tr_car(29.0, (5, "oncoming", 20.0))]
+
+
+class TurnerTest(unittest.TestCase):
+    def turner(self, recs: list[dict[str, Any]], name: str = NAME) -> list[Any]:
+        with tempfile.TemporaryDirectory() as d:
+            rows, man = build([write(d, recs, name=name)])
+        self.assertEqual(man["counts"]["turner"], {rows[0]["source"]: 1} if rows and rows[0]["turner"] else {})
+        return [r["turner"] for r in rows]
+
+    def test_a_car_that_lay_across_the_road_and_is_hit_is_a_turner(self) -> None:
+        self.assertEqual(self.turner(crash_log([cross(24.5), *APPROACH])), [True])
+
+    def test_a_cross_event_of_another_car_or_too_early_is_no_turner(self) -> None:
+        self.assertEqual(self.turner(crash_log([cross(24.5, 6), *APPROACH])), [False])
+        self.assertEqual(self.turner(crash_log([cross(20.0), *APPROACH])), [False])  # (more than 8 s before the hit)
+
+    def test_a_car_turning_from_same_to_oncoming_is_a_turner(self) -> None:
+        traffic = [tr_car(26.0, (5, "same", 100.0)), tr_car(27.0, (5, "oncoming", 70.0)), *APPROACH[2:]]
+        self.assertEqual(self.turner(crash_log(traffic)), [True])
+
+    def test_an_ordinary_hit_has_no_turner(self) -> None:
+        self.assertEqual(self.turner(crash_log(APPROACH)), [False])
+
+    def test_a_car_far_from_the_hit_does_not_count(self) -> None:
+        far = [tr_car(29.0, (5, "oncoming", 90.0))]
+        self.assertEqual(self.turner(crash_log([cross(24.5), *APPROACH[:3], *far])), [False])
+
+    def test_a_respawned_id_is_not_a_turner(self) -> None:
+        jump = [tr_car(26.0, (5, "same", 400.0)), tr_car(27.0, (5, "oncoming", 70.0)), *APPROACH[2:]]
+        self.assertEqual(self.turner(crash_log(jump)), [False])  # (330 m in 1 s at 60 m/s of closing)
+        after = [tr_car(26.0, (5, "oncoming", 400.0)), tr_car(27.0, (5, "oncoming", 70.0)), *APPROACH[2:]]
+        self.assertEqual(self.turner(crash_log([cross(25.5), *after])), [False])  # (the jump follows the cross event)
+
+    def test_no_hit_no_turner_and_a_meeting_hit_judges_its_own_car(self) -> None:
+        quiet = [r for r in crash_log([cross(24.5), *APPROACH]) if r.get("damage") != 3000.0]
+        with tempfile.TemporaryDirectory() as d:
+            rows, _ = build([write(d, quiet)])
+        self.assertEqual([(r["hit"], r["turner"]) for r in rows], [(0.0, None)])
+        self.assertEqual(self.turner(crash_log([cross(24.5), *APPROACH], kind="meet", hit=True, id=5)), [True])
+        self.assertEqual(self.turner(crash_log([cross(24.5), *APPROACH], kind="meet", hit=True, id=6)), [False])
+        self.assertEqual(self.turner(crash_log([cross(24.5), *APPROACH], kind="meet", hit=False, id=5)), [None])
+
+    def test_a_known_window_is_left_out_and_counted(self) -> None:
+        x = {name: 1.0 for name in PASS}
+        recs = [header(), profile(), dec("in", 365, "start", x, ge_t=380.0), dec_out("in", ge_t=385.0),
+                dec("edge", 366, "start", x, ge_t=370.0), dec_out("edge", ge_t=376.0),
+                dec("out", 400, "start", x, ge_t=402.0), dec_out("out", ge_t=410.0)]
+        with tempfile.TemporaryDirectory() as d:
+            rows, man = build([write(d, recs, name="beamng_earth_20261207_170111.jsonl")])
+            other, other_man = build([write(d, recs, name="beamng_earth_20261207_170112.jsonl")])
+        self.assertEqual([r["did"] for r in rows], ["out"])
+        self.assertEqual(man["rejects"]["left_out:owner handed over at 273 km/h"], 2)
+        self.assertEqual([r["did"] for r in other], ["in", "edge", "out"])
+        self.assertNotIn("left_out:owner handed over at 273 km/h", other_man["rejects"])
+        self.assertIn("turner hits (not punished): none", report(man))
 
 
 if __name__ == "__main__":

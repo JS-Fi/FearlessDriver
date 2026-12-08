@@ -35,8 +35,23 @@ local function fake(opts)
     f.pose = pose
     return true
   end
-  function e.setDestination() f.calls[#f.calls + 1] = "destination" return not f.noDest end
+  f.destArgs, f.destTimes = {}, {}
+  function e.setDestination(keep)
+    f.calls[#f.calls + 1] = "destination"
+    f.destArgs[#f.destArgs + 1] = keep or false
+    f.destTimes[#f.destTimes + 1] = f.dm.t
+    if f.noDest then return false end
+    return true, keep or ("D" .. #f.destArgs)
+  end
+  -- a pose m beyond pos along x = 0 northwards (route "goal" GOAL); noAhead: none
+  function e.routeAhead(pos, m)
+    f.calls[#f.calls + 1] = "ahead"
+    f.aheadM = m
+    if f.noAhead then return nil end
+    return {pos = {0, pos[2] + m, 0}, dir = {0, 1, 0}}, "GOAL"
+  end
   function e.hasRoute() return f.route end
+  function e.routeStamp() return f.stamp end
   function e.routeBack() f.calls[#f.calls + 1] = "back" return f.back == true or (type(f.back) == "number" and f.back > 0 and (function() f.back = f.back - 1 return true end)()) end
   function e.event(name, fields) f.events[#f.events + 1] = {name = name, f = fields} end
   function e.notice(msg) f.notices[#f.notices + 1] = msg end
@@ -180,6 +195,214 @@ T.test("datamode: the third park at one place -> teleport + repair 30+ m behind,
   T.ok(#f.notices >= 1, "a message on the screen")
 end)
 
+-- q87 (0.4.20 game test): a cut road brought the car back to the same place again
+-- and again. The second recovery at one place moves the car FORWARD_M along its
+-- route and the run goes on to the same destination.
+local function parkAt(f, y)
+  f.st = "parked"
+  f.dm:runEnded("parked", "obstacle", {0, y, 0})
+  run(f, 5.1)
+end
+
+-- after a teleport: the settle time, the destination, the start; then driving
+local function resume(f)
+  run(f, 3.2)
+  f.st = "driving"
+  run(f, 0.2)
+end
+
+local function teleportEvents(f)
+  local out = {}
+  for _, ev in ipairs(f.events) do if ev.f.phase == "teleport" then out[#out + 1] = ev.f end end
+  return out
+end
+
+T.test("datamode: the first recovery at a place goes back as before, logged dir back", function()
+  local f = fake({cfg = {RETRIES = 0}})
+  drive(f, 0, 200)
+  parkAt(f, 205)
+  T.eq(count(f, "ahead"), 0, "no forward pose asked")
+  T.eq(teleportEvents(f)[1].dir, "back", "dir back")
+  T.ok(f.pose.pos[2] <= 175, "behind the problem: " .. f.pose.pos[2])
+end)
+
+T.test("datamode: a second recovery at the same place goes FORWARD_M along the route to the SAME destination", function()
+  local f = fake({cfg = {RETRIES = 0}})
+  drive(f, 0, 200)
+  parkAt(f, 205)
+  resume(f)
+  T.eq(f.destArgs[1], false, "the first destination is random")
+  local first = count(f, "start")
+  parkAt(f, 210) -- 5 m from the first problem: the same place
+  local tps = teleportEvents(f)
+  T.eq(#tps, 2, "two teleports")
+  T.eq(tps[2].dir, "forward", "dir forward")
+  T.eq(f.aheadM, 200, "FORWARD_M asked")
+  T.eq(f.pose.pos[2], 410, "on the route 200 m beyond the problem")
+  T.near(tps[2].dist, 200, 0.1, "distance logged")
+  T.eq(count(f, "release"), 2, "the run is released")
+  T.eq(count(f, "start"), first, "settling first")
+  run(f, 3.2)
+  T.eq(f.destArgs[2], "D1", "the same destination is set again")
+  T.eq(count(f, "start"), first + 1, "and a run to it")
+  local dest = f.events[#f.events]
+  T.eq(dest.f.phase, "destination", "last event")
+  T.eq(dest.f.same, true, "logged as the same destination")
+  -- the next random destination later is random again
+  f.st = "driving"
+  run(f, 0.2)
+  f.st = "parked"
+  f.dm:runEnded("parked", "arrived", {0, 500, 0})
+  run(f, 5.1)
+  T.eq(f.destArgs[3], false, "an arrival picks a new one")
+end)
+
+T.test("datamode: a repeat with no forward pose goes back to a new destination", function()
+  local f = fake({cfg = {RETRIES = 0}})
+  f.noAhead = true
+  drive(f, 0, 200)
+  parkAt(f, 205)
+  resume(f)
+  parkAt(f, 205)
+  T.eq(count(f, "ahead"), 1, "asked")
+  local tps = teleportEvents(f)
+  T.eq(tps[2].dir, "back", "fell back to back")
+  T.ok(f.pose.pos[2] <= 175, "behind the problem: " .. f.pose.pos[2])
+  run(f, 3.2)
+  T.eq(f.destArgs[2], false, "a new random destination")
+  -- no route: not even asked
+  local g = fake({cfg = {RETRIES = 0}})
+  drive(g, 0, 200)
+  parkAt(g, 205)
+  resume(g)
+  g.route = false
+  parkAt(g, 205)
+  T.eq(count(g, "ahead"), 0, "no route, no forward pose")
+  T.eq(teleportEvents(g)[2].dir, "back", "back")
+end)
+
+T.test("datamode: a repeat after damage or far away, or after the window, goes back", function()
+  local f = fake({cfg = {RETRIES = 0}})
+  drive(f, 0, 200)
+  parkAt(f, 205)
+  resume(f)
+  f.dm:sample({pos = {0, 200, 0}, dir = {0, 1, 0}, speed = 10, damage = 0})
+  f.dm:sample({pos = {0, 205, 0}, dir = {0, 1, 0}, speed = 10, damage = 5000})
+  T.eq(count(f, "ahead"), 0, "a damage recovery is never forward")
+  T.eq(teleportEvents(f)[2].dir, "back", "damage: back")
+  -- far from the first place
+  local g = fake({cfg = {RETRIES = 0}})
+  drive(g, 0, 400)
+  parkAt(g, 205)
+  resume(g)
+  drive(g, 200, 400)
+  parkAt(g, 405)
+  T.eq(count(g, "ahead"), 0, "another place: not a repeat")
+  -- an old recovery does not count
+  local h = fake({cfg = {RETRIES = 0}})
+  drive(h, 0, 200)
+  parkAt(h, 205)
+  resume(h)
+  run(h, 601)
+  drive(h, 170, 200)
+  parkAt(h, 205)
+  T.eq(count(h, "ahead"), 0, "outside the window: not a repeat")
+end)
+
+-- 0.4.20 game test 16:43: a hairpin parked the car as turn_room and every recovery
+-- was skipped (no road point behind). The route ahead is tried before a skip.
+T.test("datamode: no backward pose + a route -> the forward pose, to the same destination", function()
+  local f = fake()
+  f.dm:sample({pos = {0, 0, 0}, dir = {0, 1, 0}, speed = 10, damage = 0})
+  f.dm:sample({pos = {0, 12, 0}, dir = {0, 1, 0}, speed = 0, damage = 4000}) -- no road point 30 m back
+  T.eq(count(f, "teleport"), 1, "teleported")
+  T.eq(teleportEvents(f)[1].dir, "forward", "forward")
+  T.eq(f.pose.pos[2], 212, "200 m beyond the problem")
+  T.eq(phases(f), "teleport,repair", "no skip")
+  run(f, 3.2)
+  T.eq(count(f, "start"), 1, "a run to it")
+  -- no route: skipped as before
+  local g = fake()
+  g.route = false
+  g.dm:sample({pos = {0, 0, 0}, dir = {0, 1, 0}, speed = 10, damage = 0})
+  g.dm:sample({pos = {0, 12, 0}, dir = {0, 1, 0}, speed = 0, damage = 4000})
+  T.eq(count(g, "teleport"), 0, "no route: no teleport")
+  T.eq(phases(g), "skip,retry", "skipped")
+end)
+
+-- (q87 review) a forward jump that never starts a run leaves no destination for a later recovery
+T.test("datamode: the kept destination is dropped when the forward jump's settle is overridden or its teleport failed", function()
+  local f = fake()
+  f.dm:sample({pos = {0, 0, 0}, dir = {0, 1, 0}, speed = 10, damage = 0})
+  f.dm:sample({pos = {0, 12, 0}, dir = {0, 1, 0}, speed = 0, damage = 4000})
+  T.eq(teleportEvents(f)[1].dir, "forward", "forward")
+  T.eq(f.dm.fwdDest, "GOAL", "kept for the run after the jump")
+  f.st = "driving" -- the owner starts a run during the settle
+  run(f, 0.2)
+  T.eq(f.dm.fwdDest, nil, "owner override: cleared")
+  -- a failed teleport keeps nothing
+  local g = fake()
+  g.dm.env.teleport = function() return false end
+  g.dm:sample({pos = {0, 0, 0}, dir = {0, 1, 0}, speed = 10, damage = 0})
+  g.dm:sample({pos = {0, 12, 0}, dir = {0, 1, 0}, speed = 0, damage = 4000})
+  T.eq(g.dm.fwdDest, nil, "failed teleport: no kept destination")
+end)
+
+-- 0.4.20 game test 16:42:27: right after a new destination the old route still existed, was
+-- judged backwards and all tries were used within 60 ms.
+T.test("datamode: a stale route after setDestination is not judged; the tries are spaced", function()
+  local f = fake()
+  f.stamp = "old"
+  f.back = true
+  drive(f, 0, 100)
+  f.st = "parked"
+  f.dm:runEnded("parked", "arrived", {0, 100, 0})
+  run(f, 5.1)
+  T.eq(count(f, "destination"), 1, "the first destination")
+  run(f, 2.5)
+  T.eq(count(f, "back"), 0, "the stale route is not judged")
+  T.eq(count(f, "start"), 0, "nor started")
+  run(f, 0.7)
+  T.eq(count(f, "destination"), 2, "after ROUTE_FRESH_S the unchanged route counts as a try")
+  T.ok(f.destTimes[2] - f.destTimes[1] >= 2.9, "tries 3 s apart: " .. (f.destTimes[2] - f.destTimes[1]))
+  -- the route is replaced: judged at once
+  local g = fake()
+  g.stamp = "old"
+  drive(g, 0, 100)
+  g.st = "parked"
+  g.dm:runEnded("parked", "arrived", {0, 100, 0})
+  run(g, 5.1)
+  g.stamp = "new"
+  run(g, 0.2)
+  T.eq(count(g, "start"), 1, "a new route starts the run")
+end)
+
+T.test("datamode: a refused or failed start waits a backoff before the next destination", function()
+  local f = fake()
+  drive(f, 0, 100)
+  f.refuse = true
+  f.st = "parked"
+  f.dm:runEnded("parked", "stopped", {0, 100, 0})
+  run(f, 5.1)
+  T.eq(count(f, "destination"), 0, "not in the same frame")
+  run(f, 1.5)
+  T.eq(count(f, "destination"), 0, "still waiting")
+  run(f, 0.6)
+  T.eq(count(f, "destination"), 1, "after BACKOFF_S")
+  -- a start the car refuses at once (state manual again)
+  local g = fake()
+  drive(g, 0, 100)
+  g.st = "parked"
+  g.dm:runEnded("parked", "arrived", {0, 100, 0})
+  run(g, 5.3)
+  T.eq(count(g, "start"), 1, "started")
+  g.st = "manual"
+  run(g, 0.2)
+  T.eq(count(g, "destination"), 1, "no new destination in the same frame")
+  run(g, 2.1)
+  T.eq(count(g, "destination"), 2, "after the backoff")
+end)
+
 T.test("datamode: parks at different places are retried, not recovered", function()
   local f = fake()
   for i = 1, 5 do
@@ -246,6 +469,54 @@ T.test("datamode: a park with the car broken skips the retries and recovers", fu
   T.eq(f.events[1].f.why, "damage", "why damage")
 end)
 
+T.test("datamode q104: a car wrecked after the run ended is recovered, not restarted", function()
+  local f = fake()
+  drive(f, 0, 100)
+  f.st = "manual"
+  f.dm:runEnded("stopped", "driver_error", {0, 100, 0})
+  f.dm:sample({pos = {5, 150, 0}, dir = {0, 1, 0}, speed = 0, damage = 120000})
+  run(f, 5.1)
+  T.eq(count(f, "start"), 0, "no start with the wreck")
+  T.eq(count(f, "teleport"), 1, "recovered: " .. phases(f))
+end)
+
+-- The car refuses every start at once (off the road); after(f) runs at each refusal.
+local function refusing(f, s, after)
+  for _ = 1, math.floor(s * 10 + 0.5) do
+    f.dm:update(0.1)
+    if f.st == "starting" then
+      f.st = "manual"
+      if after then after() end
+    end
+  end
+end
+
+T.test("datamode q104: starts the car itself refuses end in one recovery, then the mode gives up", function()
+  local f = fake()
+  drive(f, 0, 100)
+  f.st = "parked"
+  f.dm:runEnded("parked", "stopped", {0, 100, 0})
+  refusing(f, 40)
+  T.eq(count(f, "teleport"), 1, "one recovery: " .. phases(f))
+  refusing(f, 60)
+  T.eq(count(f, "teleport"), 1, "still one")
+  T.eq(f.dm.phase, "gave_up", "gave up")
+end)
+
+T.test("datamode q104: a car driven away after the refused start is not teleported", function()
+  local f = fake()
+  drive(f, 0, 100)
+  f.st = "parked"
+  f.dm:runEnded("parked", "stopped", {0, 100, 0})
+  local y = 100
+  for _ = 1, 100 do
+    refusing(f, 1)
+    y = y + 20
+    f.dm:sample({pos = {0, y, 0}, dir = {0, 1, 0}, speed = 20, damage = 0})
+  end
+  T.eq(count(f, "teleport"), 0, "no teleport: " .. phases(f))
+end)
+
 T.test("datamode: at most 6 recoveries in 10 minutes, then it gives up", function()
   local f = fake()
   for i = 1, 6 do
@@ -309,6 +580,8 @@ T.test("datamode: a refused start (no route) goes to a new destination; endless 
   f.dm:runEnded("parked", "stopped", {0, 100, 0})
   run(f, 5.1)
   T.eq(count(f, "start"), 1, "the retry was refused")
+  T.eq(count(f, "destination"), 0, "the next destination waits for the backoff")
+  run(f, 2.1)
   T.eq(count(f, "destination"), 1, "a new destination instead")
   run(f, 60)
   T.ok(count(f, "destination") >= 4, "more tries: " .. count(f, "destination"))
@@ -318,6 +591,7 @@ end)
 T.test("datamode: empty or short drive history skips teleport and retries", function()
   for _, speed in ipairs({0, 10}) do
     local f = fake()
+    f.noAhead = true -- (a route ahead would be tried before a skip)
     f.dm:sample({pos = {0, 0, 0}, dir = {0, 1, 0}, speed = speed, damage = 0})
     f.dm:sample({pos = {0, 12, 0}, dir = {0, 1, 0}, speed = 0, damage = 4000})
     T.eq(count(f, "teleport"), 0, "no teleport")
@@ -422,6 +696,7 @@ T.test("datamode (GE): an occupied point falls back to the next free point or sk
     for _, y in ipairs({60, 70, 95}) do
       dm:sample({pos = {0, y, 0}, dir = {0, 1, 0}, speed = 10})
     end
+    W.clearGpsRoute(game) -- (a route ahead would be tried before a skip)
     dm:recover("stuck", {0, 100, 0})
     if blockBoth then
       T.eq(#recovers(game, "teleport"), 0, "all eligible points occupied")
@@ -595,4 +870,86 @@ T.test("datamode (GE): an arrival gets a new destination and the AI drives on", 
   T.ok(stepUntil(game, function(g) return geState(g) == "driving" end, 20 * FPS), "driving again: " .. H.trail(game))
   T.eq(#recovers(game, "teleport"), 0, "no teleport for an arrival")
   T.eq(recovers(game, "destination")[1].rec.why, "arrived", "why arrived")
+end)
+
+-- q87: the forward pose and the kept destination of the GE glue
+T.test("datamode (GE): routeAhead finds a free pose FORWARD_M along the route, nil past its end", function()
+  local game = newGame({segments = {{len = 600}}, links = true})
+  local m = main(game)
+  W.setGpsRoute(game, game.names)
+  local pose, goal = m.dm.routeAhead({0, 100, 0}, 200)
+  T.ok(pose ~= nil, "a pose on the route")
+  T.ok(pose.pos[2] >= 300 and pose.pos[2] < 320, "~200 m along the route from y = 100: " .. tostring(pose and pose.pos[2]))
+  T.near(pose.dir[2], 1, 1e-6, "facing along the route")
+  T.eq(goal, game.names[#game.names], "the route's goal node")
+  -- only 100 m of route left beyond the car: nothing, however far it tries
+  local first = {}
+  for i = 1, 21 do first[i] = game.names[i] end
+  W.setGpsRoute(game, first)
+  T.eq(m.dm.routeAhead({0, 0, 0}, 200), nil, "the route ends before FORWARD_M")
+  W.clearGpsRoute(game)
+  T.eq(m.dm.routeAhead({0, 0, 0}, 200), nil, "no route")
+  -- FORWARD_MAX_M (400) bounds the search
+  W.setGpsRoute(game, game.names)
+  local far = m.dm.routeAhead({0, 0, 0}, 390)
+  T.ok(far ~= nil and far.pos[2] >= 390, "390 m is allowed")
+  T.eq(m.dm.routeAhead({0, 0, 0}, 410), nil, "beyond FORWARD_MAX_M: none")
+  -- no ground below the point: not valid
+  game.genv.be = {getSurfaceHeightBelow = function() return -1e10 end}
+  T.eq(m.dm.routeAhead({0, 100, 0}, 200), nil, "no ground, no pose")
+end)
+
+-- (q87 review) the forward pose is on real ground and in the driving lane
+local function straightRoute(game, radius)
+  local pts = {}
+  for i = 0, 50 do pts[#pts + 1] = {pos = W.vec3(0, i * 10, 0), radius = radius} end
+  W.setGpsRoute(game, pts)
+end
+
+T.test("datamode (GE) q87 review: ground far below a route point rejects it, ground within tolerance sets the height", function()
+  local game = newGame({segments = {{len = 600}}, links = true})
+  local m = main(game)
+  straightRoute(game)
+  -- terrain 5 m below the bridge deck: not ground
+  game.genv.be = {getSurfaceHeightBelow = function() return -5 end}
+  T.eq(m.dm.routeAhead({0, 0, 0}, 200), nil, "ground 5 m below: no pose")
+  -- ground only below y >= 320: the first points (200..310) are rejected, the next one taken
+  game.genv.be = {getSurfaceHeightBelow = function(_, p) return p.y >= 319 and 0.4 or -5 end}
+  local pose = m.dm.routeAhead({0, 0, 0}, 200)
+  T.ok(pose ~= nil and pose.pos[2] >= 320, "the first point with ground: " .. tostring(pose and pose.pos[2]))
+  T.near(pose.pos[3], 0.4, 1e-9, "the pose is at the surface height")
+end)
+
+T.test("datamode (GE) q87 review: the forward pose is offset into the driving lane (LHT left, RHT right)", function()
+  local game = newGame({segments = {{len = 600}}, links = true})
+  local m = main(game)
+  game.genv.be = {getSurfaceHeightBelow = function() return 0 end}
+  straightRoute(game, 4) -- a quarter of the width 8 m = 2 m
+  game.genv.map.getRoadRules = function() return {rightHandDrive = true} end
+  local l = m.dm.routeAhead({0, 0, 0}, 200)
+  T.near(l.pos[1], -2, 1e-6, "left-hand traffic: to the left of +y (-x), a quarter of the width")
+  game.genv.map.getRoadRules = function() return {rightHandDrive = false} end
+  local r = m.dm.routeAhead({0, 0, 0}, 200)
+  T.near(r.pos[1], 2, 1e-6, "right-hand traffic: to the right (+x)")
+  straightRoute(game) -- no width: 1.6 m
+  T.near(m.dm.routeAhead({0, 0, 0}, 200).pos[1], m.dm.FORWARD_LANE_M, 1e-6, "no width: FORWARD_LANE_M")
+  -- no ground at the lane point: the centerline is used (ground checked there)
+  game.genv.be = {getSurfaceHeightBelow = function(_, p) return p.x == 0 and 0 or -1e10 end}
+  local c = m.dm.routeAhead({0, 0, 0}, 200)
+  T.ok(c ~= nil and c.pos[1] == 0, "no ground on the lane: the centerline point")
+end)
+
+T.test("datamode (GE): setDestination reuses a given node and returns the name", function()
+  local game = newGame({segments = {{len = 600}}, links = true})
+  game.setPaths = {}
+  function game.genv.core_groundMarkers.setPath(name) game.setPaths[#game.setPaths + 1] = name end
+  local m = main(game)
+  local node = game.names[40]
+  local ok, name = m.dm.setDestination(node)
+  T.eq(ok, true, "ok")
+  T.eq(name, node, "the same node")
+  T.eq(game.setPaths[1], node, "set as the GPS destination")
+  local ok2, name2 = m.dm.setDestination()
+  T.eq(ok2, true, "a random one without a name")
+  T.ok(type(name2) == "string" and game.setPaths[2] == name2, "named")
 end)

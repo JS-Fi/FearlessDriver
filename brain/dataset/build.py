@@ -10,20 +10,23 @@ from __future__ import annotations
 
 import hashlib
 import json
+from bisect import bisect_left
 from collections import Counter
 from pathlib import Path
 from typing import Any
 
 from brain.acceptance.log import _opt_num, stamp
 from brain.acceptance.meets import FITS_PAD_S, _fits_times, needless_reason
-from brain.acceptance.overtakes import analyse
+from brain.acceptance.overtakes import DAMAGE_JUMP, analyse
 
 from . import hand, marks as marks_mod, recover as recover_mod
 from .reader import RawLog, RunEvents, read_log
 from .schema import BUILDER_VERSION, DV_SUPPORTED, FEATURES, ROW_KEYS
+from .turner import is_turner
 
+HIT_PAD_S = 2.0  # s after a pass's end in which a hit is still the pass's
 PASS_OUT_KEYS = (("res", "res"), ("t_wait", "t_wait"), ("t_man", "t_man"), ("gap", "gap"), ("onc_t", "onc_t"),
-                 ("dmg", "dmg"), ("out_why", "why"))
+                 ("dmg", "dmg"), ("out_why", "why"), ("t_out", "ge_t"))
 
 
 def _sha(text: str) -> str:
@@ -88,6 +91,17 @@ def _vector(dec: dict[str, Any], names: list[str], rej: Counter) -> list[Any] | 
     return out
 
 
+def _rise(tele: list[tuple[float, float]], t0: Any, t1: Any) -> tuple[float, float] | None:
+    """The largest telemetry damage rise between two samples from ``t0`` to HIT_PAD_S after ``t1`` (GE time) and
+    the time of the later sample; None without samples there. A repair (the damage falling) is no hit."""
+    a, b = _opt_num(t0), _opt_num(t1)
+    if a is None or b is None:
+        return None
+    lo = max(0, bisect_left(tele, (a,)) - 1)  # from the last sample before the start
+    win = tele[lo:bisect_left(tele, (b + HIT_PAD_S,))]
+    return max(((max(0.0, y[1] - x[1]), y[0]) for x, y in zip(win, win[1:])), key=lambda r: r[0], default=None)
+
+
 def _meet_outcome(s: dict[str, Any], fits: dict[str, list[float]]) -> dict[str, Any]:
     """Label fields of a ``meet_sample``; ``needless`` as the meetings report decides it."""
     n = {k: _opt_num(s.get(k)) for k in ("v_min", "gap_min", "dmg", "dur", "wait_s")}
@@ -101,8 +115,12 @@ def _meet_outcome(s: dict[str, Any], fits: dict[str, list[float]]) -> dict[str, 
     if ge_t is not None and s.get("id") is not None:
         lo = ge_t - (n["dur"] or 0.0) - FITS_PAD_S
         fit = any(lo <= t <= ge_t + FITS_PAD_S for t in fits.get(str(s["id"]), []))
+    acts = ("go", "slow", "stop")
     return {"decision": decision, "v_min": n["v_min"], "contact": contact, "gap_min": n["gap_min"],
             "holds": holds, "dmg": n["dmg"], "dur": n["dur"], "wait_s": n["wait_s"],
+            "act1": s.get("act1") if s.get("act1") in acts else None, "lost": _opt_num(s.get("lost")),
+            "hit": s.get("hit") if isinstance(s.get("hit"), bool) else None,
+            "rule": s.get("rule") if s.get("rule") in acts else None,
             "bind": s.get("bind") if isinstance(s.get("bind"), str) else None,
             "needless": needless_reason(decision, n["v_min"], contact, n["gap_min"], holds, fit)}
 
@@ -127,6 +145,8 @@ def ai_rows(log: RawLog, session: str, rej: Counter, marks: list[dict[str, Any]]
             samples[key] = s
     fits = {rid: _fits_times(RunEvents(recs)) for rid, recs in log.fits.items()}
     rows: list[dict[str, Any]] = []
+    tele = sorted(log.tele)
+    tr, speeds = sorted(log.tr, key=lambda r: r[0]), sorted(log.speeds)
     seen: set[tuple[Any, Any]] = set()
     refused: set[tuple[Any, Any]] = set()
     for (dec, car), wx in zip(log.decs, log.dec_wx):
@@ -134,7 +154,17 @@ def ai_rows(log: RawLog, session: str, rej: Counter, marks: list[dict[str, Any]]
         key = (rid, did)
         kind, fv, dv = dec.get("kind"), dec.get("fv"), dec.get("dv")
         out = (outs if kind == "pass" else samples).get(key)
-        if recover_mod.excluded(skip, dec.get("ge_t"), out.get("ge_t") if out else None):
+        span = (dec.get("ge_t"), out.get("ge_t") if out else None)
+        why_out = recover_mod.left_out(log.name, *span)
+        if why_out:
+            rej[f"left_out:{why_out}"] += 1
+            refused.add(key)
+            continue
+        drop = recover_mod.excluded(skip, *span)
+        if drop and kind == "pass" and dec.get("act") == "start":  # (its own crash does not exclude a pass)
+            drop = recover_mod.excluded(recover_mod.recover_windows(
+                recover_mod.crash_recoveries(log.recovers, span[0])), *span)
+        if drop:
             rej["data_recover_window"] += 1
             refused.add(key)
             continue
@@ -150,9 +180,10 @@ def ai_rows(log: RawLog, session: str, rej: Counter, marks: list[dict[str, Any]]
         if x is None:
             refused.add(key)
             continue
-        base = dict(file=log.name, session=session, run_id=rid, car=car or log.fallback_car, did=did,
-                    seq=dec.get("seq"), tgt=dec.get("tgt"), gen=dec.get("gen"), kind=kind, fv=fv, fsrc="dec",
-                    act=dec.get("act"), why=dec.get("why"), x=x, explore=dec.get("explore"),
+        base = dict(file=log.name, session=session, mod=log.mod_version, run_id=rid, car=car or log.fallback_car, did=did,
+                    seq=dec.get("seq"), t=dec.get("ge_t"), tgt=dec.get("tgt"), gen=dec.get("gen"), kind=kind, fv=fv, fsrc="dec",
+                    act=dec.get("act"), why=dec.get("why"), x=x, explore=dec.get("explore"), pm=dec.get("pm"),
+                    flex=dec.get("flex"),
                     mark=marks_mod.mark_at(marks, dec.get("ge_t")),
                     **_wx_cols(wx))
         first = key not in seen  # the outcome is counted once per did, however many dec lines it has
@@ -161,12 +192,21 @@ def ai_rows(log: RawLog, session: str, rej: Counter, marks: list[dict[str, Any]]
             if out is None and first:
                 rej["no_outcome"] += 1
             lab = {dst: out.get(src) for dst, src in PASS_OUT_KEYS} if out else {}
+            if out and dec.get("act") == "start":
+                rise = _rise(tele, dec.get("ge_t"), out.get("ge_t"))
+                lab["hit"] = None if rise is None else rise[0]
+                if rise is not None and rise[0] > DAMAGE_JUMP:  # (as brain.learn judges a crash)
+                    lab["turner"] = is_turner(tr, log.crosses, speeds, rise[1])
             rows.append(_row(source="ai_pass", row_id=_sha(f"{log.name}|{rid}|{did}|{dec.get('seq')}")[:16],
                              **base, **lab))
         else:
             if out is None and first:
                 rej["no_outcome"] += 1
             lab = _meet_outcome(out, fits.get(rid, {})) if out else {}
+            if lab.get("hit") is True:
+                rise = _rise(tele, dec.get("ge_t"), out.get("ge_t"))
+                lab["turner"] = is_turner(tr, log.crosses, speeds, rise[1] if rise and rise[0] > 0 else out.get("ge_t"),
+                                          out.get("id", dec.get("tgt")))
             rows.append(_row(source="ai_meet", row_id=_sha(f"{log.name}|{rid}|{did}|{dec.get('seq')}")[:16],
                              **base, **lab))
     started = {(r["run_id"], r["did"]) for r in rows}
@@ -180,7 +220,7 @@ def ai_rows(log: RawLog, session: str, rej: Counter, marks: list[dict[str, Any]]
 def hand_meet_rows(path: Path, session: str, car: str | None, meets: list[dict[str, Any]],
                    wxs: list[dict[str, Any]], rej: Counter,
                    marks: list[dict[str, Any]] | None = None,
-                   skip: list[tuple[float, float]] | None = None) -> list[dict[str, Any]]:
+                   skip: list[tuple[float, float]] | None = None, mod: str | None = None) -> list[dict[str, Any]]:
     """``hand_meet`` rows: the finished (``passed``) ``w_meet`` records; the labels as a ``meet_sample``'s."""
     rows: list[dict[str, Any]] = []
     seen: set[tuple[Any, Any]] = set()
@@ -193,32 +233,41 @@ def hand_meet_rows(path: Path, session: str, car: str | None, meets: list[dict[s
             rej["w_meet_no_did" if m.get("did") is None else "dup_outcome"] += 1
             continue
         seen.add(key)
+        if why_out := recover_mod.left_out(path.name, m.get("ge_t")):
+            rej[f"left_out:{why_out}"] += 1
+            continue
         if recover_mod.excluded(skip, m.get("ge_t")):
             rej["data_recover_window"] += 1
             continue
         f = hand.meet_row(m)
         rid = _sha(f"{path.name}|{f['watch']}|{f['did']}|{f['t']}")[:16]
-        rows.append(_row(source="hand_meet", row_id=rid, file=path.name, session=session, car=car, kind="meet",
+        rows.append(_row(source="hand_meet", row_id=rid, file=path.name, session=session, mod=mod, car=car, kind="meet",
                          fv=1, fsrc="w_meet", mark=marks_mod.mark_at(marks, m.get("ge_t")), **f, **_meet_outcome(m, {}), **_wx_cols(_wx_at(wxs, m.get("ge_t")))))
     return rows
 
 
 def hand_rows(path: Path, session: str, car: str | None, wxs: list[dict[str, Any]] | None = None,
               marks: list[dict[str, Any]] | None = None,
-              skip: list[tuple[float, float]] | None = None) -> list[dict[str, Any]]:
+              skip: list[tuple[float, float]] | None = None, mod: str | None = None,
+              rej: Counter | None = None, powers: list[Any] | None = None) -> list[dict[str, Any]]:
     """``hand_pass`` and ``hand_skip`` rows of one log (the shadow analysis the reports use)."""
     res = analyse(path)
+    env = hand.envelopes(powers or [])
     rows: list[dict[str, Any]] = []
     for source, items, fn in (("hand_pass", res.overtakes, hand.overtake_row),
                               ("hand_skip", res.missed, hand.missed_row)):
         for it in items:
-            f = fn(it)
+            f = fn(it, env)
             ge_t = (it.pair if source == "hand_pass" else it.rec).get("ge_t")
+            if why_out := recover_mod.left_out(path.name, ge_t):
+                if rej is not None:
+                    rej[f"left_out:{why_out}"] += 1
+                continue
             if recover_mod.excluded(skip, ge_t):
                 continue
             rid = _sha(f"{path.name}|{f['watch']}|{f['tgt']}|{f['t']}")[:16]
-            rows.append(_row(source=source, row_id=rid, file=path.name, session=session, car=car, kind="pass",
-                             fv=1, fsrc="w_pass", mark=marks_mod.mark_at(marks, ge_t), **f,
+            rows.append(_row(source=source, row_id=rid, file=path.name, session=session, mod=mod, car=car, kind="pass",
+                             fv=2 if len(f["x"]) == len(FEATURES[("pass", 2)]) else 1, fsrc="w_pass", mark=marks_mod.mark_at(marks, ge_t), **f,
                              **_wx_cols(_wx_at(wxs or [], ge_t))))
     return rows
 
@@ -272,8 +321,8 @@ def build(files: list[Path], val_frac: float = 0.2) -> tuple[list[dict[str, Any]
         all_marks += marks
         skip = recover_mod.recover_windows(log.recovers, rej)
         rows += ai_rows(log, session, rej, marks, skip)
-        rows += hand_rows(path, session, log.fallback_car, log.wxs, marks, skip)
-        rows += hand_meet_rows(path, session, log.fallback_car, log.wmeets, log.wxs, rej, marks, skip)
+        rows += hand_rows(path, session, log.fallback_car, log.wxs, marks, skip, mod=log.mod_version, rej=rej, powers=log.powers)
+        rows += hand_meet_rows(path, session, log.fallback_car, log.wmeets, log.wxs, rej, marks, skip, mod=log.mod_version)
     assign_split(rows, val_frac)
     return rows, manifest(rows, inputs, rej, all_marks)
 
@@ -281,14 +330,23 @@ def build(files: list[Path], val_frac: float = 0.2) -> tuple[list[dict[str, Any]
 def manifest(rows: list[dict[str, Any]], inputs: list[dict[str, Any]], rej: Counter,
              marks: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     hand_pass = [r for r in rows if r["source"] == "hand_pass"]
+    flex_outcomes: Counter[str] = Counter()
+    for r in rows:
+        flex = r["flex"]
+        if r["source"] == "ai_pass" and r["act"] == "start" and r["res"] and isinstance(flex, dict):
+            length = flex.get("got")
+            if length in (10, 35, 60):
+                flex_outcomes[f"{int(length)}|{r['res']}"] += 1
     counts = {
         "rows": len(rows),
         "by_source": dict(sorted(Counter(r["source"] for r in rows).items())),
         "by_source_split": dict(sorted(Counter(f"{r['source']}|{r['split']}" for r in rows).items())),
         "by_kind_act": dict(sorted(Counter(f"{r['kind']}|{r['act']}" for r in rows).items())),
         "by_res": dict(sorted(Counter(str(r["res"]) for r in rows if r["source"] == "ai_pass").items())),
+        "by_flex_res": dict(sorted(flex_outcomes.items())),
         "too_cautious": sum(1 for r in hand_pass if r["too_cautious"]),
         "hand_pass": {"total": len(hand_pass), "clean": sum(1 for r in hand_pass if r["clean"])},
+        "turner": dict(sorted(Counter(r["source"] for r in rows if r["turner"]).items())),
         "needless": dict(sorted(Counter(r["needless"] for r in rows if r["source"] == "ai_meet"
                                         and r["needless"]).items())),
         "marks": marks_mod.mark_counts(marks or []),
@@ -314,8 +372,10 @@ def report(man: dict[str, Any]) -> str:
              "splits: " + (", ".join(f"{k} {v}" for k, v in c["by_source_split"].items()) or "none"),
              "kind|act: " + (", ".join(f"{k} {v}" for k, v in c["by_kind_act"].items()) or "none"),
              "ai pass res: " + (", ".join(f"{k} {v}" for k, v in c["by_res"].items()) or "none"),
+             "ai pass flex m|res: " + (", ".join(f"{k} {v}" for k, v in c["by_flex_res"].items()) or "none"),
              f"hand_pass: {c['hand_pass']['clean']} clean of {c['hand_pass']['total']}; "
              f"too_cautious {c['too_cautious']}",
+             "turner hits (not punished): " + (", ".join(f"{k} {v}" for k, v in c["turner"].items()) or "none"),
              "needless meets: " + (", ".join(f"{k} {v}" for k, v in c["needless"].items()) or "none"),
              "marks: " + (", ".join(f"{k} {v}" for k, v in c.get("marks", {}).items()) or "none")
              + "; rows marked: " + (", ".join(f"{k} {v}" for k, v in c.get("rows_marked", {}).items()) or "none"),

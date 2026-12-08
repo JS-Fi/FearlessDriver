@@ -473,3 +473,39 @@ milloin seuraavaan vaiheeseen kannattaa siirtyä.
 4. "Kaikki eri tiet."
 5. "Ehkä reitin kierrosaika / A -> B kokonaisaika."
 6. "Joo kyllä voidaan jättää kone X ajaksi tekemään ajoja"
+
+## 10. Ensimmäinen ohitusmalli 2026-12-06: ei ajoon, ohituksen säännöt ensin
+
+Skriptit `data/learn/explore_20261206/` (ei gitissä), puhdas Python, 5-osainen ristiinvalidointi sessioittain.
+
+- **Onnistumismalli** (omat ohitukset, kolari vs. puhdas: 70 / 567): AUC 0,70, logloss 0,324 vs. perustaso 0,346.
+  AI:n 354 aloituksessa ei ole yhtään vauriota, joten kolaririskiä ei voi oppia AI:n omasta ajosta.
+- **Asiakkaan lähtö/odotus -malli** (`w_pass`-hetket, joissa suunnitelma; 7 350 riviä, 1 128 odotusta, 48 lokia):
+  samalla väärien lähtöjen osuudella (19 %) sääntö löytää 35 % asiakkaan lähdöistä, logistinen 54 %, MLP (8) 58 %.
+  **Mutta perässä ajettaessa (|dv| < 6 m/s, väli < 4 s; 487 riviä, 103 odotusta)** AUC on 0,58 / 0,52 eli lähes
+  arvaus, eikä vastaantulijan marginaali saa painoa. AI tekee päätöksensä juuri siellä. Mallia ei kytketä.
+  `dv` syötteenä olisi vuoto: malli oppisi "lähde, kun vauhtia on", ja perässä ajava AI jäisi odottamaan.
+- **Todellinen ero:** asiakkaan nopeusero ohitukseen lähtiessä on mediaani +20,6 m/s, AI:n +1,5 m/s (63 % AI:n
+  aloituksista alle 3 m/s). AI vie loppuun 41 % aloituksista (dv > 10 m/s: 22 %).
+- **Seuraavaksi:** q93 (keskeytyvät ohitukset), sitten vauhdilla ohitukseen tulo. Malli uudelleen, kun AI:n
+  aloituksista valtaosa valmistuu ja perässä ajetun varjodatan odotuksia on selvästi enemmän kuin 103.
+
+## 11. Ohituksen arvomalli 2026-12-07 (q96): rakennettu, opetetaan vasta 0.4.21:n lokeilla
+
+`brain/learn/` (puhdas Python) + `common/fearless/passnet.lua` (varjo). Sopimus: `docs/briefs/q96_pass_model.md`.
+
+- **Malli arvioi lopputuloksen, ei kopioi kuljettajaa.** Neljä ennustetta: kolari, läheltä piti, ohitus valmis, ja kuinka
+  kauan hitaamman takana vielä ollaan, jos odotetaan. Lähde, jos `30·kolari + 5·läheltä + (1 − valmis)·(3 + W) < W`,
+  `W = 0,5 · odotus`. Kolari- ja läheltä piti -ennusteessa pidempi näkyvyys ei voi lisätä riskiä.
+- **Odotus päättyy vasta, kun auto on ohitettu tai poissa.** Ensimmäinen versio laski sen seuraavaan aloitukseen ja
+  jäi lähes aina odottamaan (AI:n 405 aloituksesta 20 "lähde").
+- **Savutesti vanhoilla lokeilla (ei tallennettu):** "lähde" 238 aloitusta, valmiita 53 %; "odota" 168, valmiita 27 %.
+  Kolari AUC 0,77, valmis 0,67; odotusaika ei vielä ennustu tilanteesta (vakio). Asiakkaan puhtaista 267 / 465 "lähde".
+- **Kolarit telemetriasta:** `dec_out.dmg` jää usein nollaksi, joten kolari = telemetrian vauriohyppy > 500 ohituksen
+  alusta 2 s sen loppuun (`hit`). Datatilan korjaus kolarin jälkeen pudotti kolariohituksen datasta; nyt se säilyy.
+- **`prep`-rivit eivät ole odotusta:** säännöt ovat silloin jo lähdössä, ja lyhyt odotus tekisi mallista aran.
+- **Ajo:** `python3 -m brain.dataset data/pc/logs --all`, sitten `python3 -m brain.learn data/learn/rows.jsonl
+  [--hand-all] --export mod/fearless_driver/lua/common/fearless/passnet_weights.lua`. Oletuksena vain 0.4.21+.
+  `--hand-all` ottaa kolariennusteeseen asiakkaan vanhat ohitukset: ne eivät riipu modin säännöistä.
+- **Itsensä parantaminen:** malli → varjo → ohjaa pehmeää näkyvyysvaraa, datatila kokeilee rohkeampaa 20 %:ssa
+  (`explore.k`) → uudet lopputulokset → uusi malli. Kovat rajat (sokea mutka, harja, kapea rako) pysyvät koodissa.

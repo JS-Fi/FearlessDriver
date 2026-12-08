@@ -1,0 +1,113 @@
+--- a/mod/fearless_driver/lua/common/fearless/window.lua
++++ b/mod/fearless_driver/lua/common/fearless/window.lua
+@@ -678,13 +678,14 @@
+ -- the car's body out of each crossing leg's real room): {x, y (the node),
+ -- dx1, dy1, hw1, dx2, ...} with each link's unit heading from the node to
+ -- its other node and that node's radius (the node's own without one); {x, y}
+--- alone when every link is the route's; nil without the node.
+-function M.junctionLegs(nodes, n, skip)
++-- alone when every link is the route's; nil without the node. links (q112):
++-- n's neighbours from both ends of its edges (GE M.mapLinks), else nodes[n].links.
++function M.junctionLegs(nodes, n, skip, links)
+   local ok, out = pcall(function()
+     local nd = nodes[n]
+     local px, py, r0 = nd.pos.x, nd.pos.y, nd.radius
+     local o = {px, py}
+-    for m in pairs(nd.links) do
++    for m in pairs(links or nd.links) do
+       local q = not (skip and skip[m]) and nodes[m] or nil
+       if q then
+       local dx, dy = q.pos.x - px, q.pos.y - py
+--- a/mod/fearless_driver/lua/ge/extensions/fearless/main.lua
++++ b/mod/fearless_driver/lua/ge/extensions/fearless/main.lua
+@@ -738,11 +738,20 @@
+   end)
+ end
+ 
++-- The neighbours of map node n as a table keyed by node (q112): the graph's
++-- (map.getGraphpath().graph, both ends of every edge), else the node's own
++-- links (a single-sided map has only some of them there).
++function M.mapLinks(nodes, n)
++  local ok, l = pcall(function() return G("map").getGraphpath().graph[n] end)
++  if ok and type(l) == "table" then return l end
++  return nodes[n].links
++end
++
+ -- Whether map node n is a junction (0.4.0 10.5 decision 7): 3 or more links.
+ local function isJunction(nodes, n)
+   local ok, j = pcall(function()
+     local k = 0
+-    for _ in pairs(nodes[n].links) do k = k + 1 end
++    for _ in pairs(M.mapLinks(nodes, n)) do k = k + 1 end
+     return k >= 3
+   end)
+   return ok and j == true
+@@ -859,7 +868,7 @@
+             if dir then qx, qy = dir.x, dir.y end
+             local ql = math.sqrt(qx * qx + qy * qy)
+             if ql < 0.5 then return end
+-            for m in pairs(nodes[c.name].links) do
++            for m in pairs(M.mapLinks(nodes, c.name)) do
+               local mp = nodes[m] and nodes[m].pos
+               local mx, my = mp and mp.x - p0.x, mp and mp.y - p0.y
+               local ml = mx and math.sqrt(mx * mx + my * my) or 0
+@@ -895,7 +904,7 @@
+           end
+           toward(beyond, dir)
+         end
+-        e.jlegs = WIN.junctionLegs(nodes, c.name, skip)
++        e.jlegs = WIN.junctionLegs(nodes, c.name, skip, M.mapLinks(nodes, c.name))
+       end
+     else
+       local ra, rb = radius(c.a), radius(c.b)
+@@ -1113,7 +1122,7 @@
+       local jn = e.wp ~= nil and type(nodes) == "table" and isJunction(nodes, e.wp) or nil
+       out[#out + 1] = {x = p[1], y = p[2], z = p[3], hw = hw, lf = lf, lb = lb, edgeA = ea, edgeB = eb,
+         junction = jn, jlegs = jn and WIN.junctionLegs(nodes, e.wp, {[path[i - 1] and path[i - 1].wp or 0] = true,
+-          [path[i + 1] and path[i + 1].wp or 0] = true}) or nil}
++          [path[i + 1] and path[i + 1].wp or 0] = true}, M.mapLinks(nodes, e.wp)) or nil}
+       wps[#out] = e.wp
+       prev = p
+       if acc > len then full = true break end
+--- a/tests/lua/test_lanes.lua
++++ b/tests/lua/test_lanes.lua
+@@ -312,5 +312,39 @@
+     T.ok(wide <= 4, string.format("%sthe body on the carriageway: %.2f m", label, wide))
+     print(string.format("one-way lane pass %sstart %s, widest %.2f m, passed at y %.0f", label,
+       tostring(start and start.mode), wide, game.car.y))
++  end
++end)
++
++T.test("GE window, single-sided map: a T junction's side road is found whichever node keeps the edges", function()
++  for _, away in ipairs({false, true}) do
++    local J = 21 -- the node at y 100
++    local game = newGame({setup = function(g)
++      singleTrack(g, "-+", false, false, false)
++      local n = g.names[J]
++      g.mapNodes.side = {pos = W.vec3(60, 100, 0), radius = 3, links = {}}
++      local a, b = n, "side"
++      if away then a, b = b, a end
++      g.mapNodes[b].links[a] = {drivability = 1, oneWay = false, lanes = "-+", inNode = a, outNode = b}
++      local graph = {}
++      for name in pairs(g.mapNodes) do graph[name] = {} end
++      for name, nd in pairs(g.mapNodes) do
++        for m in pairs(nd.links) do graph[name][m], graph[m][name] = {}, {} end
++      end
++      g.genv.map.getGraphpath = function() return {graph = graph} end
++    end})
++    local from = #game.sent + 1
++    startOwn(game)
++    local code = sentCmds(game, "start", from)[1].code
++    local list = {}
++    for e in (code:match("junctions = (%b{})") or ""):sub(2, -2):gmatch("%b{}") do
++      local v = {}
++      for x in e:sub(2, -2):gmatch("[^,]+") do v[#v + 1] = tonumber(x) end
++      list[#list + 1] = v
++    end
++    T.eq(#list, 1, "one junction, only at the T")
++    local v = list[1] or {}
++    near(v[3] or -1, 100, 0.05, "its place")
++    T.eq(#v, 6, "one crossing leg besides the route's two")
++    near(v[4] or 0, 1, 0.01, "heading east")
+   end
+ end)

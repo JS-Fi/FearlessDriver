@@ -441,6 +441,56 @@ T.test("guard: comfort g* and target", function()
   near(gB, gap - (stopS - S0) + 400 / 16, 1e-6, "no slack: g* is leadStop's bound as a gap")
 end)
 
+T.test("guard leadDecel (q116): only a moving lead that is not braking brakes about as the own car", function()
+  local function D(o, a)
+    local tr = {class = "lead", accel = 0}
+    for k, x in pairs(o) do tr[k] = x end
+    return GD.leadDecel(tr, a, STYLE)
+  end
+  near(D({}, 4), 4, 1e-9, "leadA")
+  near(D({}, 12), 10, 1e-9, "at most leadDecelMax")
+  near(D({accel = -1.3}, 4), 4, 1e-9, "lifting off")
+  near(D({accel = -3}, 9), 9, 1e-9, "a car with ABS: a lead braking softly")
+  local mid = D({accel = -2}, 4)
+  T.ok(mid > 4 and mid < 10, "between: " .. mid)
+  for _, o in ipairs({{accel = -2.9}, {class = "stopped"}, {class = "parked"}, {vUnk = true}, {velBad = true},
+    {accel = 0 / 0}}) do
+    near(D(o, 4), 10, 1e-9, "braking, standing, unknown: as before")
+  end
+  T.eq(D({}, nil), 10, "without leadA")
+  local T1 = traffic({car(1, 1.75, 80, 0, 15)})
+  T1.tracks[1].accel = 0
+  local s0 = GD.leadStop(T1, PATH, {s = S0, v = 20, dims = DIMS}, STYLE)
+  local s1, _, _, gap, _, d1 = GD.leadStop(T1, PATH, {s = S0, v = 20, dims = DIMS, leadA = 4}, STYLE)
+  near(d1, 4, 1e-9, "leadStop's D")
+  near(s1 - s0, 225 / 8 - 225 / 20, 1e-6, "the stopping point further on")
+  local _, g0 = GD.comfort(gap, 20, 15, 4, STYLE)
+  local _, g1 = GD.comfort(gap, 20, 15, 4, STYLE, nil, d1)
+  near(g0 - g1, s1 - s0, 1e-6, "the comfort gap moves with it")
+end)
+
+T.test("guard followGap (q117): one time gap sizes the stop and the comfort gap behind a lead not braking hard", function()
+  near(GD.followGap(20, 0.5), 10, 1e-9, "0.5 s")
+  near(GD.followGap(6, 0.5), 5, 1e-9, "at least FOLLOW_MIN")
+  near(GD.followGap(20, 0.1), 6, 1e-9, "clamped")
+  near(GD.followGap(20, 9), 24, 1e-9, "clamped")
+  local T1 = traffic({car(1, 1.75, 80, 0, 20)})
+  local function at(accel, followT)
+    T1.tracks[1].accel = accel
+    local s, _, vL, gap, _, D, f = GD.leadStop(T1, PATH, {s = S0, v = 20, dims = DIMS, leadA = 9, followT = followT}, STYLE)
+    return s, f, select(2, GD.comfort(gap, 20, vL, 9, STYLE, nil, D, followT, f))
+  end
+  local s0, _, gOld = at(-8, nil)
+  local s1, f1, g1 = at(0, 0.5)
+  T.eq(f1, 0, "not braking")
+  near(g1, 10, 1e-6, "the comfort gap")
+  near(s1 - s0, (4 + 20 * 0.35 - GD.WALL_K * 10) + 400 / 18 - 20, 1e-6, "the stop keeps WALL_K of it")
+  local s2, f2, g2 = at(-8, 0.5)
+  T.eq(f2, 1, "braking hard")
+  near(s2, s0, 1e-9, "the stop as without followT")
+  near(g2, gOld, 1e-9, "the gap as without followT")
+end)
+
 -- The load --------------------------------------------------------------------------------------
 
 T.test("guard: check + leadStop with 10 cars within 1 ms", function()
@@ -858,7 +908,10 @@ end)
 -- the same delay) must stop at most SETTLE_LEVEL_DS apart.
 T.test("guard: the settle hold's brake levels stop at most SETTLE_LEVEL_DS apart at 30 m/s with stopA 5, the cost "
   .. "bounded (P1k item 2)", function()
+  local far = TR.SPAWN_MIN
+  TR.SPAWN_MIN = math.huge -- (the 1 m/s car as measured, q126: the levels are what is tested)
   local S = respawnedV({{-1.0, 144}, {1.75, 142}, {1.75, 140}}, -1)
+  TR.SPAWN_MIN = far
   local tr = S.tracks[9]
   T.eq(tr.fresh, true, "fresh")
   T.ok(tr.dFix < GD.SETTLE_FIXES, "not settled")

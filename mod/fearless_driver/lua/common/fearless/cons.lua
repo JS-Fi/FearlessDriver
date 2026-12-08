@@ -525,6 +525,10 @@ function M.apply(pts, lo, hi, list, car, track, opts)
     local hw = min(finite(p.hw) and p.hw > 0 and p.hw or M.HW_DEFAULT, LN.HW_MAX)
     local road = max(hw - half - LN.EDGE_MARGIN, 0)
     local wL, wR = road, road
+    if c.way then
+      wL = max(wL, (p.wl or 0) - half - LN.EDGE_MARGIN)
+      wR = max(wR, (p.wr or 0) - half - LN.EDGE_MARGIN)
+    end
     -- (an overtake's passing side: its own edge margin, c.edge, the pass
     -- fit's (fearless/pass edge: NARROW_EDGE_MARGIN + the tracking floor);
     -- 0.4.6 E: EDGE_MARGIN 0.4 refused "empty" a pass the fit had accepted,
@@ -812,10 +816,12 @@ end
 -- ("left" | "right") at s with road half-width hw.
 -- A shoulder side without a strip also covers apply's taper outside the
 -- corridor (the bounds there come down from shoulderMax at BOUND_SLOPE).
-local function allowance(regions, side, s, hw, half)
+-- room: the paved room of a one-way carriageway there (q113, c.way; nil: none).
+local function allowance(regions, side, s, hw, half, room)
   local allow = min(hw, LN.HW_MAX) + M.EDGE_TOL
   for _, r in ipairs(regions) do
     local s0, s1 = r.s0, r.sZ + r.reach
+    if r.c.way and room then allow = max(allow, room + M.EDGE_TOL) end
     if r.strip and r.stripSide == side then
       if s >= s0 and s <= s1 then
         local l = profileAt(r.strip, s)
@@ -892,7 +898,10 @@ function M.validate(path, list, car, opts)
           local cs, lat, hw, i = onPath(path, q.x, q.y, hint)
           if cs then
             hint = i
-            local allow = allowance(regions, lat < 0 and "left" or "right", cs, hw, half)
+            local a = path.pts[i]
+            local room = a.wr
+            if lat < 0 then room = a.wl end
+            local allow = allowance(regions, lat < 0 and "left" or "right", cs, hw, half, room)
             if abs(lat) > allow then return false, "edge", {id = r.c.id, s = s, lat = lat, allow = allow} end
           end
         end
@@ -1048,6 +1057,8 @@ function M.localPts(srcPts, path, sCar, reach, back)
       z = num(a.z, 0) + (num(b.z, 0) - num(a.z, 0)) * t, hwGiven = a.hwGiven ~= false and b.hwGiven ~= false}
     if finite(a.hw) and finite(b.hw) then out.hw = a.hw + (b.hw - a.hw) * t else out.hw = a.hw or b.hw end
     if out.hw == nil then out.hwGiven = nil end
+    if a.wl and b.wl then out.wl = min(a.wl, b.wl) end
+    if a.wr and b.wr then out.wr = min(a.wr, b.wr) end
     return out
   end
   local out = {at(s0)}
@@ -1134,8 +1145,9 @@ end
 -- occupied runs), far (runs beyond the gap on the other side, optional), v
 -- (the decision speed), shoulder, shoulderMax, margin, vCap, edge (m, optional:
 -- the passing side's road edge margin of the evasion corridor in place of
--- line.EDGE_MARGIN; an overtake's, fearless/pass probe obs.edge)}. Returns it
--- or nil, why.
+-- line.EDGE_MARGIN; an overtake's, fearless/pass probe obs.edge), way (q113, a
+-- pass in the own direction's lanes: the corridor may use a one-way
+-- carriageway's paved room, the samples' wl, wr)}. Returns it or nil, why.
 function M.make(win, o)
   if type(win) ~= "table" or type(o) ~= "table" or not (finite(o.sFront) and finite(o.sBack)) then
     return nil, "args"
@@ -1155,7 +1167,7 @@ function M.make(win, o)
   return {id = o.id, side = side, footprint = fp, far = far, front = face(o.sFront), back = face(o.sBack),
     lat = {l = l, r = r}, shoulder = o.shoulder == true,
     shoulderMax = finite(o.shoulderMax) and o.shoulderMax or nil, reach = M.rampReach(o.v), v = o.v,
-    margin = finite(o.margin) and o.margin >= 0 and o.margin or nil,
+    margin = finite(o.margin) and o.margin >= 0 and o.margin or nil, way = o.way == true or nil,
     -- (0.4.7 S: an overtake's shoulder edge down to -SHOULDER_MAX, fearless/pass shoulderEdge)
     edge = finite(o.edge) and o.edge >= -M.SHOULDER_MAX and o.edge or nil,
     vCap = finite(o.vCap) and o.vCap > 0 and o.vCap or nil}

@@ -818,6 +818,18 @@ T.test("gear: launchGear: stored, else 2 on a loose surface, else 1", function()
   T.eq(GEAR.launchGear({launch = {DIRT = {g = 3}}}, "DIRT", 0.6, 2), 2, "at most maxGear")
 end)
 
+T.test("gear: launchStuck: a start that did not move drops the launch gear, down to 1st, and a smooth start keeps it", function()
+  local pg = {}
+  T.eq(GEAR.launchStuck(pg, "DIRT", 0.6), 1, "loose default 2 -> 1")
+  T.eq(pg.launch.DIRT.g, 1, "learnt")
+  T.eq(GEAR.launchGear(pg, "DIRT", 0.6), 1, "the next start is in 1st")
+  T.eq(GEAR.launchLearn(pg, "DIRT", 0.0, 0.6), 1, "a smooth 1st stays (under the default)")
+  T.eq(GEAR.launchStuck(pg, "DIRT", 0.6), 1, "not under 1st")
+  T.eq(GEAR.launchLearn(pg, "DIRT", 0.8, 0.6), 2, "a spinning 1st moves up again")
+  T.eq(GEAR.launchStuck({}, "ASPHALT", 1.0), 1, "asphalt 1st stays")
+  T.eq(GEAR.launchStuck(nil, "DIRT", 0.6), 1, "no profile: the answer only")
+end)
+
 T.test("gear: launchLearn: wheelspin moves the launch gear up to 3, smooth launches back to the default", function()
   local pg = {}
   T.eq(GEAR.launchLearn(pg, "ASPHALT", 0.7, 1.0), 2, "spin 1 -> 2")

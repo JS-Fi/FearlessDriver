@@ -751,6 +751,8 @@ local function onPlayerInput(via, itype, value, info)
     revHoldInput(itype)
     return "pass"
   end
+  -- q99: the game's own crash brake is not the owner: the run stops and parks itself
+  if type(info) == "table" and info.crashBrake and (r.state == PARKED or OWNED_DRIVING[r.state]) then return "drop" end
   if r.state == PARKED then return parkedInput(r, via, itype, value, info) end
   if not OWNED_DRIVING[r.state] or not isTakeover(via, itype, value) then return "pass" end
   local prev = r.state

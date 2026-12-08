@@ -448,15 +448,17 @@ function M.gate(throttle, brake, wheelAV, v)
 end
 
 -- The stopping capability of a car without ABS (vown stopCap) starts at
--- NOABS_STOP_SHARE of the emergency base and stays there: its anti-lock
+-- NOABS_STOP_SHARE of the emergency base: its anti-lock
 -- (vown slipLimit) pumps the brake under the lock's brake, and the deficit
 -- window learns only once the car brakes hard, too late for an obstacle
 -- the plan approached with a higher capability (0.4.5 PF 2: the fake car
 -- whose rear locks at a brake of ~0.45 gives 0.37 of the base, the game's
 -- Junker 0.41-0.49; 0.6 let the car speed up towards a box 120 m ahead it
--- then could not stop for). Below every car measured; a measured deficit
--- lowers it further.
-M.NOABS_STOP_SHARE = 0.35
+-- then could not stop for). (q116) 0.35, below every car measured, was far
+-- too low for normal cars (the nine and the bx give ~1.0 of the base): the
+-- start is about the Junker's best, the car's own brakings move it
+-- (noAbsStep below), a measured deficit lowers it at once; never under NOABS.MIN.
+M.NOABS_STOP_SHARE = 0.5
 -- An obstacle's speed (vown radarMax) and the scan's reach plan with
 -- OBS_STOP_SHARE of the stopping capability, as is the obstacle stop's ramp
 -- (vown buildProfile) while it fits: a car whose real braking is 0.8-1.0
@@ -483,5 +485,135 @@ M.DEFICIT_SETTLE_S, M.DEFICIT_MU_TOL = 1, 0.05
 -- hard brakes stay under that (a real deficit) never proves it and keeps the
 -- slow recovery.
 M.RECOVER_PROOF_S, M.RECOVER_FAST_S = 0.1, 3
+
+-- (q111) The measured share of a car without ABS (the bx brakes at 8-9 m/s^2
+-- where NOABS_STOP_SHARE planned 2.9). A braking (applied brake of BRAKE or
+-- more, or the anti-lock cutting it, above V m/s; a lift under GAP_S belongs to it) is cut into windows of
+-- WIN_S from SETTLE_S after the brake came on, and gives one sample,
+-- deceleration / emergency base:
+--   * "full" (the anti-lock cutting the brake all through the window, or a
+--     mean pedal of FULL or more): the mean of its full windows, kept also
+--     when weak - this is what the car can do in a full stop;
+--   * else its best window, when above the present cap. A part pedal just
+--     under the lock can beat the pumped full stop (the rear-locking fake:
+--     0.5 of the base against 0.37), so part pedals alone raise nothing.
+-- With N samples or more, one of them full: share = KEEP x the median of the
+-- last KEPT samples, at most KEEP x the median of the last KEPT full ones,
+-- within MIN .. MAX. Steps under STEP wait; a rise starts the
+-- samples again (the full ones stay). (q116) SETTLE_S and WIN_S are short
+-- enough for the guard's 0.3 s pulses. A full braking measured for LONG_S or
+-- more in one press under the share lowers it, when the full ones' median is under it too,
+-- to KEEP x the higher of the two: an unmeasured weak car comes
+-- down from its first one. A window on a grade over GRADE, one changing by
+-- GRADE_D, one whose base moves by over BASE_D of it (other ground), or over
+-- SANE of the base (an impact) is dropped, and
+-- one with a slip angle over SLIP (a slide: its scrub is not the brakes').
+M.NOABS = {BRAKE = 0.25, V = 5, GAP_S = 1, SETTLE_S = 0.15, WIN_S = 0.15, LONG_S = 0.45, FULL = 0.8, N = 3, KEPT = 5,
+  KEEP = 0.85, MIN = 0.35, MAX = 0.85, BASE_D = 0.15, STEP = 0.02, GRADE = 0.08, GRADE_D = 0.04, SANE = 1.4,
+  SLIP = math.rad(8)}
+
+function M.validNoAbsShare(v)
+  return type(v) == "number" and v >= M.NOABS.MIN and v <= M.NOABS.MAX
+end
+
+-- share: the car's stored one (nil or out of range: none).
+function M.newNoAbs(share)
+  return {share = M.validNoAbsShare(share) and share or nil, all = {}, full = {}}
+end
+
+-- The lower median (an even count takes the weaker of the middle two).
+local function lowMedian(list)
+  local s = {}
+  for i, v in ipairs(list) do s[i] = v end
+  table.sort(s)
+  return s[math.floor((#s + 1) / 2)]
+end
+
+local function keepLast(list, v)
+  list[#list + 1] = v
+  if #list > M.NOABS.KEPT then table.remove(list, 1) end
+end
+
+-- The end of a braking: its sample, and the new share when that changed.
+local function noAbsClose(n)
+  local N, b = M.NOABS, n.b
+  n.b = nil
+  if not b or b.bad then return nil end
+  local x = b.fullN and b.fullSum / b.fullN or b.best
+  if not x then return nil end
+  if b.fullN then keepLast(n.full, x) end
+  keepLast(n.all, x)
+  local now = n.share or M.NOABS_STOP_SHARE
+  if b.long and now > N.MIN then
+    local top = math.max(x, lowMedian(n.full))
+    if top < now then
+      n.share, n.all = math.max(N.MIN, N.KEEP * top), {}
+      return n.share
+    end
+  end
+  if #n.all < N.N or #n.full == 0 then return nil end
+  local share = math.min(N.MAX, N.KEEP * math.min(lowMedian(n.all), lowMedian(n.full)))
+  if share < now + N.STEP then return nil end
+  n.share, n.all = share, {}
+  return share
+end
+
+-- One frame. o: {dt, u (the car's whole speed: the forward one falls in a
+-- slide without any braking), slip (the rear axle's slip angle, rad), brk (applied), cut (the anti-lock cuts the brake),
+-- gs (gravity's pull along the car, m/s^2, + uphill), base (emergency), cap
+-- (the capability now), ok (wheels on a settled surface), bad (damage: the
+-- whole braking is void)}. Returns the new share when it changed, else nil.
+function M.noAbsStep(n, o)
+  local N, b = M.NOABS, n.b
+  local on = (o.brk >= N.BRAKE or o.cut) and o.u > N.V -- (the pumped brake dips under BRAKE)
+  if not b then
+    if not on then return nil end
+    b = {t = 0, off = 0}
+    n.b = b
+  end
+  if o.bad then b.bad = true end
+  if not on then
+    b.t, b.w, b.run, b.off = 0, nil, nil, b.off + o.dt
+    if b.off >= N.GAP_S or o.u < 1 then return noAbsClose(n) end
+    return nil
+  end
+  b.off, b.t = 0, b.t + o.dt
+  local grade = o.gs / 9.81
+  if not o.ok or b.t < N.SETTLE_S or math.abs(grade) > N.GRADE or math.abs(o.slip or 0) > N.SLIP then
+    b.w = nil
+    return nil
+  end
+  local w = b.w
+  if not w or w.cut ~= o.cut then
+    b.w = {t = 0, u = o.u, cut = o.cut, gs = 0, brk = 0, lo = grade, hi = grade, bLo = o.base, bHi = o.base}
+    return nil
+  end
+  w.t, w.gs, w.brk = w.t + o.dt, w.gs + o.gs * o.dt, w.brk + o.brk * o.dt
+  w.lo, w.hi = math.min(w.lo, grade), math.max(w.hi, grade)
+  w.bLo, w.bHi = math.min(w.bLo, o.base), math.max(w.bHi, o.base)
+  if w.t < N.WIN_S - 0.6 * o.dt then return nil end -- (30 fps: a 0.3 s pulse still holds one window)
+  b.w = nil
+  local a = (w.u - o.u - w.gs) / w.t
+  if w.hi - w.lo > N.GRADE_D or w.bHi - w.bLo > N.BASE_D * w.bHi or a > N.SANE * o.base then return nil end
+  local x = math.max(a, 0) / o.base
+  if w.cut or w.brk / w.t >= N.FULL then
+    b.fullSum, b.fullN = (b.fullSum or 0) + x, (b.fullN or 0) + 1
+    b.run = (b.run or 0) + w.t -- (one press: several short pulses are no long braking)
+    if b.run >= N.LONG_S - 0.6 * o.dt then b.long = true end
+  elseif a > o.cap then
+    b.best = math.max(b.best or 0, x)
+  end
+  return nil
+end
+
+-- A measured deficit (x: the capped deceleration / base): the share falls
+-- with it at once, and the rise starts again from this full braking. Returns
+-- the share when it fell.
+function M.noAbsLower(n, x)
+  n.all, n.full = {}, {x}
+  if not n.share or x >= n.share then return nil end
+  n.share = math.max(x, M.NOABS.MIN)
+  return n.share
+end
 
 return M

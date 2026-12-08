@@ -123,6 +123,9 @@ local FWD_V = 2             -- m/s: under this leaveReverse engages the forward 
 local ROLLING_V = 2         -- m/s: a run starting faster marks the lever stale (beginRun)
 local LAUNCH_END_V = 10     -- m/s: a launch ends here ...
 local LAUNCH_END_S = 4      -- ... or after this many s
+local ROLLBACK_V = 2        -- m/s: a failed start may slide back this fast and still take 1st
+local NOSTART_THR = 0.3     -- throttle: a start that holds it ...
+local NOSTART_S = 1         -- ... this long without the car moving is no start (a lower launch gear)
 local ENGAGE_S = 1.5        -- s: a command not engaged by then is a fault
 local OVERREV_SHARE = 1.03  -- of maxRPM: the game's limiter may overshoot maxRPM a little
 local OVERREV_S = 0.2       -- s over it
@@ -500,7 +503,22 @@ local function launchEnd(l, obs)
   end
 end
 
+-- A start that does not move the car (an uphill start on soft ground in the loose surface's 2nd:
+-- throttle up, no wheelspin, rpm sunk) goes to 1st at once and the profile learns the lower gear.
+local function noStartStep(obs, dt, gear, notMoving)
+  local trying = notMoving and (obs.thr or 0) >= NOSTART_THR and not obs.tcs and not obs.reverse and not obs.emergency
+    and num(gear) and gear > 1 and not st.stopLaunch
+  st.noStartT = trying and (st.noStartT or 0) + dt or 0
+  if st.noStartT < NOSTART_S then return end
+  st.noStartT, st.stopLaunch = 0, true
+  if st.stopSurf and not st.frozen and type(obs.profile) == "table" then
+    GEAR.launchStuck(profileGear(obs.profile, true), st.stopSurf, st.stopMu, st.s.n)
+  end
+  st.noStarts = (st.noStarts or 0) + 1
+end
+
 local function launchStep(obs, v, dt, gear, stopped)
+  noStartStep(obs, dt, gear, v < STOP_V)
   if stopped then
     st.arm, st.launch = true, nil
     return
@@ -603,9 +621,17 @@ local function stepRun(c, obs)
   local stopped = v < STOP_V
   -- (the reverse's standstill by the body too: v is the forwards speed, 0 rolling back)
   local still = stopped and standing(obs.speed)
-  if st.lever then stopped = stopped and standing(num(obs.speed) and obs.speed or v) end
+  -- (a start that did not move the car and slides back slowly still counts: 1st goes in)
+  if st.lever then
+    local speed = num(obs.speed) and obs.speed or v
+    stopped = stopped and (standing(speed) or (st.stopLaunch == true and speed < ROLLBACK_V))
+  end
   if stopped then stopSurface() end
   local launch = st.startGear or GEAR.launchGear(profileGear(obs.profile), st.stopSurf, st.stopMu, s.n)
+  -- (a failed start without a lever, a sequential box: 1st too, until the car drives)
+  if not st.lever and st.stopLaunch then
+    if v >= ROLLBACK_V then st.stopLaunch = nil else launch = 1 end
+  end
   local inhibitUp = false
   local wasOpen = st.clutchOpen
   if st.lever then
@@ -621,7 +647,7 @@ local function stepRun(c, obs)
     local thr = obs.reverse and pedal("throttle") or (obs.thr or 0)
     local drive = thr > 0 and not braking
     inhibitUp = holding or brake >= UPSHIFT_BRAKE or (nearStop and not drive)
-    if not nearStop then
+    if not nearStop and (v >= STOP_V or speed >= ROLLBACK_V) then -- (not a failed start sliding back slowly)
       st.moved, st.stopLaunch = true, nil
     elseif braking and (st.moved or (st.gear and st.gear > 1)) then
       st.stopLaunch = true

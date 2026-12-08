@@ -216,8 +216,10 @@ end
 -- The own car and the car ahead (45 m ahead) both at v; after settle s of
 -- following the car ahead brakes at decel to a stop (and stays). fade(game)
 -- at fadeAt s (the brakes heat up). Returns the facts.
-local function follow(v, decel, settle, fadeAt)
-  local game = newGame({noPass = true, segments = {{len = 3000}}, car = {speed = v}})
+local function follow(v, decel, settle, fadeAt, car)
+  car = car or {}
+  car.speed = v
+  local game = newGame({noPass = true, segments = {{len = 3000}}, car = car})
   local r = {game = game, minGap = math.huge, samples = {}}
   local function speed(t)
     if not r.tBrake or t < r.tBrake then return v end
@@ -248,10 +250,11 @@ local function follow(v, decel, settle, fadeAt)
 end
 
 -- The following bound as a bumper gap (fearless/guard leadStop, style
--- fearless) and the comfort gap g* (guard comfort: the bound plus
--- followSlack v) at v behind a car at vL, stopping capability a.
-local function bound(v, vL, a) return 4 + v * 0.35 + v * v / (2 * a) - vL * vL / 20 end
-local function gStar(v, vL, a) return max(4, v * 0.5, bound(v, vL, a) + 0.25 * v) end
+-- fearless) behind a lead not braking hard and the comfort gap g* (guard
+-- comfort) at v behind a car at vL, stopping capability a, the lead's
+-- assumed braking the same (q117).
+local function gStar(v, vL, a) return max(5, v * 0.5) + max(0, (v * v - vL * vL) / (2 * a)) end
+local function bound(v, vL, a) return 0.5 * max(5, v * 0.5) + (v * v - vL * vL) / (2 * a) end
 
 -- The mean gap, speed and g* over [t0, t1] s of the run behind a car at vL,
 -- the least margin over the bound there.
@@ -278,7 +281,7 @@ for _, decel in ipairs({10, 9}) do
       T.ok(r.minGap > 0, "the least gap " .. r.minGap)
       local gap, v, vLo, vHi, gs, worst = steady(r, 20, 25, 25)
       T.ok(abs(v - 25) < 1 and vLo > 24 and vHi < 26, string.format("steady at 25 m/s: %.2f (%.2f .. %.2f)", v, vLo, vHi))
-      -- "fearless" follows close: the steady gap near g* (the bound plus followSlack v), above the bound
+      -- "fearless" follows close: the steady gap near g* (q117: 0.5 s), above the bound
       T.ok(abs(gap - gs) < 0.3 * gs, string.format("steady gap %.2f m within 30 %% of g* %.2f m", gap, gs))
       T.ok(worst > -0.5, string.format("steady gap above the following bound: the least margin %.2f m", worst))
       T.ok(geState(r.game) == "driving", "the run goes on: " .. geState(r.game))
@@ -286,6 +289,20 @@ for _, decel in ipairs({10, 9}) do
         .. " %d m/s^2: the least gap %.2f m, guard brakes %d, round it from %.2f s after the brake\n", gap, gs, v,
         decel, r.minGap, #guardEvents(r.game, "brake", r.ev0), r.round or -1))
     end)
+end
+
+-- (q116, log 20261207_170111: 67 m behind a 20 m/s lead) an unmeasured car without ABS that really brakes at 8.
+for _, v in ipairs({20, 30}) do
+  T.test("vown traffic: no ABS, unmeasured, following at " .. v .. " m/s -> ~0.5-0.7 s behind; the car ahead brakes at "
+    .. "8 m/s^2 -> no contact", function()
+    local r = follow(v, 8, 25, nil, {abs = false, brakeMax = 8})
+    local gap, vm = steady(r, 20, 25, v)
+    io.write(string.format("vown traffic: no ABS at %d m/s: steady gap %.2f m (%.2f s), the least gap %.2f m, stopCap %.2f\n",
+      v, gap, gap / vm, r.minGap, r.samples[#r.samples].stop or -1))
+    T.ok(gap / vm > 0.45 and gap / vm < 0.7, "the gap in s: " .. gap / vm)
+    T.eq(r.hit, nil, "no contact")
+    T.ok(r.ok and r.minGap > 0, "stopped behind it or going round it: " .. trail(r.game))
+  end)
 end
 
 T.test("vown traffic: following at 25 m/s, the brakes fade to half -> the gap grows; the car ahead brakes at "

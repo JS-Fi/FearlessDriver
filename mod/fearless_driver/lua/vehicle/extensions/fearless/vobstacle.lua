@@ -463,6 +463,18 @@ local function probes(car)
   end
   table.sort(order, function(a, b) return a.s < b.s end)
   local budget, s = PROBE_BUDGET, st.stats
+  local function grounds(crawl)
+    for _, key in ipairs(st.groundOrder) do
+      if budget <= 0 then break end
+      local gp = st.grounds[key]
+      if gp.state == "probing" and (gp.crawl == true) == crawl then
+        local used = PR.stepGround(gp, st.cast, budget)
+        budget, s.groundRays = budget - used, s.groundRays + used
+        if gp.state == "done" then s.grounds = s.grounds + 1 end
+      end
+    end
+  end
+  grounds(true) -- (q107: a standing car's crawl line first, cells over a ditch kept it waiting for seconds)
   for _, cl in ipairs(order) do
     if budget <= 0 then break end
     local pb = st.probes[cl.id]
@@ -476,15 +488,7 @@ local function probes(car)
       s.probeSMax = max(s.probeSMax or 0, pb.t)
     end
   end
-  for _, key in ipairs(st.groundOrder) do
-    if budget <= 0 then break end
-    local gp = st.grounds[key]
-    if gp.state == "probing" then
-      local used = PR.stepGround(gp, st.cast, budget)
-      budget, s.groundRays = budget - used, s.groundRays + used
-      if gp.state == "done" then s.grounds = s.grounds + 1 end
-    end
-  end
+  grounds(false)
   return budget
 end
 
@@ -496,7 +500,8 @@ local function edgeStep(car, budget)
   local carS = EDGE.project(pr, car.x, car.y)
   if not carS then return end
   st.edgeCarS = carS
-  local used = EDGE.stepProbe(pr, st.cast, min(EDGE.BUDGET, max(budget, 0)), carS, car.v)
+  local used = EDGE.stepProbe(pr, st.cast, min(EDGE.BUDGET, max(budget, 0)), carS, car.v, nil, nil, nil,
+    st.edgeFarT ~= nil and st.clock <= st.edgeFarT)
   st.stats.edgeRays = st.stats.edgeRays + used
 end
 
@@ -607,7 +612,8 @@ function M.groundProbe(runId, key, line, opts)
   if old and old.state == "probing" then return true end
   local o = type(opts) == "table" and opts or {}
   local gp = PR.newGround(line, st.halfWidth, {rng = st.rng, swept = o.swept, sweptL = o.sweptL, sweptR = o.sweptR,
-    kerb = o.kerb == true or nil, scanSwept = o.scanSwept == true or nil, refStep = o.refStep})
+    kerb = o.kerb == true or nil, scanSwept = o.scanSwept == true or nil, refStep = o.refStep,
+    crawl = o.crawl})
   if not gp then return false end
   if not old then st.groundOrder[#st.groundOrder + 1] = key end
   st.grounds[key] = gp
@@ -647,6 +653,12 @@ end
 -- hwGiven}) into the run's edge map (fearless/edge newMap); the old
 -- window's probe ends (its results stay in the map). False without a run
 -- or for bad arguments.
+-- (q124c) The near plan's request for the far survey (fearless/edge REACH_FAR_T): kept FAR_HOLD s.
+function M.edgeFar(runId)
+  if not st or st.runId ~= runId then return end
+  st.edgeFarT = st.clock + EDGE.FAR_HOLD
+end
+
 function M.edgeWindow(runId, pts, map)
   if not st or st.runId ~= runId or not st.cast then return false end
   st.edge, st.edgeCarS = EDGE.newProbe(pts, map), nil

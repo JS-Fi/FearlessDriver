@@ -26,7 +26,8 @@ function E.newEnv(stubs)
     local cached = env.package.loaded[name]
     if cached ~= nil then return cached end
     local path = type(name) == "string" and E.COMMON_DIR .. "/" .. name:gsub("%.", "/") .. ".lua"
-    local f = path and io.open(path, "r")
+    -- (the trained weights shipped with the mod change the drives: a test that wants a model puts its own in loaded)
+    local f = path and name ~= "fearless/passnet_weights" and io.open(path, "r")
     if not f then error("module '" .. tostring(name) .. "' not found", 2) end
     f:close()
     local result = loadChunk(env, path)
@@ -70,6 +71,17 @@ function loadChunk(env, path)
   return chunk()
 end
 
+-- (q107) A test body with the standstill start's full-lock sweep on: it lengthens every first start by seconds, so it
+-- is off elsewhere.
+function E.withLockSweep(fn)
+  return function()
+    E.lockSweep = true
+    local ok, err = xpcall(fn, debug.traceback)
+    E.lockSweep = nil
+    if not ok then error(err, 0) end
+  end
+end
+
 -- Loads an extension (and its dependencies first), sets the global the way
 -- the game does and calls onExtensionLoaded.
 function E.loadExtension(env, dir, name)
@@ -87,6 +99,7 @@ function E.loadExtension(env, dir, name)
     end
   end
   rawset(env, name, M)
+  if name == "fearless_vown" then M.debugVeh().LOCK_SWEEP = E.lockSweep == true end
   local loaded = meta[env].loaded
   loaded[#loaded + 1] = name
   if M.onExtensionLoaded then M.onExtensionLoaded() end

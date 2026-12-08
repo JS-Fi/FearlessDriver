@@ -319,6 +319,15 @@ T.test("parked: analog handbrake above the threshold -> player's value, MANUAL",
   T.eq(game.venv.input.state.parkingbrake.val, 0.7, "player's handbrake value")
 end)
 
+T.test("parked: the game's crash brake does not release the run (q99)", function()
+  local game = parkedGame()
+  game.electrics.values.postCrashBrakeTriggered = 1
+  game.venv.input.event("parkingbrake", 1, FI.FILTER_KBD)
+  S.steps(game, 5)
+  T.eq(#msgs(game, "released"), 0, "no release: " .. trail(game))
+  T.eq(lastState(game), "parked", "still parked")
+end)
+
 T.test("parked: steering or brake alone keep the brake, but take effect", function()
   local game = parkedGame()
   S.inject(game, "steering", 0.5, FI.FILTER_KBD)

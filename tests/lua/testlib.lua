@@ -1,7 +1,16 @@
 -- Tiny test runner and assertions (no busted available).
 local T = {tests = {}}
 
+-- LUA_TEST_ONLY="part of a name|another": only the tests whose name holds one of the parts (plain text).
+local only = os.getenv("LUA_TEST_ONLY")
+local function wanted(name)
+  if not only or only == "" then return true end
+  for part in only:gmatch("[^|]+") do if name:find(part, 1, true) then return true end end
+  return false
+end
+
 function T.test(name, fn)
+  if not wanted(name) then return end
   T.tests[#T.tests + 1] = {name = name, fn = fn}
 end
 

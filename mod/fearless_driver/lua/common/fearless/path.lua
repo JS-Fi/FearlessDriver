@@ -64,6 +64,7 @@
 -- path.line and leaves the stage-1 path.
 local M = {}
 
+local WIN = require("fearless/window")
 local sqrt, abs, min, max, floor = math.sqrt, math.abs, math.min, math.max, math.floor
 
 local EPS = 1e-9
@@ -168,18 +169,20 @@ local function cleanInput(pts, defaultHw)
       -- marked filled in by the window, p.hwGiven == false); fearless/line
       -- widens the line only where it is
       local given = finite(p.hw) and p.hwGiven ~= false
+      -- wl, wr: a one-way carriageway's room for a pass (fearless/matext unpack)
       -- lf, lb: the lanes forward and back (fearless/window), carried as
       -- given (nil = unknown) for fearless/line's lane mode
       local last = out[#out]
       if not last then
-        out[1] = {x = p.x, y = p.y, z = z, hw = hw, hwGiven = given, lf = p.lf, lb = p.lb, junction = p.junction == true or nil,
-          mxL = given and finite(p.mxL) and p.mxL or nil, mxR = given and finite(p.mxR) and p.mxR or nil}
+        out[1] = {x = p.x, y = p.y, z = z, hw = hw, hwGiven = given, lf = p.lf, lb = p.lb, junction = p.junction == true or nil, jlegs = p.jlegs,
+          mxL = given and finite(p.mxL) and p.mxL or nil, mxR = given and finite(p.mxR) and p.mxR or nil,
+          wl = given and p.wl or nil, wr = given and p.wr or nil}
       else
         local dx, dy, dz = p.x - last.x, p.y - last.y, z - last.z
         if dx * dx + dy * dy + dz * dz > EPS then
           out[#out + 1] = {x = p.x, y = p.y, z = z, hw = hw, hwGiven = given, lf = p.lf, lb = p.lb,
-            junction = p.junction == true or nil, mxL = given and finite(p.mxL) and p.mxL or nil,
-            mxR = given and finite(p.mxR) and p.mxR or nil}
+            junction = p.junction == true or nil, jlegs = p.jlegs, mxL = given and finite(p.mxL) and p.mxL or nil,
+            mxR = given and finite(p.mxR) and p.mxR or nil, wl = given and p.wl or nil, wr = given and p.wr or nil}
         end
       end
     end
@@ -253,6 +256,7 @@ local function resample(src, step, snaps, refs)
     local lp = t >= 1 and b or a
     out[#out].lf, out[#out].lb = lp.lf, lp.lb
     out[#out].mxL, out[#out].mxR = mxBetween(a.mxL, b.mxL, t), mxBetween(a.mxR, b.mxR, t)
+    out[#out].wl, out[#out].wr = mxBetween(a.wl, b.wl, t), mxBetween(a.wr, b.wr, t)
     -- the raw route's 2D arc length (widthMarks; only where marked)
     if a.lam and b.lam then out[#out].lam = a.lam + (b.lam - a.lam) * t end
     u[#out] = s
@@ -260,7 +264,7 @@ local function resample(src, step, snaps, refs)
   end
   local e = src[#src]
   out[#out + 1] = {x = e.x, y = e.y, z = e.z, hw = e.hw, hwGiven = e.hwGiven, lf = e.lf, lb = e.lb, lam = e.lam,
-    mxL = e.mxL, mxR = e.mxR}
+    mxL = e.mxL, mxR = e.mxR, wl = e.wl, wr = e.wr}
   u[#out] = total
   return out, u
 end
@@ -465,7 +469,7 @@ local function rawAt(src, cum, lam)
 end
 
 -- The corner of cluster cl, or nil where it stays raw (see above).
-local function cornerOf(src, cum, tau, used, cl, inset, apexMax, ca)
+local function cornerOf(src, cum, tau, used, cl, inset, apexMax, ca, freeExit)
   local m = #src
   local f, l = cl.f, cl.l
   local i0, i1 = f - 1, l + 1
@@ -522,7 +526,8 @@ local function cornerOf(src, cum, tau, used, cl, inset, apexMax, ca)
   local crn = {sg = cl.sg, ath = ath, d1x = d1x, d1y = d1y, d2x = d2x, d2y = d2y, vx = p1.x + e1 * d1x,
     vy = p1.y + e1 * d1y, i0 = j0, i1 = j1, f = f, l = l, x0 = open1, x1 = open2}
   local tanh = math.tan(ath / 2)
-  local lMax = min(open1 and math.huge or e1 + a1, open2 and math.huge or e2 + a2)
+  local inMax = open1 and math.huge or e1 + a1
+  local lMax = min(inMax, open2 and math.huge or e2 + a2)
   local rLo, rHi = max(e1, e2) / tanh, min(lMax / tanh, 1000)
   local R
   if c < ARC_MIN_APEX or rHi < rLo or apexOffset(src, crn, max(rLo, 1e-3)) > c then
@@ -668,12 +673,18 @@ local function cornerOf(src, cum, tau, used, cl, inset, apexMax, ca)
     if R and (not Rt or Rt < R) then Rt = R end
     crn.Rt = Rt
   end
-  local tw = nil
+  local tw, sharedExit
   if kMax and (not Rt or 1 / Rt > kMax * (1 + 1e-6)) then
     local Rk = 1 / kMax
     local Lk = Rk * tanh
     if not (open2 and Lk - e2 > k2) then
       local ok = Rk <= rHi
+      -- (q88) A shallow node can belong to a downstream corner candidate
+      -- that produces no arc. Its half of the straight exit is then free
+      -- for a wide, ground-probed arc. Keep the tangent on the measured leg.
+      if not ok and used[j1] and Rk >= rLo and Rk <= 1000 and Lk <= min(inMax, e2 + k2) then
+        if freeExit == j1 then ok = true else sharedExit = j1 end
+      end
       tw = {k = Rt and 1 / Rt or math.huge, kMax = kMax, vx = crn.vx, vy = crn.vy, sg = cl.sg, c = c, R = Rk, hw = hwMin,
         cNeed = ok and apexOffset(src, crn, Rk) or math.huge, d1x = d1x, d1y = d1y, d2x = d2x, d2y = d2y}
       -- the road arc's start (the corner node where it has none): a stop
@@ -716,13 +727,13 @@ local function cornerOf(src, cum, tau, used, cl, inset, apexMax, ca)
       crn.turn = tw
     end
   end
-  if not R then return nil, tw end
+  if not R then return nil, tw, sharedExit end
   local L = R * tanh
   -- the window ends before the arc does: left as it is (the next window has it)
-  if open2 and L - e2 > k2 then return nil, tw end
+  if open2 and L - e2 > k2 then return nil, tw, sharedExit end
   crn.R, crn.L = R, L
   crn.lam1, crn.lam2 = cum[f] - (L - e1), cum[l] + (L - e2)
-  return crn, tw
+  return crn, tw, sharedExit
 end
 
 
@@ -732,16 +743,29 @@ end
 -- neighbours' corners, half legs), in route order without overlaps.
 local function cornerList(src, cum, tau, inset, apexMax, ca)
   local cls, used = cornerClusters(cum, tau, #src)
-  local list, lastLam, turns = {}, -math.huge, {}
-  for _, cl in ipairs(cls) do
-    local crn, tw = cornerOf(src, cum, tau, used, cl, inset, apexMax, ca)
+  local function buildCorner(cl, freeExit)
+    local crn, tw, sharedExit = cornerOf(src, cum, tau, used, cl, inset, apexMax, ca, freeExit)
     if not crn and cl.l > cl.f then
       local sh = cl.seed
       for i = cl.f, cl.l do if abs(tau[i]) > abs(tau[sh]) then sh = i end end
-      local tw2
-      crn, tw2 = cornerOf(src, cum, tau, used, {f = sh, l = sh, sg = cl.sg}, inset, apexMax, ca)
-      tw = tw2 or tw
+      local tw2, exit2
+      crn, tw2, exit2 = cornerOf(src, cum, tau, used, {f = sh, l = sh, sg = cl.sg}, inset, apexMax, ca, freeExit)
+      if tw2 then tw, sharedExit = tw2, exit2 end
     end
+    return crn, tw, sharedExit
+  end
+  -- (q88) Resolve neighbours before allowing a wide arc to use their share.
+  local arcs, records, sharedExits, unused = {}, {}, {}, {}
+  for i, cl in ipairs(cls) do
+    local crn, tw, sharedExit = buildCorner(cl)
+    arcs[i], records[i], sharedExits[i] = crn, tw, sharedExit
+    if not crn and not tw then unused[cl.f] = true end
+  end
+  local list, lastLam, turns = {}, -math.huge, {}
+  for i, cl in ipairs(cls) do
+    local crn, tw = arcs[i], records[i]
+    local exit = sharedExits[i]
+    if exit and unused[exit] then crn, tw = buildCorner(cl, exit) end
     if tw then turns[#turns + 1] = tw end
     if crn and crn.lam1 >= lastLam then
       list[#list + 1] = crn
@@ -992,7 +1016,9 @@ end
 -- road's hw is not carried across the split onto the other road (BOUND_SLOPE
 -- still tapers the bounds into it), and a split node never widens the hw
 -- of its segments (a junction node's large radius is the junction: the
--- segment's other end where narrower). A function of the route's nodes
+-- segment's other end where narrower). A minor junction is no split (q114,
+-- window flares: a side road narrower than the road driven leaves the line as
+-- without it). A function of the route's nodes
 -- only: path.build and the edge probe (its own resampling of the same
 -- nodes) mark the same legs. Samples get leg (an index, the same on one
 -- leg), hwN (the hw for the narrowing where it is less than hw), cnr (true
@@ -1028,7 +1054,7 @@ function M.widthMarks(src)
     end
   end
   for j = 2, m - 1 do
-    if src[j].junction == true and not isBar[j] then
+    if not isBar[j] and WIN.flares(src, j) then
       isBar[j] = true
       bars[#bars + 1] = cum[j]
     end

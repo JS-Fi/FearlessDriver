@@ -104,7 +104,9 @@
 --     launch's lesson into profileGear.launch[surf] = {g, n launches}: a
 --     traction control share over LAUNCH_SPIN moves the gear up (at most
 --     LAUNCH_MAX), one under LAUNCH_SMOOTH back down (not under the
---     surface's default). fearless/profile validates the field.
+--     surface's default; a gear under the default stays). fearless/profile validates the field.
+--     M.launchStuck(profileGear, surf, mu, maxGear) -> g: the lesson of a start that did not
+--     move the car (throttle up, no wheelspin): one gear lower, down to 1st, also under the default.
 --   * M.startGear(s, k, v) -> g: the M3 start gear (plan 3.8): the lowest
 --     gear whose over-rev speed (UP_CAP * maxRPM / (k * ratio)) is at least
 --     START_MARGIN * v, else the highest. k = rpm per (m/s * ratio) (s.k of
@@ -445,6 +447,14 @@ function M.launchGear(profileGear, surf, mu, maxGear)
   return g
 end
 
+local function setLaunch(profileGear, surf, g)
+  if type(profileGear.launch) ~= "table" then profileGear.launch = {} end
+  local old = entry(profileGear, surf)
+  local n = old and isFinite(old.n) and old.n >= 0 and old.n or 0
+  profileGear.launch[surf] = {g = g, n = min(n + 1, M.LAUNCH_N_MAX)}
+  return g
+end
+
 function M.launchLearn(profileGear, surf, tcsShare, mu, maxGear)
   local g = M.launchGear(profileGear, surf, mu, maxGear)
   if type(profileGear) ~= "table" or type(surf) ~= "string" or not isFinite(tcsShare) then return g end
@@ -454,13 +464,18 @@ function M.launchLearn(profileGear, surf, tcsShare, mu, maxGear)
   if tcsShare > M.LAUNCH_SPIN then
     g = min(g + 1, top)
   elseif tcsShare < M.LAUNCH_SMOOTH then
-    g = max(g - 1, low)
+    -- never up: a lesson of a start that did not move (launchStuck) can sit under the default
+    g = min(g, max(g - 1, low))
   end
-  if type(profileGear.launch) ~= "table" then profileGear.launch = {} end
-  local old = entry(profileGear, surf)
-  local n = old and isFinite(old.n) and old.n >= 0 and old.n or 0
-  profileGear.launch[surf] = {g = g, n = min(n + 1, M.LAUNCH_N_MAX)}
-  return g
+  return setLaunch(profileGear, surf, g)
+end
+
+-- A start that did not move the car (throttle up, no wheelspin, a slope or a soft ground): one gear
+-- lower on this surface, down to 1st. Returns the gear to start in.
+function M.launchStuck(profileGear, surf, mu, maxGear)
+  local g = max(M.launchGear(profileGear, surf, mu, maxGear) - 1, 1)
+  if type(profileGear) ~= "table" or type(surf) ~= "string" then return g end
+  return setLaunch(profileGear, surf, g)
 end
 
 function M.startGear(s, k, v)

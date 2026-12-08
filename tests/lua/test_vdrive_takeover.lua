@@ -927,6 +927,28 @@ T.test("no takeover: AI writes, Fearless Driver's own writes and sub-threshold l
   T.eq(#msgsOf(ctx, "stopped"), 0, "run not stopped")
 end)
 
+-- q99: the game's postCrashBrake presses the parking brake after a crash
+
+T.test("no takeover: the game's crash brake (q99); a pad handbrake still takes over", function()
+  local ctx = driving()
+  local game = ctx.game
+  game.electrics.values.postCrashBrakeTriggered = 1
+  step(ctx, {beforeInput = function(g) g.venv.input.event("parkingbrake", 1, KBD) end})
+  steps(ctx, 3)
+  T.eq(#msgsOf(ctx, "override"), 0, "crash brake is no override")
+  T.ok(game.venv.ai.isDriving(), "the run goes on")
+  step(ctx, {beforeInput = function(g) g.venv.input.event("parkingbrake", 1, PAD) end})
+  steps(ctx, 3)
+  T.eq(#msgsOf(ctx, "override"), 1, "a pad's handbrake takes over")
+end)
+
+T.test("takeover: a bare handbrake event without the crash brake's flag still takes over (q99)", function()
+  local ctx = driving()
+  step(ctx, {beforeInput = function(g) g.venv.input.event("parkingbrake", 1, KBD) end})
+  steps(ctx, 3)
+  T.eq(#msgsOf(ctx, "override"), 1, "override")
+end)
+
 -- 4/5.1. The ended run's commands are stale ---------------------------------------------
 
 T.test("after the override the run is over: its commands are ignored", function()

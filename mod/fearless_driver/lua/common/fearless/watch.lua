@@ -111,7 +111,7 @@ local RS = require("fearless/reserve")
 local LANES = require("fearless/lanes")
 local CN = require("fearless/cons")
 
-local abs, huge, min, max, cos, sin = math.abs, math.huge, math.min, math.max, math.cos, math.sin
+local huge, min, max, cos, sin = math.huge, math.min, math.max, math.cos, math.sin
 
 W.PATH_HW, W.CORRIDOR, W.CORRIDOR_Z = 3, 0.75, 0.35 -- fearless_vown PATH_HW, PATH_CORRIDOR(_Z)
 W.LIMIT_K = 0.6 * 0.95 * 9.81 -- fearless_vown EST_SHARE * MU_GAME * GRAVITY (times the surface's mu)
@@ -139,14 +139,9 @@ function W.path(flat, lanes, rhd, junctions)
   path.srcPts, path.rhd, path.laneKnown = pts, rhd == true, false
   for _, q in ipairs(pts) do
     if finite(q.lf) then path.laneKnown = true end
-    -- the samples near a junction point carry its mark (fearless_vown VEH.junctions)
-    if q.junction and finite(q.x) and finite(q.y) then
-      local s = P.project(path, q.x, q.y, nil, q.z).s
-      for _, p in ipairs(path.pts) do
-        if abs(p.s - s) <= W.JUNCTION_R then p.junction = true end
-      end
-    end
   end
+  -- the samples near a main crossing carry its mark (fearless_vown VEH.junctions)
+  WIN.markCrossings(path, pts, W.JUNCTION_R, P.project)
   return path
 end
 
@@ -367,7 +362,7 @@ end
 -- (dRet: the horizon "sret" branch's return distance, with bound = passReach; 0.4.7 pass-047 5)
 -- (gapId, gapWhy, gaps, dFront, dRear, nb, gapRef, queue: fearless/pass gapInfo and the bold need, 0.4.7 pass-047 3)
 local PLAN_KEYS = {"mode", "dPass", "tPass", "need", "needSpawn", "np", "vWish", "vL", "gap", "sub", "bound", "dRet",
-  "gapId", "gapWhy", "gaps", "dFront", "dRear", "nb", "gapRef", "queue"}
+  "gapId", "gapWhy", "gaps", "dFront", "dRear", "nb", "gapRef", "queue", "jleg", "jown"}
 
 local function copyPlan(out, src)
   for _, key in ipairs(PLAN_KEYS) do

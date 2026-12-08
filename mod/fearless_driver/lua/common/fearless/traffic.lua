@@ -87,7 +87,15 @@ M.PARK_STILL_S = 5      -- s standing still: parked without isParked
 -- (0.4.8 fix B, F4) s: a respawned track (gen > 1) whose samples all read under SLOW_V is "speed unknown" (tr.vUnk) this long
 -- after its first fix: pooled traffic respawns a car with v 0 on its first samples (29.11.: 26192 at 396.07 read
 -- 0 then 15 m/s), so no stillness, no "stopped" class and no slowFor before a sample this late confirms it
-M.VUNK_S = 0.5
+M.VUNK_S = 0.9
+-- (q126) The PC logs of 7.12. (43 of 193 leads first seen over 120 m away): a respawned car's velocity is its old one for
+-- a sample or two (from behind us, so often the other way), then 0 rising to ~9 m/s over 0.6-0.8 s, then it is set to its
+-- driving speed at once (10-26 m/s). Read as it was, the own car braked at full for a standing car or took a motorway
+-- for two-way. A jumped track with a measured heading and less than SPAWN_KNOWN along it drives SPAWN_V along it and
+-- is tr.vUnk, until the velocity is settled (a step up of SPAWN_STEP, or SPAWN_KNOWN from SPAWN_OLD_S on) or VUNK_S
+M.SPAWN_V, M.SPAWN_STEP, M.SPAWN_KNOWN, M.SPAWN_OLD_S = 15, 7, 10, 0.15
+M.SPAWN_MIN = 100 -- m: only this far from the own car (the game respawns at 140-400 m); nearer the sample stands
+M.SPAWN_SLOW_S = 3 -- s: ... and slows from that set speed to the road's for this long (fearless_vown leadBraking)
 M.PARK_EDGE = 0.6       -- m: a parked car's outer side is this near the road edge (a car in its lane centre is not)
 M.OMEGA_MAX = 0.5       -- rad/s: the most yaw rate a prediction turns at ...
 M.OMEGA_T = 3           -- s: ... and for at most this long
@@ -164,17 +172,19 @@ function M.track(T, list, now, opts)
       local hx, hy = xyz(e.dir)
       local tr = T.tracks[id]
       local dt = tr and now - tr.t or 0
+      local jump = false
       if tr and dt > 0 then
         local px, py, pz = tr.x + tr.vx * dt, tr.y + tr.vy * dt, tr.z + tr.vz * dt
         local jx, jy, jz = x - px, y - py, z - pz
-        if sqrt(jx * jx + jy * jy + jz * jz) > M.JUMP_M then tr = nil end
+        if sqrt(jx * jx + jy * jy + jz * jz) > M.JUMP_M then tr, jump = nil, true end
       elseif tr then
         dt = 0
       end
       if not tr then
         local gen = (T.gens[id] or 0) + 1
         T.gens[id] = gen
-        tr = {id = id, gen = gen, first = now, stillFor = 0, slowFor = 0, omega = 0}
+        tr = {id = id, gen = gen, first = now, stillFor = 0, slowFor = 0, omega = 0,
+          spawn = (jump or gen > 1) and {} or nil} -- (gen > 1: back after a loss, maybe elsewhere)
         T.tracks[id] = tr
         dt = 0
       end
@@ -187,6 +197,20 @@ function M.track(T, list, now, opts)
         tr.velBad, tr.velOk = nil, true
       end
       local speed = sqrt(vx * vx + vy * vy)
+      local sp, guess = tr.spawn, false
+      if sp and sp.guess then tr.accel, tr.speed = 0, nil end -- (no rate from a guessed speed)
+      if sp and not sp.known and now - tr.first < M.VUNK_S and hx and hx * hx + hy * hy > 1e-6 then
+        local l = sqrt(hx * hx + hy * hy)
+        local raw = bad and 0 or (vx * hx + vy * hy) / l
+        sp.known = not bad and (sp.raw and raw - sp.raw >= M.SPAWN_STEP and raw >= M.SLOW_V
+          or raw >= M.SPAWN_KNOWN and now - tr.first >= M.SPAWN_OLD_S) or nil
+        local eg = T.egoPose
+        guess = not sp.known and raw < M.SPAWN_KNOWN and type(eg) == "table" and finite(eg.x) and finite(eg.y)
+          and (x - eg.x) ^ 2 + (y - eg.y) ^ 2 > M.SPAWN_MIN * M.SPAWN_MIN
+        sp.raw = raw
+        if guess then vx, vy, vz, speed = hx / l * M.SPAWN_V, hy / l * M.SPAWN_V, 0, M.SPAWN_V end
+      end
+      if sp then sp.guess = guess end
       local byaw = nil
       if hx and (hx * hx + hy * hy) > 1e-6 then byaw = atan2(hy, hx) elseif speed >= M.HEAD_V then byaw = atan2(vy, vx) end
       -- (no heading measured now: the last one, or 0 on a track that never
@@ -200,7 +224,8 @@ function M.track(T, list, now, opts)
       -- (0.4.8 fix B, F4) a new track's slow first samples: the speed unknown until VUNK_S or a faster sample
       -- (a respawn: the track restarted, gen > 1, after a jump or a loss; never a rejected velocity, velBad's own)
       if dt == 0 and tr.first == now then tr.vUnk = (tr.gen > 1 and not bad and speed < M.SLOW_V) or nil end
-      if tr.vUnk and (speed >= M.SLOW_V or now - tr.first >= M.VUNK_S) then tr.vUnk, dt = nil, 0 end
+      if guess then tr.vUnk = true
+      elseif tr.vUnk and (speed >= M.SLOW_V or now - tr.first >= M.VUNK_S) then tr.vUnk, dt = nil, 0 end
       if (bad and not tr.velOk) or tr.vUnk then -- (an unknown speed: no stillness either way)
       elseif speed < M.STILL_V then tr.stillFor = tr.stillFor + dt else tr.stillFor = 0 end
       if (bad and not tr.velOk) or tr.vUnk then
@@ -228,7 +253,15 @@ function M.track(T, list, now, opts)
     if not keep and now - tr.t > M.LOST_S then T.tracks[id] = nil end
     -- (0.4.8 fix D, M4) vUnk ends by the clock VUNK_S after the first fix, also on a retained track with no new
     -- sample (its last speed then stands: a really standing car is stopped from now on)
-    if tr.vUnk and now - tr.first >= M.VUNK_S then tr.vUnk = nil end
+    if tr.vUnk and now - tr.first >= M.VUNK_S then
+      tr.vUnk = nil
+      local sp = tr.spawn
+      if sp and sp.guess then -- (q126: its guessed speed ends as well)
+        sp.guess = false
+        tr.vx, tr.vy, tr.vz, tr.speed = cos(tr.byaw) * sp.raw, sin(tr.byaw) * sp.raw, 0, abs(sp.raw)
+        tr.myaw = sp.raw <= -M.HEAD_V and wrap(tr.byaw + pi) or tr.byaw
+      end
+    end
   end
   return T
 end

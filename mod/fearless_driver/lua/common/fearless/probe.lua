@@ -90,6 +90,11 @@ M.SWEPT_SPACING = 0.5   -- m: the widest spacing of a swept probe's lines (newGr
 -- between the downward rays and under the scan's lowest ray (HEIGHTS[1])
 -- cuts a chord (0.4.5 PF fix 2: a 14 cm x 10 cm kerb on the tyre track).
 M.KERB_H = 0.1
+local CRAWL_STEP, CRAWL_SLOPE = 0.16, 0.20 -- (q107) m, rise per metre
+-- (q107) The crawl's obstacle scan: short chords (a 5 m one cuts 0.7 m
+-- inside an R 4.3 m arc) over each side's own swept width. Below the lowest
+-- height the kerb chords over the measured ground look.
+local CRAWL_CHUNK, CRAWL_HEIGHTS = 1, {0.35, 0.7, 1.2}
 
 local TAIL = 0.002      -- m added to a ray: an endpoint hit differs from no hit
 local EPS = 1e-9
@@ -637,6 +642,16 @@ end
 -- along the line (the line's z, a chord between sparse window nodes, lies
 -- up to ~0.45 m off a rolling road between them), not only at its ends; a
 -- swept probe keeps the ends. Returns nil for bad input.
+-- (q107) Package 2: for each fit result, give its points nav z and set
+-- bl/br to turnEnv's eL/eR + 0.15 m (absolute distances from the line).
+-- Set sl/sr to the full survey distances minus halfWidth, with survey
+-- distances >= bl/br. Call groundProbe(runId, key, line,
+-- {swept = 0, kerb = true, scanSwept = true, crawl = true}) and forward
+-- crawl in vobstacle.groundProbe's opts to newGround. Poll groundResult
+-- before trying another candidate. For the approach turn, also set bl/br
+-- from the body envelope before widening sl/sr, keep the full widths in
+-- r.bands, and omit crawl. Direct callers use newGround(line, halfWidth,
+-- opts), then stepGround(gp, cast, budget) and groundResult(gp).
 function M.newGround(line, halfWidth, opts)
   opts = opts or {}
   if type(line) ~= "table" or not (finite(halfWidth) and halfWidth > 0) then return nil end
@@ -661,6 +676,11 @@ function M.newGround(line, halfWidth, opts)
     local p = src[i]
     if not (finite(p.sl) and p.sl >= 0 and finite(p.sr) and p.sr >= 0) then own = false break end
   end
+  -- (q107) A complete pair of body limits on every point enables the split.
+  local body = opts.swept ~= nil
+  for _, p in ipairs(src) do
+    if not (finite(p.bl) and p.bl > 0 and finite(p.br) and p.br > 0) then body = false break end
+  end
   local total = cum[#src]
   local n = max(1, ceil(total / M.GROUND_STEP - 1e-9))
   local step = total / n
@@ -675,6 +695,10 @@ function M.newGround(line, halfWidth, opts)
     if own then
       pts[k + 1].wl = halfWidth + a.sl + (b.sl - a.sl) * t
       pts[k + 1].wr = halfWidth + a.sr + (b.sr - a.sr) * t
+    end
+    if body then
+      pts[k + 1].bl = a.bl + (b.bl - a.bl) * t
+      pts[k + 1].br = a.br + (b.br - a.br) * t
     end
   end
   for i = 1, #pts do
@@ -695,14 +719,40 @@ function M.newGround(line, halfWidth, opts)
       wl, wr = 0, 0
       for _, p in ipairs(pts) do wl, wr = max(wl, p.wl), max(wr, p.wr) end
     end
-    local m = ceil((wl + wr) / M.SWEPT_SPACING - 1e-9)
-    offs = {}
-    for k = 0, m do offs[k + 1] = -wl + (wl + wr) * k / m end
-    -- (per sample: the same lines, spread over that sample's width)
-    if own then
+    if body then
+      -- (q107) Anchor lines on both body edges. Keep each band's line count
+      -- fixed so longitudinal pairs follow the same band as the widths vary.
+      local left, inside, right = 0, 0, 0
       for _, p in ipairs(pts) do
-        p.offs = {}
-        for k = 0, m do p.offs[k + 1] = -p.wl + (p.wl + p.wr) * k / m end
+        p.wl, p.wr = max(p.wl or wl, p.bl), max(p.wr or wr, p.br)
+        left = max(left, p.wl - p.bl)
+        inside = max(inside, p.bl + p.br)
+        right = max(right, p.wr - p.br)
+      end
+      left = ceil(left / M.SWEPT_SPACING - EPS)
+      inside = max(1, ceil(inside / M.SWEPT_SPACING - EPS))
+      right = ceil(right / M.SWEPT_SPACING - EPS)
+      for _, p in ipairs(pts) do
+        local row = {}
+        for k = 0, left - 1 do row[#row + 1] = -p.wl + (p.wl - p.bl) * k / left end
+        row[#row + 1] = -p.bl
+        for k = 1, inside - 1 do row[#row + 1] = -p.bl + (p.bl + p.br) * k / inside end
+        row[#row + 1] = p.br
+        for k = 1, right do row[#row + 1] = p.br + (p.wr - p.br) * k / right end
+        p.offs = row
+        p.firstBody, p.lastBody = left + 1, left + inside + 1
+      end
+      offs = pts[1].offs
+    else
+      local m = ceil((wl + wr) / M.SWEPT_SPACING - 1e-9)
+      offs = {}
+      for k = 0, m do offs[k + 1] = -wl + (wl + wr) * k / m end
+      -- (per sample: the same lines, spread over that sample's width)
+      if own then
+        for _, p in ipairs(pts) do
+          p.offs = {}
+          for k = 0, m do p.offs[k + 1] = -p.wl + (p.wl + p.wr) * k / m end
+        end
       end
     end
   end
@@ -722,7 +772,8 @@ function M.newGround(line, halfWidth, opts)
   end
   return {state = "probing", phase = "ref", pts = pts, length = total, step = step, half = halfWidth,
     i = 1, rays = 0, lanes = lanes, rng = opts.rng, surface = {}, scanFrom = 0, offs = offs,
-    kerb = offs ~= nil and opts.kerb == true, scanSwept = own and opts.scanSwept,
+    kerb = offs ~= nil and opts.kerb == true, scanSwept = (own or body) and opts.scanSwept,
+    crawl = offs ~= nil and opts.crawl == true or nil, -- (q107)
     refs = refs, refAt = refAt, refS = {}, refC = {}, rj = 1}
 end
 
@@ -733,8 +784,13 @@ local function reject(gp, reason, at)
   gp.state, gp.phase, gp.ok, gp.reason, gp.at = "done", "done", false, reason, at
 end
 
-local function failAt(p, k, dz, d, zRef)
-  return {s = p.s, k = k, dz = dz[k], d = d, zRef = zRef}
+local function failAt(p, k, dz, d, zRef, kind, off)
+  local at = {s = p.s, k = k, dz = dz[k], d = d, zRef = zRef}
+  if off then -- (q107) Swept probe diagnostics for the body/crawl options.
+    at.off, at.bodyLimit, at.dzRow = off, off < 0 and p.bl or p.br, dz
+    at.x, at.y, at.kind = p.x + off * p.ty, p.y - off * p.tx, kind
+  end
+  return at
 end
 
 -- The road reference height under sample p: the line's z plus the ground
@@ -769,38 +825,50 @@ local function sampleSwept(gp, cast)
   local p = gp.pts[gp.i]
   local offs = p.offs or gp.offs
   local m = #offs
+  local first, last = p.firstBody or 1, p.lastBody or m -- (q107)
+  local maxStep = gp.crawl and CRAWL_STEP or M.MAX_STEP
+  local maxSlope = gp.crawl and CRAWL_SLOPE or M.MAX_SLOPE
   local zRef = refZ(gp, p)
   local dz = {}
+  local function fail(reason, k, d, kind)
+    reject(gp, reason, failAt(p, k, dz, d, zRef, kind, (p.bl or gp.crawl) and offs[k] or nil))
+  end
   for k = 1, m do
     local g = ground(cast, p.x + offs[k] * p.ty, p.y - offs[k] * p.tx, p.z)
     if not g then
-      reject(gp, "no_ground")
+      if p.bl or gp.crawl then fail("no_ground", k) else reject(gp, "no_ground") end
       return k
     end
     dz[k] = g - zRef
   end
   for k = 1, m do
-    if abs(dz[k]) > M.dzMax(offs[k]) then reject(gp, "height", failAt(p, k, dz, dz[k], zRef)) return m end
+    if abs(dz[k]) > M.dzMax(offs[k]) then fail("height", k, dz[k]) return m end
   end
   local p1, p2 = gp.dz1, gp.dz2
   for k = 1, m do
-    if p1 and abs(dz[k] - p1[k]) > M.MAX_STEP then
-      reject(gp, "step", failAt(p, k, dz, dz[k] - p1[k], zRef))
+    -- (q107) Outside the body, tolerate lips but still reject a sudden
+    -- drop or rise beyond the centre's absolute height allowance.
+    local along = k >= first and k <= last and maxStep or M.MAX_DZ
+    local across = k >= first and k < last and maxStep or M.MAX_DZ
+    if p1 and abs(dz[k] - p1[k]) > along then
+      fail("step", k, dz[k] - p1[k], "along")
       return m
     end
-    if k < m and abs(dz[k + 1] - dz[k]) > M.MAX_STEP then
-      reject(gp, "step", failAt(p, k, dz, dz[k + 1] - dz[k], zRef))
+    if k < m and abs(dz[k + 1] - dz[k]) > across then
+      fail("step", k, dz[k + 1] - dz[k], "across")
       return m
     end
   end
   if p2 then
-    local rise = M.MAX_SLOPE * 2 * M.GROUND_STEP
-    for k = 1, m do
-      if abs(dz[k] - p2[k]) > rise then reject(gp, "slope", failAt(p, k, dz, dz[k] - p2[k], zRef)) return m end
+    local rise = maxSlope * 2 * M.GROUND_STEP
+    for k = first, last do
+      if abs(dz[k] - p2[k]) > rise then fail("slope", k, dz[k] - p2[k], "along") return m end
     end
   end
-  if abs(dz[1] - dz[m]) > M.MAX_SLOPE * (offs[m] - offs[1]) then
-    reject(gp, "slope", failAt(p, 1, dz, dz[1] - dz[m], zRef))
+  local crossRise = maxSlope * (offs[last] - offs[first])
+  if gp.crawl then crossRise = max(crossRise, maxStep) end
+  if abs(dz[first] - dz[last]) > crossRise then
+    fail("slope", first, dz[first] - dz[last], "across")
     return m
   end
   if not gp.kerb then
@@ -812,21 +880,27 @@ local function sampleSwept(gp, cast)
   -- (<= 8 cm both across and along: ~5 x the lines and ~6 x the samples),
   -- and they follow the measured ground, so a slope or camber within the
   -- limits never cuts them.
-  local gs, rays, hk = {}, m, M.KERB_H
+  local gs, rays, hk = {}, m, gp.crawl and CRAWL_STEP or M.KERB_H
   for k = 1, m do
     gs[k] = {x = p.x + offs[k] * p.ty, y = p.y - offs[k] * p.tx, z = zRef + dz[k] + hk}
   end
-  for k = 1, m - 1 do
+  for k = first, last - 1 do
     local a, b = gs[k], gs[k + 1]
     rays = rays + 1
-    if segment(cast, a.x, a.y, a.z, b.x, b.y, b.z) then reject(gp, "kerb") return rays end
+    if segment(cast, a.x, a.y, a.z, b.x, b.y, b.z) then
+      if p.bl or gp.crawl then fail("kerb", k, nil, "across") else reject(gp, "kerb") end
+      return rays
+    end
   end
   local prev = gp.gs1
   if prev then
-    for k = 1, m do
+    for k = first, last do
       local a, b = prev[k], gs[k]
       rays = rays + 1
-      if segment(cast, a.x, a.y, a.z, b.x, b.y, b.z) then reject(gp, "kerb") return rays end
+      if segment(cast, a.x, a.y, a.z, b.x, b.y, b.z) then
+        if p.bl or gp.crawl then fail("kerb", k, nil, "along") else reject(gp, "kerb") end
+        return rays
+      end
     end
   end
   gp.dz2, gp.dz1, gp.gs1 = p1, dz, gs
@@ -920,13 +994,22 @@ local function groundStep(gp, cast)
     return rays
   elseif gp.phase == "scan" then
     local from = gp.scanFrom
-    local to = min(gp.length, from + M.SCAN_CHUNK)
+    local crawl = gp.crawl and gp.scanSwept
+    local chunk = crawl and CRAWL_CHUNK or M.SCAN_CHUNK
+    local to = min(gp.length, from + chunk)
     if to - from <= 1e-6 then
       gp.state, gp.phase, gp.ok = "done", "done", true
       return 0
     end
-    local margin, lanes = M.SCAN_MARGIN, gp.lanes
-    if gp.scanSwept then
+    local margin, lanes, half, centre = M.SCAN_MARGIN, gp.lanes, gp.half, 0
+    if crawl then
+      local wl, wr = 0, 0
+      for i = max(1, floor(from / gp.step) + 1), min(#gp.pts, ceil(to / gp.step) + 1) do
+        wl, wr = max(wl, gp.pts[i].wl), max(wr, gp.pts[i].wr)
+      end
+      margin, half, centre = 0, (wl + wr) / 2, (wr - wl) / 2
+      lanes = ceil(2 * half / M.SPACING - 1e-9)
+    elseif gp.scanSwept then
       -- Include the yawed body's swept width in the static obstacle scan.
       for i = max(1, floor(from / gp.step) + 1), min(#gp.pts, ceil(to / gp.step) + 1) do
         local p = gp.pts[i]
@@ -935,8 +1018,8 @@ local function groundStep(gp, cast)
       lanes = ceil(2 * (gp.half + margin) / M.SPACING - 1e-9)
     end
     local hits, stats = O.scan(function(s) return lineAt(gp, s) end, from, to, cast,
-      {chunk = M.SCAN_CHUNK, phase = 0, lanes = lanes, heights = M.HEIGHTS, halfWidth = gp.half,
-        margin = margin, latCenter = 0, surface = gp.surface, rng = gp.rng})
+      {chunk = chunk, phase = 0, lanes = lanes, heights = crawl and CRAWL_HEIGHTS or M.HEIGHTS, halfWidth = half,
+        margin = margin, latCenter = centre, surface = gp.surface, rng = gp.rng})
     gp.scanFrom = to
     if #hits > 0 then
       gp.hits = hits
@@ -968,7 +1051,9 @@ function M.groundResult(gp)
   end
   return {state = "done", ok = gp.ok == true, reason = gp.reason, rays = gp.rays,
     hit = hit and {s = hit.s, lat = hit.lat, h = hit.h} or nil,
-    at = at and {s = at.s, k = at.k, dz = at.dz, d = at.d, zRef = at.zRef, len = gp.length} or nil}
+    -- (q107) Keep the swept probe's optional body/crawl failure details.
+    at = at and {s = at.s, k = at.k, dz = at.dz, d = at.d, zRef = at.zRef, len = gp.length,
+      off = at.off, bodyLimit = at.bodyLimit, dzRow = at.dzRow, x = at.x, y = at.y, kind = at.kind} or nil}
 end
 
 return M

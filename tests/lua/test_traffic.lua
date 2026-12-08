@@ -132,11 +132,33 @@ T.test("traffic: a respawn's first sample v 0 is speed unknown, not stopped; a s
   T.eq(S.tracks.still.vUnk, true, "still unknown at 0.1 s")
   T.eq(S.tracks.still.slowFor, 0, "no slowFor while unknown")
   run(S, list(0.3), 0.3, C)
+  run(S, list(0.6), 0.6, C)
   run(S, list(TR.VUNK_S), TR.VUNK_S, C)
   T.eq(S.tracks.still.vUnk, nil, "its sample VUNK_S after the first: known")
   T.eq(S.tracks.still.class, "stopped", "a really standing car: stopped")
-  run(S, list(0.6), 0.6, C)
+  run(S, list(TR.VUNK_S + 0.1), TR.VUNK_S + 0.1, C)
   T.ok(S.tracks.still.stillFor > 0 and S.tracks.still.slowFor > 0, "standing grows from then")
+end)
+
+-- (q126) The PC logs of 7.12.: a car respawned ~200 m ahead reads its old velocity (from behind us, the other way), then
+-- 0 rising to 9 m/s over 0.7 s, then its driving speed. It counts as driving along its heading all that time.
+T.test("traffic: a far respawn with a stale velocity and then 0 drives along its heading until its speed is set", function()
+  local C = straight()
+  local S = TR.new({})
+  local up = {hx = 0, hy = 1}
+  run(S, {car("a", 1.75, -190, 0, -25, {hx = 0, hy = -1}), car("b", 1.75, -190, 0, 14, up)}, -0.1, C)
+  for _, q in ipairs({{0, -25, 14}, {0.1, 0, 0}, {0.3, 1, 0}, {0.5, 5, 5}, {0.7, 9, 9}}) do
+    run(S, {car("a", 1.75, 200, 0, q[2], up), car("b", 1.75, 240, 0, q[3], up)}, q[1], C)
+    T.eq(S.tracks.a.class, "lead", "a lead, never oncoming or stopped, at " .. q[1])
+    T.near(S.tracks.a.vy, TR.SPAWN_V, 1e-6, "driving along its heading at " .. q[1])
+    T.ok(S.tracks.b.vy >= 14 - 1e-6, "the aligned old velocity, then the guess, at " .. q[1])
+    T.eq(S.tracks.a.accel, 0, "no braking read from it")
+  end
+  run(S, {car("a", 1.75, 206, 0, 26, up), car("b", 1.75, 245, 0, 0, up)}, 0.8, C)
+  T.eq(S.tracks.a.vUnk, nil, "its speed set: known")
+  T.near(S.tracks.a.vy, 26, 1e-6, "the measured speed")
+  run(S, {car("b", 1.75, 245, 0, 0, up)}, TR.VUNK_S, C)
+  T.eq(S.tracks.b.speed, 0, "one that stands is standing after VUNK_S")
 end)
 
 -- (0.4.8 fix D, M4) Codex: a retained track with no new sample stayed vUnk past VUNK_S. The clock ends it.

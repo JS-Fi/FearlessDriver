@@ -67,7 +67,7 @@
 --        opts.skip (optional): {[track id] = true} cars left out of the
 --        check (vown's release of a narrow meeting's standing counterpart,
 --        0.4.10 39c: the other cars' conflicts decide as before).
---   leadStop(T, path, ego, style, skip, hold) -> stopS, id, vL, gap, holdGap
+--   leadStop(T, path, ego, style, skip, hold) -> stopS, id, vL, gap, holdGap, D, f
 --        the following bound (10.2): the nearest lead, stopped or parked car
 --        (10.4 will pass parked ones) ahead whose body is within the driving
 --        path's corridor ((its width + ours) / 2 + style.sideGap off the
@@ -78,7 +78,11 @@
 --        (2 style.leadDecelMax) - style.minGap for the own front, as the rear
 --        axle's s, less v (REACT + style.obsDelay) (the profile does not
 --        model the delay). gap: the bumper gap along the path now.
---        ego = {s, v, dims, hint}. skip (optional, 10.4): {[track id] = true}
+--        ego = {s, v, dims, hint, leadA, followT}; leadA (optional, q116):
+--        leadDecel's for a moving lead, D the one its stop was counted with, f
+--        its hardness. followT (optional, s, q117): behind a lead not braking
+--        hard (f 0) the stop keeps WALL_K of followGap instead of minGap + v
+--        (REACT + obsDelay), blended to that at f 1. skip (optional, 10.4): {[track id] = true}
 --        of parked cars whose pass is committed (fearless/evader's list): a
 --        parked car on it is no lead (as the radar skips a committed footprint);
 --        a skipped car of another class still counts; one marked "pass"
@@ -91,13 +95,28 @@
 --        the car (|its offset| less both half widths)} for the held ids still
 --        leads by all other tests (ahead, on the path's level, not skipped),
 --        or nil without hold.
---   comfort(gap, v, vL, stopA, style, gMin) -> target or nil, gStar
+--   leadDecel(tr, leadA, style) -> D, f: the braking (m/s^2) the following
+--        grants the lead tr (q116, q117): up to LEAD_SOFT_K leadA of its own
+--        braking leadA, what the own car can do on this surface (at most
+--        style.leadDecelMax; f 0); from LEAD_HARD_K leadA, unknown or standing, or without
+--        leadA: style.leadDecelMax (f 1). Between the two 1 / D is blended, so a lead
+--        easing off does not move its stopping point metres at once.
+--   followGap(v, followT) -> m: the wanted bumper gap behind a moving lead
+--        (q117): v followT, followT within FOLLOW_T_MIN .. FOLLOW_T_MAX, at
+--        least FOLLOW_MIN. Everything that sizes the following gap uses it.
+--   comfort(gap, v, vL, stopA, style, gMin, D, followT, f) -> target or nil, gStar
 --        the comfort gap (3.6): g* = max(minGap, v headway, boundGap +
 --        style.followSlack v, gMin), boundGap = minGap + v (REACT + obsDelay) +
 --        v^2 / (2 stopA) - vL^2 / (2 leadDecelMax): leadStop's bound as a
 --        bumper gap (the profile brakes for it with stopA); while gap < 2 g*
 --        the target speed vL + COMFORT_K (gap - g*) (>= 0), else nil. gMin
 --        (optional): a larger gap wanted (vown's pass-ready gap); it only raises g*.
+--        D (optional): leadStop's for this lead, default leadDecelMax.
+--        followT, f (optional, q117; f leadStop's, default 1): g* =
+--        followGap + v^2 / (2 stopA) - vL^2 / (2 D), at least followGap,
+--        blended to the one above at f 1; the target then closes on the gap
+--        at the lead's speed, gE: vL + min(COMFORT_K x, sqrt(2 aC x)), x = gap - gE, aC =
+--        CLOSE_A, at most CLOSE_K stopA (the stop of its own keeps the room to brake in).
 local M = {}
 
 local TR = require("fearless/traffic")
@@ -112,11 +131,21 @@ M.HORIZON = 4           -- s: the default horizon (style.guardHorizon)
 M.LEAD_DT = 0.1         -- s: egoTrack's step while it follows a moving car's stop (prof.lead)
 -- (0.4.5 PD review) m/s^2: prof.lead's observed braking (lead.aL) from which its stop moves as it slows
 M.LEAD_BRAKE_A = 0.5
+-- (q116, q117, leadDecel) shares of the own braking: a lead braking less than the first is followed as close as
+-- ever (its hardest braking is no nearer for it), from the second on it is braking hard
+M.LEAD_SOFT_K, M.LEAD_HARD_K = 0.35, 0.7
+-- m/s: a lead slowing from the first speed to the second becomes a standing one gradually (q117)
+M.LEAD_CRAWL_V1, M.LEAD_CRAWL_V0 = 8, 3
+-- (q117, followGap) s, s, m: the wanted time gap's absolute range and the least gap; WALL_K: the share of the gap
+-- the lead's stopping point keeps (the rest is the comfort target's room before that stop binds: the stop stands
+-- still between two observations, ~0.1 s of travel)
+M.FOLLOW_T_MIN, M.FOLLOW_T_MAX, M.FOLLOW_MIN, M.WALL_K = 0.3, 1.2, 5, 0.5
 -- m/s^2: the braking the reach of a new track's unknown speed is judged with (leadStop, 0.4.8 fix B F4)
 M.UNK_A = 6
 -- (0.4.5 PD review) a prof.lead slower than this share of the own speed is its fixed stop now (ea147eb's)
 M.LEAD_SLOW_K = 0.5
 M.COMFORT_K = 0.3       -- 1/s: the comfort target's gain on the gap error (plan 3.6)
+M.CLOSE_A, M.CLOSE_K = 2.5, 0.4 -- m/s^2, share of stopA: the braking the approach to a moving lead is planned with (q117)
 M.LEAD_DZ = 3           -- m: a car farther above or below the path is on another level
 -- (0.4.4 P7) m: the lateral clearance (the offset less both half widths)
 -- between the planned line and a held lead that counts as another lane
@@ -823,6 +852,20 @@ end
 local LEADS = {lead = true, stopped = true, parked = true}
 local LEAD_COS = cos(math.rad(TR.LEAD_DEG))
 
+function M.leadDecel(tr, leadA, style)
+  local Dmax = style and style.leadDecelMax or 10
+  if not finite(leadA) or tr.class ~= "lead" or tr.vUnk or tr.velBad or not finite(tr.accel) then return Dmax, 1 end
+  leadA = max(leadA, M.MIN_A)
+  local D = min(Dmax, leadA)
+  local f = max(0, min(1, max((-tr.accel / leadA - M.LEAD_SOFT_K) / (M.LEAD_HARD_K - M.LEAD_SOFT_K),
+    finite(tr.speed) and (M.LEAD_CRAWL_V1 - tr.speed) / (M.LEAD_CRAWL_V1 - M.LEAD_CRAWL_V0) or 0)))
+  return 1 / (1 / D + (1 / Dmax - 1 / D) * f), f
+end
+
+function M.followGap(v, followT)
+  return max(M.FOLLOW_MIN, max(v or 0, 0) * max(M.FOLLOW_T_MIN, min(M.FOLLOW_T_MAX, followT)))
+end
+
 function M.leadStop(T, path, ego, style, skip, hold)
   if type(T) ~= "table" or type(T.tracks) ~= "table" or type(path) ~= "table" or type(ego) ~= "table" then
     return nil
@@ -832,11 +875,12 @@ function M.leadStop(T, path, ego, style, skip, hold)
   local front = ego.dims and finite(ego.dims.front) and ego.dims.front or 3.6
   local v = finite(ego.v) and max(ego.v, 0) or 0
   local egoFront = ego.s + front
-  local Dmax = style.leadDecelMax or 10
   local minGap = style.minGap or 4
   local delay = M.REACT + (style.obsDelay or 0)
   local side = style.sideGap or 0.5
-  local bestS, bestId, bestV, bestGap
+  local bestS, bestId, bestV, bestGap, bestD, bestF
+  local keep = minGap + v * delay
+  local keepSoft = finite(ego.followT) and M.WALL_K * M.followGap(v, ego.followT) or keep
   local holdGap = type(hold) == "table" and {} or nil
   for id, tr in pairs(T.tracks) do
     -- skip[id]: true skips a parked car (a parked car's pass, 10.4), "pass"
@@ -893,14 +937,15 @@ function M.leadStop(T, path, ego, style, skip, hold)
         -- (a rejected velocity, fearless/traffic tr.velBad: its stopping point
         -- as a standing car's, never skipped; 0.4.3 5e case E, Codex 5e/5f #4)
         if tr.velBad then vL = 0 end
-        local stopS = rs + vL * vL / (2 * Dmax) - minGap - front - v * delay
+        local D, f = M.leadDecel(tr, ego.leadA, style)
+        local stopS = rs + vL * vL / (2 * D) - front - (keepSoft + (keep - keepSoft) * f)
         if not bestS or stopS < bestS then
-          bestS, bestId, bestV, bestGap = stopS, id, vL, rs - egoFront
+          bestS, bestId, bestV, bestGap, bestD, bestF = stopS, id, vL, rs - egoFront, D, f
         end
       end
     end
   end
-  return bestS, bestId, bestV, bestGap, holdGap
+  return bestS, bestId, bestV, bestGap, holdGap, bestD, bestF
 end
 
 -- (0.4.7 pass-047 5, 2) A gap return's follow target (prof.lead.slot =
@@ -941,14 +986,29 @@ function M.slotV(gap, v, vL, slot, aL)
   return min(v0, max(vL + dv, vStop)), follow
 end
 
-function M.comfort(gap, v, vL, stopA, style, gMin)
+function M.comfort(gap, v, vL, stopA, style, gMin, D, followT, f)
   style = type(style) == "table" and style or {}
   v, vL = max(v or 0, 0), max(vL or 0, 0)
   local a = finite(stopA) and max(stopA, M.MIN_A) or 7
-  local Dmax = style.leadDecelMax or 10
+  local Dmax = D or style.leadDecelMax or 10
   local minGap = style.minGap or 4
   local boundGap = minGap + v * (M.REACT + (style.obsDelay or 0)) + v * v / (2 * a) - vL * vL / (2 * Dmax)
   local g = max(minGap, v * (style.headway or 0.5), boundGap + (style.followSlack or 0) * v)
+  if finite(followT) and finite(f) and f < 1 then
+    local gT = M.followGap(v, followT)
+    local soft = max(gT, gT + v * v / (2 * a) - vL * vL / (2 * Dmax))
+    local gHard = finite(gMin) and max(g, gMin) or g -- (as the f = 1 branch: no step there)
+    f = max(f, 0)
+    g = soft + (g - soft) * f
+    if finite(gMin) then g = max(g, gMin) end
+    if not finite(gap) or gap >= 2 * g then return nil, g end
+    local gE = gT + max(0, vL * vL * (1 / (2 * a) - 1 / (2 * Dmax)))
+    if finite(gMin) then gE = max(gE, gMin) end
+    local x = gap - gE
+    local dv = M.COMFORT_K * x
+    if x > 0 then dv = min(dv, sqrt(2 * min(M.CLOSE_A, M.CLOSE_K * a) * x)) end
+    return max(0, vL + dv + (M.COMFORT_K * (gap - gHard) - dv) * f), g
+  end
   if finite(gMin) then g = max(g, gMin) end
   if not finite(gap) or gap >= 2 * g then return nil, g end
   return max(0, vL + M.COMFORT_K * (gap - g)), g

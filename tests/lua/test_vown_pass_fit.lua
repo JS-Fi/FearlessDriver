@@ -371,7 +371,8 @@ T.test("vown pass fit: (c) case A with the sight cut short, no traffic -> commit
   io.write(line("(c) unknown 5.8 m, sight " .. SIGHT .. " m, the default (bold) spawn model", r))
   T.eq(r.hit, nil, "no contact")
   T.ok(r.start ~= nil, "a pass committed: " .. skipLine(r.game, r.ev0))
-  T.eq(r.rec and r.rec.sight_by, "trust", "accepted on the respawned car's need")
+  -- (q106: the long line's need is over the respawned car's too: the bold sight takes it)
+  T.ok(r.rec and (r.rec.sight_by == "trust" or r.rec.sight_by == "bold"), "accepted on less than the classic need")
   T.ok(r.rec and r.rec.need and r.rec.need > SIGHT, "the classic need is short: " .. tostring(r.rec and r.rec.need))
   T.ok(r.start ~= nil and r.want ~= nil and r.start - r.want <= 3,
     string.format("committed within 3 s of being wanted: want %s start %s", tostring(r.want), tostring(r.start)))
@@ -388,7 +389,7 @@ end)
 -- 0.4.5 PC 3 (the customer's "yes, bolder"): the sight cut between the bold floor (needSpawn - boldSightSlack)
 -- and needSpawn, no oncoming car tracked, a good picture -> committed on the bold sight, done, no abort.
 local BOLD_SIGHT = 275
-local UNDER_SIGHT = 147
+local UNDER_SIGHT = 120 -- (q117) was 147: close following shortens the pass, the floor + hyst now dips to ~134 within 15 s
 local function aborts(r) return passes(r.game, r.ev0, "abort") end
 T.test("vown pass fit: (e) case A, the sight below needSpawn above the bold floor, no traffic -> committed (bold)",
   function()
@@ -626,4 +627,46 @@ T.test("vown pass fit: sight trust refused on a stale or failed traffic picture,
   end)
   st.traffic = saved
   if not ok then error(err, 0) end
+end)
+
+
+-- (q113) A one-way carriageway of two lanes, 7.2 m on the map, the lead in its middle: 2.65 m beside it, the
+-- pass needs ~2.85. Its asphalt reaches x 6.2 on the right and goes on to the left (the opposite carriageway).
+local function wayCase(wide)
+  local low, offs = math.huge, {}
+  local r = run({hw = 3.6, lanes = "++", offset = 0, vL = 13, maxS = 25, after = 12, onFrame = function(game, _, rr, st)
+    local g = game.genv
+    if wide and not rr.terrain then
+      rr.terrain = true
+      local tb = {getMaterialIdxWs = function(_, p) return p.x <= 6.2 and 0 or 1 end,
+        getMaterial = function(_, i) return {getGroundmodelName = function() return i == 0 and "ASPHALT" or "GRASS" end} end}
+      rawset(g, "scenetree", {findClassObjects = function() return {"tb"} end, findObject = function() return tb end})
+      rawset(g, "core_terrain", {getTerrainHeight = function() return 0 end})
+      g.be.getSurfaceHeightBelow = function() return 0 end
+      local W, gp = require("fake_world"), {}
+      g.map.getGraphpath = function() return gp end
+      g.map.findClosestRoad = function(p) return W.findBestRoad(game, p, W.vec3(0, 1, 0)) end
+    end
+    low = min(low, game.car.x)
+    if st and not st.pass and game.t - rr.t0 < 2 then offs[#offs + 1] = game.car.x end
+    rr.xMax = max(rr.xMax or -99, game.car.x)
+  end})
+  r.low, r.x0 = low, offs[#offs]
+  return r
+end
+
+T.test("vown pass fit: (q113) a one-way carriageway's paved shoulder -> passed on it, never on the median side", function()
+  local n = wayCase(false)
+  T.eq(n.start, nil, "the map's width alone: no pass") T.eq(n.hit, nil, "no contact")
+  local r = wayCase(true)
+  T.eq(r.hit, nil, "no contact")
+  T.ok(r.start ~= nil, "passed: " .. skipLine(r.game, r.ev0))
+  T.eq(r.rec.mode, "lanes", "in the own lanes")
+  T.ok(#passes(r.game, r.ev0, "done") > 0, "done: " .. skipLine(r.game, r.ev0))
+  T.ok(r.xMax + 0.925 > 3.6 and r.xMax + 0.925 < 6.2, string.format("the body on the shoulder: %.2f", r.xMax + 0.925))
+  T.ok(r.low - 0.925 > -3.6, string.format("never past the map's width on the median side: %.2f", r.low - 0.925))
+  T.near(r.x0, n.x0, 0.05, "the own lane's place before the pass as without the shoulder")
+  local e = events(r.game, "path", r.ev0)
+  local last = e[#e].rec
+  T.ok(last.way_n > 0 and last.way_l == 0 and last.way_r == 2.5, "the path row: " .. tostring(last.way_l) .. " " .. tostring(last.way_r))
 end)

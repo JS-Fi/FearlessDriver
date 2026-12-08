@@ -608,6 +608,12 @@ end
 -- run B's box, placed 90 m ahead at 25 m/s, was confirmed at 78 m at 26.6 m/s,
 -- past this car's ~4.5 m/s^2; 94 m ahead at 24 m/s gives run B's numbers,
 -- 83 m at 26.1 m/s.)
+-- (q116) The start is 0.5 now: the weak cars of these box tests have been measured.
+local function weakProfile()
+  local p = fresh()
+  p.brake = {noabs = 0.35}
+  return p
+end
 for _, case in ipairs({{name = "confirmed at <= 85 m at >= 25 m/s (run B)", d = 94, v0 = 24, confirmMax = 85},
   {name = "entering the reach", d = 120}}) do
   T.test("grip drive: no ABS, the rear locking at brake ~0.45, a box " .. case.name .. " -> stopped for, no contact",
@@ -616,7 +622,7 @@ for _, case in ipairs({{name = "confirmed at <= 85 m at >= 25 m/s (run B)", d = 
     local car = {world = world, abs = false, brakeFront = 0.35, frictionCoefScale = 1.65}
     local pts = track({{len = 1500}})
     local game = newGame(car)
-    start(game, pts, 1500, fresh(), "evasion = false")
+    start(game, pts, 1500, weakProfile(), "evasion = false")
     local boxY, cap0, confirmGap, confirmV, full, brakeT, brakeV, stopT
     local minGap, maxCap = math.huge, 0
     drive(game, 60, function(g, st, plan)
@@ -635,7 +641,7 @@ for _, case in ipairs({{name = "confirmed at <= 85 m at >= 25 m/s (run B)", d = 
       if brakeT and not stopT and FC.speed(g.car) < 1 then stopT = g.t end
     end)
     T.ok(boxY, "the box: " .. trail(game))
-    T.ok(cap0 and cap0 < 4.5, "a no-ABS car starts at NOABS_STOP_SHARE of the base: " .. tostring(cap0))
+    T.ok(cap0 and cap0 < 4.5, "a weak no-ABS car starts at its stored 0.35 of the base: " .. tostring(cap0))
     T.ok(maxCap <= cap0 + 1e-6, "nothing raises it: " .. maxCap)
     local noAbs
     for _, m in ipairs(kinds(game, "stop_cap")) do if m.why == "no_abs" then noAbs = noAbs or m end end
@@ -730,7 +736,7 @@ for _, hidden in ipairs({false, true}) do
       T.ok(obj and obj.getStaticFrictionCoef, "the vehicle obj stub")
       function obj:getStaticFrictionCoef() return 1.65 end
     end
-    start(game, track({{len = 2500}}), 2500, fresh(), "evasion = false")
+    start(game, track({{len = 2500}}), 2500, weakProfile(), "evasion = false")
     local box1, box2, cap0, hard1, patchEnd, gone, hard2, cap3, capLow, lowT, backT
     local minGap1, minGap2 = math.huge, math.huge
     local function hard(st) return (st.lastBrk or 0) >= 0.8 or cutting(st) end
@@ -847,6 +853,144 @@ T.test("grip drive: ABS, a deficit, brakes back (fast recovery), then a hard sto
   for _, x in ipairs(gaps) do T.ok(tonumber(x) > 0, "no contact: " .. table.concat(gaps, " ")) end
 end)
 
+-- (q111) The measured share of a car without ABS (control noAbsStep). n boxes
+-- appear 45 m ahead at 25 m/s and go once the car is down to 12 m/s or 4 m from them; then, with
+-- last, a box `last` m ahead stays. Returns the caps after each braking, the
+-- final profile, the smallest gap to the last box and the first frame's share.
+local function noAbsRun(car, n, profile, last)
+  local world = R.newWorld()
+  car.world = world
+  local game = newGame(car)
+  start(game, track({{len = 4000}}), 4000, profile, "evasion = false")
+  local caps, box, done, lastY, gap, share0, goneT, top = {}, nil, 0, nil, math.huge, nil, nil, 0
+  local _, prof = drive(game, 200, function(g, st)
+    local f, v = frontY(g.car), FC.speed(g.car)
+    if st.nab and share0 == nil then share0 = st.nab.share or false end
+    top = max(top, st.noAbs and v > 5 and st.lim and st.lim.stop or 0)
+    if goneT and (st.lastBrk or 0) > 0 then goneT = g.t end -- (the braking's end + control NOABS.GAP_S)
+    if goneT and g.t >= goneT + 1.1 then caps[done], goneT = st.lim.stop, nil end
+    if lastY then
+      gap = min(gap, lastY - f)
+    elseif not box and v >= 25 and not goneT then
+      if done < n then
+        box = {min = {x = -HW - 4, y = f + 45, z = 0}, max = {x = HW + 4, y = f + 46, z = 1}}
+        R.addBox(world, box)
+      elseif last then
+        lastY = f + last
+        wall(world, lastY)
+      end
+    elseif box and (v < 12 or box.min.y - f < 4) then
+      for i, b in ipairs(world.boxes) do if b == box then table.remove(world.boxes, i) break end end
+      box, done, goneT = nil, done + 1, g.t
+    end
+  end)
+  local ups = {}
+  for _, m in ipairs(kinds(game, "stop_cap")) do if m.why == "noabs_up" then ups[#ups + 1] = m end end
+  return {caps = caps, prof = prof, gap = gap, share0 = share0, ups = ups, game = game, top = top}
+end
+
+T.test("grip drive: no ABS, brakes of 0.8 of the base (q111) -> the cap rises after three brakings, stored, loaded",
+  function()
+  local base = 0.8 * 0.95 * GRAV
+  local r = noAbsRun({abs = false, brakeMax = 0.8 * base}, 3, fresh(), 120)
+  io.write(string.format("grip drive no-ABS measured: caps %s, gap %.2f, stored %s\n", table.concat(r.caps, " "), r.gap,
+    tostring(r.prof and r.prof.brake and r.prof.brake.noabs)))
+  T.ok(#r.caps == 3, "three brakings: " .. trail(r.game))
+  T.near(r.caps[1], 0.5 * base, 1e-6, "one braking changes nothing")
+  T.near(r.caps[2], 0.5 * base, 1e-6, "two neither")
+  T.ok(r.caps[3] > 0.6 * base and r.caps[3] < 0.8 * base, "raised, under what the car does: " .. r.caps[3] / base)
+  T.ok(r.ups[1] and r.ups[1].share and r.ups[1].new > r.ups[1].old, "stop_cap noabs_up with the share")
+  T.ok(r.gap > 0, "the box 120 m ahead stopped for with the raised cap: " .. r.gap)
+  local share = PR.noAbsShare(r.prof)
+  T.ok(share and share > 0.6, "stored: " .. tostring(share))
+  local r2 = noAbsRun({abs = false, brakeMax = 0.8 * base}, 0, r.prof, 120)
+  T.near(r2.share0, share, 1e-9, "the next run starts with it")
+  T.near(r2.top, share * base, 1e-6, "and plans with it")
+  T.ok(r2.gap > 0, "and stops for the box: " .. r2.gap)
+  -- the brakes weakened since: the deficit lowers the stored share
+  local r3 = noAbsRun({abs = false, brakeMax = 3}, 1, r.prof)
+  T.ok(PR.noAbsShare(r3.prof) < share - 0.05, "a deficit lowers the stored share: " .. tostring(PR.noAbsShare(r3.prof)))
+end)
+
+T.test("grip drive: no ABS, the rear-locking car (0.37 of the base, q111, q116) -> down from its first braking,"
+  .. " the box 120 m ahead is stopped for", function()
+  local r = noAbsRun({abs = false, brakeFront = 0.35, frictionCoefScale = 1.65}, 4, fresh(), 120)
+  io.write(string.format("grip drive no-ABS weak: caps %s, top %.2f, gap %.2f\n", table.concat(r.caps, " "), r.top, r.gap))
+  T.ok(#r.caps == 4, "four brakings: " .. trail(r.game))
+  T.ok(r.top <= 6.2, "never above its start: " .. r.top)
+  for i, cap in ipairs(r.caps) do T.ok(cap <= 4.8, "about the ~4.5 m/s^2 it can do after braking " .. i .. ": " .. cap) end
+  T.ok((PR.noAbsShare(r.prof) or 1) < 0.4, "stored: " .. tostring(PR.noAbsShare(r.prof)))
+  T.ok(r.gap > 0, "no contact: " .. r.gap)
+end)
+
+-- The learner alone: one braking of `s` s at deceleration a (m/s^2) from 30 m/s
+-- on a base of 10, then 1.2 s off the brake. Returns the share when it rose.
+local CT = env.require("fearless/control")
+local function brakeOnce(n, a, o)
+  o = o or {}
+  local u, up = 30, nil
+  for i = 1, 270 do
+    local on = i <= (o.n or 150) and not (o.pump and i % o.pump > 33)
+    if on then u = u - a * 0.01 end
+    local x = {dt = 0.01, u = u, brk = on and (o.brk or 0.9) or 0, cut = on and o.cut == true, gs = o.gs or 0, base = 10,
+      cap = (n.share or CT.NOABS_STOP_SHARE) * 10, ok = o.ok ~= false, bad = o.hit == i, slip = o.slip}
+    up = CT.noAbsStep(n, x) or up
+  end
+  return up
+end
+
+T.test("control noAbsStep (q111): the median of three brakings, freaks, part pedals, limits", function()
+  local n = CT.newNoAbs()
+  T.eq(brakeOnce(n, 8), nil, "one") T.eq(brakeOnce(n, 8), nil, "two")
+  T.near(brakeOnce(n, 8), 0.68, 1e-6, "three: 0.85 x 0.8")
+  for _ = 1, 4 do T.eq(brakeOnce(n, 8), nil, "the same again: no rise") end
+  n = CT.newNoAbs()
+  T.near(brakeOnce(n, 3.7), 0.35, 1e-9, "(q116) the first full braking of a weak car lowers the start")
+  for _, a in ipairs({3.7, 12, 3.7, 3.7}) do T.eq(brakeOnce(n, a), nil, "a single freak changes nothing") end
+  n = CT.newNoAbs()
+  for _ = 1, 5 do T.eq(brakeOnce(n, 5.1, {brk = 0.4}), nil, "part pedals alone raise nothing") end
+  T.near(brakeOnce(n, 3.7, {brk = 0.4, cut = true}), 0.35, 1e-9, "the pumped full stop bounds them")
+  -- (q116) the guard's 0.33 s pulses
+  n = CT.newNoAbs()
+  for _ = 1, 2 do T.eq(brakeOnce(n, 10, {n = 33}), nil, "a pulse") end
+  T.near(brakeOnce(n, 10, {n = 33}), 0.85, 1e-6, "three pulses raise it")
+  T.eq(brakeOnce(n, 4, {n = 33}), nil, "a weak pulse does not lower it")
+  T.eq(brakeOnce(n, 4), nil, "nor one weak braking against the median")
+  n = CT.newNoAbs()
+  T.eq(brakeOnce(n, 4, {pump = 50}), nil, "nor several short pulses close together")
+  n = CT.newNoAbs()
+  for _ = 1, 4 do T.eq(brakeOnce(n, 2, {slip = math.rad(9)}), nil, "a slide lowers nothing") end
+  n = CT.newNoAbs()
+  brakeOnce(n, 8, {brk = 0.5}) brakeOnce(n, 8, {brk = 0.5})
+  T.near(brakeOnce(n, 9), 0.68, 1e-6, "part pedals count beside a full one")
+  n = CT.newNoAbs()
+  for _ = 1, 3 do brakeOnce(n, 12) end
+  T.near(n.share, 0.85, 1e-9, "at most 0.85")
+  for _, o in ipairs({{hit = 140}, {ok = false}, {gs = 1.2}, {slip = math.rad(-9)}}) do
+    n = CT.newNoAbs()
+    for _ = 1, 4 do T.eq(brakeOnce(n, 8, o), nil, "damage, no settled contact, steep, a slide: never") end
+  end
+  n = CT.newNoAbs()
+  for _ = 1, 4 do T.eq(brakeOnce(n, 15), nil, "an impact's deceleration: never") end
+  n = CT.newNoAbs(0.7)
+  T.near(CT.noAbsLower(n, 0.5), 0.5, 1e-9, "a deficit lowers it")
+  T.near(CT.noAbsLower(n, 0.2), 0.35, 1e-9, "down to the start value")
+  T.eq(CT.newNoAbs(0.9).share, nil, "a stored share out of range is not taken")
+end)
+
+T.test("profile brake.noabs (q111): range, bad fields dropped alone", function()
+  local p = fresh()
+  T.eq(PR.validate(p).brake, nil, "none by default")
+  PR.noAbsRecord(p, 0.2)
+  T.eq(p.brake, nil, "out of range not recorded")
+  PR.noAbsRecord(p, 0.6)
+  T.near(PR.noAbsShare(PR.validate(p)), 0.6, 1e-9, "kept")
+  p.brake.noabs = 2
+  T.eq(PR.noAbsShare(PR.validate(p)), nil, "out of range dropped")
+  p.brake = 5
+  T.ok(PR.validate(p) and PR.validate(p).brake == nil, "not a table: dropped alone")
+end)
+
 -- 0.4.5 PF fix 1 (Codex's Critical on PF 2a: a no-ABS car at stopCap 2.61
 -- confirmed a box at 237 m at 37 m/s, its stop needs 262 m): the scan's
 -- length is sized with at most stopCap, so a box that enters the scan's
@@ -866,7 +1010,7 @@ for _, case in ipairs({{name = "stopCap 2.61 (brakeMax 2.4)", car = {abs = false
     local car = case.car
     car.world = world
     local game = newGame(car)
-    start(game, track({{len = 1500}}), 1500, fresh(), "evasion = false")
+    start(game, track({{len = 1500}}), 1500, weakProfile(), "evasion = false")
     local boxY, cap, confirmGap, confirmV
     local minGap = math.huge
     drive(game, 90, function(g, st)

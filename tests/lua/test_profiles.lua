@@ -560,7 +560,7 @@ local function startOpts(game, n)
   return got
 end
 
-T.test("profile run: the learned surfaces are saved and the next run starts with the same values", function()
+T.test("profile run: the learned surfaces are saved and the next run starts with the same values", E.withLockSweep(function()
   local game = runGame({segments = BENDY})
   local M = H.main(game)
   M.toggle()
@@ -587,6 +587,8 @@ T.test("profile run: the learned surfaces are saved and the next run starts with
   T.ok(disk.steer.g0 and disk.steer.g0 > 0, "the sweep's G0 saved")
   local carried = opts.profile.steer
   T.near(carried.g0, disk.steer.g0, 1e-9, "the second start carries G0 (the literal's digits)")
+  T.ok(disk.steer.lock, "full lock saved")
+  T.near(carried.lock, disk.steer.lock, 1e-9, "the second start carries the full lock")
   T.near(carried.k.ASPHALT.k, e.k, 1e-12, "and K")
   T.near(carried.k.ASPHALT.s, e.s, 1e-6, "and its seconds")
   local ld = profileEvents(game, "loaded")[1].rec
@@ -596,7 +598,7 @@ T.test("profile run: the learned surfaces are saved and the next run starts with
   T.ok(fin and fin.k == e.k and fin.g0 == disk.steer.g0 and fin.ksurf == "ASPHALT", "the run's end: its K and G0")
   M.toggle()
   steps(game, 5)
-end)
+end))
 
 T.test("profile run: damage mid-run stops the positive learning (only losses after the freeze)", function()
   local game = runGame({segments = BENDY})
@@ -649,7 +651,7 @@ T.test("profile: steer validated field by field (bad ones dropped, unknown kept)
   local v = assert(PR.validate(PR.copy(d), "m|p|h"))
   T.deepEq(v.steer, d.steer, "a good steer stays as it is")
   local bad = PR.copy(d)
-  bad.steer.g0 = 1.5
+  bad.steer.g0, bad.steer.lock = 1.5, 1
   bad.steer.k.ASPHALT.s = -1
   bad.steer.k.GRAVEL.k = PR.STEER_K_MAX * 2
   bad.steer.k.DIRT = {k = -0.001, s = 5}
@@ -659,6 +661,7 @@ T.test("profile: steer validated field by field (bad ones dropped, unknown kept)
   bad.surfaces = {ASPHALT = {}}
   v = assert(PR.validate(bad, "m|p|h"))
   T.eq(v.steer.g0, nil, "g0 out of (0, 1) dropped")
+  T.eq(v.steer.lock, nil, "lock out of (0, 1) dropped")
   T.deepEq(v.steer.k.ASPHALT, {k = 0.0015}, "a negative s dropped, its k kept")
   T.eq(v.steer.k.GRAVEL, nil, "k over K_MAX: the entry dropped")
   T.eq(v.steer.k.DIRT, nil, "negative k: the entry dropped")
@@ -691,9 +694,10 @@ T.test("profile: steerStart picks the surface's K, else the most steady seconds;
   PR.steerRecordK(q, "ASPHALT", 0.0014, 0.25)
   PR.steerRecordK(q, nil, 0.0014, 1)
   PR.steerRecordK(q, "GRAVEL", 0.5, 1)
-  PR.steerRecordG0(q, 0.21)
+  PR.steerRecordG0(q, 0.21, 0.26)
+  PR.steerRecordG0(q, 0.21, 0.35)
   PR.steerRecordG0(q, 2)
-  T.deepEq(q.steer, {g0 = 0.21, k = {ASPHALT = {k = 0.0014, s = 0.75}}}, "recorded; invalid values ignored")
+  T.deepEq(q.steer, {g0 = 0.21, lock = 0.26, k = {ASPHALT = {k = 0.0014, s = 0.75}}}, "recorded; invalid values ignored")
   q.steer.k.ASPHALT.s = PR.STEER_S_MAX - 0.1
   PR.steerRecordK(q, "ASPHALT", 0.0014, 1)
   T.eq(q.steer.k.ASPHALT.s, PR.STEER_S_MAX, "s capped")

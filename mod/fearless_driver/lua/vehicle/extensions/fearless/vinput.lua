@@ -128,6 +128,18 @@ end
 
 local function live(h, name) return hooks[name] == h and guardDepth == 0 end
 
+-- q99: after an impact the game's postCrashBrake controller presses the parking
+-- brake with a bare input.event("parkingbrake", v, 0): no source, so it looks
+-- like the player. Taken for an override it ended the run and the data mode
+-- left the wreck standing. A keyboard handbrake looks the same, so it does not
+-- take over while the crash brake holds (a pad's or wheel's handbrake and every
+-- other control do).
+local function isCrashBrake(itype, filter, args)
+  if itype ~= "parkingbrake" or filter ~= 0 or args.n > 3 then return false end
+  local el = G("electrics")
+  return type(el) == "table" and type(el.values) == "table" and el.values.postCrashBrakeTriggered == 1
+end
+
 local function newEventWrapper(h, fn)
   return function(...)
     local args = packed(...)
@@ -140,8 +152,9 @@ local function newEventWrapper(h, fn)
     end
     if source == OWN_SOURCE and type(itype) == "string" then ownWrites[itype] = (ownWrites[itype] or 0) + 1 end
     if not isPlayerSource(source) then return callOriginal(fn, args) end
-    record(itype, value, filter, angle, lockType)
-    return dispatch("event", itype, value, {filter = filter, args = args}, fn, args)
+    local crashBrake = isCrashBrake(itype, filter, args)
+    if not crashBrake then record(itype, value, filter, angle, lockType) end
+    return dispatch("event", itype, value, {filter = filter, args = args, crashBrake = crashBrake}, fn, args)
   end
 end
 

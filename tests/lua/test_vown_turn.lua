@@ -7,6 +7,7 @@
 -- and drives it when the probe accepts it (path widenTurns), else stops
 -- before it ("turn_room").
 local T = require("testlib")
+local E = require("env")
 local S = require("sim")
 local FC = require("fake_car")
 local FT = require("fake_traffic")
@@ -172,8 +173,11 @@ local function drive(nodes, v0, ground, o)
   for key, v in pairs(o.car or {}) do car[key] = v end
   local game = CL.newGame(car)
   if o.setup then o.setup(game) end
-  CL.start(game, nodes, raw, v0, PR.defaults("test|turn|0", {model = "test", config = "turn", hash = "0"}),
-    string.format("line = %q, cap = 0.99, obstacles = %s, g0 = %.3f", "full", tostring(o.obstacles ~= false), o.g0 or G0))
+  local profile = PR.defaults("test|turn|0", {model = "test", config = "turn", hash = "0"})
+  profile.steer.g0, profile.steer.lock = o.g0, o.lock
+  local opts = string.format("line = %q, cap = 0.99, obstacles = %s", "full", tostring(o.obstacles ~= false))
+  if not o.calibrate then opts = opts .. string.format(", g0 = %.3f", o.g0 or G0) end
+  CL.start(game, nodes, raw, v0, profile, opts)
   local res = {kMax = 0, jump = 0, game = game, hole = math.huge, latOut = 0, exitOut = 0, minJ = math.huge, events = {},
     beyond = 0}
   local seq, nextCut, oldPts, lastPath = 1, 0.5, nil, nil
@@ -185,7 +189,8 @@ local function drive(nodes, v0, ground, o)
       local pts = cutAt(nodes, raw, game.car.x, game.car.y, FC.speed(game.car), oldPts)
       oldPts = pts
       local lanes = o.lanes and string.format("{%d, 1, 1}", #pts) or "nil"
-      CL.cmd(game, string.format('fearless_vdrive.setPath("r1", %d, %s, nil, %s)', seq, CL.literal(pts), lanes))
+      CL.cmd(game, string.format('fearless_vdrive.setPath("r1", %d, %s, nil, %s, %s)',
+        seq, CL.literal(pts), lanes, o.rhd and "true" or "nil"))
     end
     S.step(game)
     local vown = CL.vown(game)
@@ -225,7 +230,7 @@ local function drive(nodes, v0, ground, o)
       for _, f in ipairs({0, 1.4, 2.8}) do
         local h = st.dims and st.dims.front or 3.7
         local x, y = game.car.x, game.car.y
-        local hd = game.car.heading or 0
+        local hd = game.car.th
         x, y = x + cos(hd) * f * h / 3.7, y + sin(hd) * f * h / 3.7
         res.hole = min(res.hole, ground(x, y) < -0.1 and 0 or res.hole)
       end
@@ -239,11 +244,11 @@ local function drive(nodes, v0, ground, o)
       for _, sd in ipairs({-hwC, hwC}) do
         local x, y = game.car.x + al * ct + sd * sn, game.car.y + al * sn - sd * ct
         local over = abs(P.project(raw, x, y).lat) - CL.HW
+        if o.drop and o.drop(x, y) then res.overDrop = true end
         if over > 0 then
           for _, r in ipairs(st.turns or {}) do
             if r.line and r.bandL and r.state == "ok" then over = min(over, bandOver(r, x, y)) end
           end
-          if o.drop and o.drop(x, y) then res.overDrop = true end
           res.beyond = max(res.beyond, over)
         end
       end
@@ -266,6 +271,7 @@ local function phases(r)
   for _, m in ipairs(r.events) do
     local f = m.fields or m
     out[#out + 1] = tostring(f.phase) .. (f.turn_room and ":" .. tostring(f.turn_room) or "")
+      .. (f.crawl and ":" .. f.crawl or "")
   end
   return table.concat(out, " ")
 end
@@ -487,7 +493,37 @@ T.test("turn fix 4: an 85 deg bend within G0 (k 0.22) drives through with detect
   end
 end)
 
-T.test("turn fix 5: a turn refused for its legs (95 deg, a bend 10 m on) stops before the road's arc", function()
+T.test("q107: real full lock drives a tight corner from a rolling or standstill start", E.withLockSweep(function()
+  local nodes = junction(2.72, 85)
+  local function steerAngle(s)
+    return math.atan(2.8 * s * (0.18 + 0.10 * max(abs(s) - 0.4, 0) / 0.6))
+  end
+  local o = {hw = 2.72, obstacles = false, g0 = 0.18, car = {steerAngle = steerAngle}}
+  local fallback = drive(nodes, 8, nil, o)
+  local k = fallback.recs and fallback.recs[1].k
+  T.ok(k and k > o.g0 and k < 0.9 * 0.28, "the corner is between the old gain and the new limit: " .. tostring(k))
+  T.ok(fallback.trail:find("parked(turn_room)", 1, true), "without a lock the turn still parks")
+  for _, invalid in ipairs({0.15, 0.30}) do
+    o.lock = invalid
+    local rejected = drive(nodes, 8, nil, o)
+    T.ok(rejected.trail:find("parked(turn_room)", 1, true), "implausible lock ignored: " .. invalid)
+  end
+  o.lock = 0.28
+  local rolling = drive(nodes, 8, nil, o)
+  T.ok(rolling.s >= rolling.jS + 60 and not rolling.trail:find("turn_room", 1, true), "rolling: " .. rolling.trail)
+  o.lock, o.calibrate = nil, true
+  local standing = drive(nodes, 0, nil, o)
+  T.ok(standing.s >= standing.jS + 60 and not standing.trail:find("turn_room", 1, true), "standstill: " .. standing.trail)
+  local calibrated
+  for _, m in ipairs(standing.game.vmsgs) do
+    if m.kind == "calibrated" then calibrated = m break end
+  end
+  T.ok(calibrated and calibrated.lock and k < 0.9 * calibrated.lock, "standstill measured a usable lock")
+end))
+
+-- (q107: it ended the run there; now the standing car's own line takes it round)
+T.test("turn fix 5: a turn refused for its legs (95 deg, a bend 10 m on) stops before the arc, then crawls round",
+  function()
   -- 2 m nodes: north 100 m, 95 deg left for 10 m, 60 deg right for 60 m
   local nodes, x, y, h = {{x = 0, y = 0, z = 0, hw = 2.6}}, 0, 0, 90
   for _, lg in ipairs({{100, 0}, {10, 95}, {60, -60}}) do
@@ -499,12 +535,49 @@ T.test("turn fix 5: a turn refused for its legs (95 deg, a bend 10 m on) stops b
   end
   local tw = build(nodes, function() return false end, KMAX).turns
   T.ok(tw and tw[1].line == nil and tw[1].k > G0, "a record without a wide arc, k > G0")
-  local r = drive(nodes, 8, nil, {hw = 2.6})
+  local r = drive(nodes, 8, nil, {hw = 2.6, car = {rearTracks = true}})
   print(string.format("    legs: s %.1f of J %.0f, nearest J %.1f m, v %.2f, %s", r.s, r.jS, r.minJ, r.speed, phases(r)))
   T.ok(phases(r):find("room:legs", 1, true) ~= nil, "refused for its legs: " .. phases(r))
-  T.ok(r.trail:find("parked(turn_room)", 1, true) ~= nil, "a controlled stop: " .. r.trail)
-  T.ok(not r.trail:find("off_road", 1, true) and not r.trail:find("lost_control", 1, true), "no off_road: " .. r.trail)
-  T.ok(r.s < r.jS - 1, string.format("stopped before the arc: s %.1f, J %.0f", r.s, r.jS))
+  T.ok(phases(r):find("crawl:start crawl:done", 1, true) ~= nil, "crawled round: " .. phases(r))
+  T.ok(not r.trail:find("off_road", 1, true) and not r.trail:find("lost_control", 1, true)
+    and not r.trail:find("parked", 1, true), "no stop: " .. r.trail)
+  T.ok(r.s >= r.jS + 35, string.format("on down the road: s %.1f, J %.0f", r.s, r.jS))
+end)
+
+-- (q88) The approach is northbound, and the 92 degree right turn is followed
+-- by the outgoing road's shallow kinks. The road goes beyond the GE window.
+T.test("q88: left-hand traffic drives the right turn onto the continuing road", function()
+  local nodes = {}
+  for y = 0, 100, 5 do nodes[#nodes + 1] = {x = 0, y = y, z = 0, hw = 2.5} end
+  local x, y = J.x, J.y
+  local function leg(len, deg, hw)
+    x, y = x + len * cos(rad(deg)), y + len * sin(rad(deg))
+    nodes[#nodes + 1] = {x = x, y = y, z = 0, hw = hw}
+  end
+  for _, p in ipairs({{8.75, -2}, {5.43, -11.5}, {2.06, -22}, {2.05, -32.8}, {4.48, -47.2},
+    {4.89, -59.2}, {3.82, -70}, {4.84, -77.8}, {14.72, -80.7}, {7.41, -76.2},
+    {5.46, -66.3}, {5.69, -59.1}}) do leg(p[1], p[2], 2.5) end
+  for _ = 1, 38 do leg(10, -59.1, 3.5) end
+  local w = WIN.cut(nodes, WIN.length(8))
+  T.ok(w.goalDist == nil and w.length < 400, "the route continues beyond the build")
+  local r = drive(nodes, 8, nil, {hw = 2.5, rhd = true, car = {x = -1.65, y = 65}})
+  T.ok(phases(r):find("wide", 1, true) ~= nil, "the apron was probed: " .. phases(r))
+  T.ok(r.s >= r.jS + 60 and not r.trail:find("turn_room", 1, true) and not phases(r):find("room:legs", 1, true),
+    string.format("drove through: s %.1f, junction %.1f, %s", r.s, r.jS, r.trail))
+end)
+
+T.test("q88: a genuinely short outgoing lane still parks before the turn", function()
+  -- The 8.5 m leg ends in a separate bend before this car's 9.7 m tangent.
+  local nodes = {}
+  for y = 0, 100, 5 do nodes[#nodes + 1] = {x = 0, y = y, z = 0, hw = 2.5} end
+  local x, y = 8.5 * cos(rad(-5)), 100 + 8.5 * sin(rad(-5))
+  nodes[#nodes + 1] = {x = x, y = y, z = 0, hw = 1.8}
+  for d = 2, 60, 2 do
+    nodes[#nodes + 1] = {x = x + d * cos(rad(55)), y = y + d * sin(rad(55)), z = 0, hw = 1.8}
+  end
+  local r = drive(nodes, 5, nil, {hw = 2.5, rhd = true, g0 = 0.125, car = {y = 65}})
+  T.ok(phases(r):find("room:legs", 1, true) ~= nil, "refused for its legs: " .. phases(r))
+  T.ok(r.s < r.jS and r.trail:find("parked(turn_room)", 1, true) ~= nil, "parked before the junction: " .. r.trail)
 end)
 
 T.test("turn fix 6: a standing start 20 m before the junction waits for the probe, then drives the wide arc",
@@ -554,9 +627,13 @@ T.test("turn fix2 1: a long car's standing start: no probe before st.dims, its o
   local saved = st.dims
   st.dims = nil
   local _, defR = VEH.turnEnv(tw.line)
-  st.dims = {front = 4.5 + FC.OVERHANG, rear = FC.OVERHANG, halfWidth = saved.halfWidth}
-  local _, longR = VEH.turnEnv(tw.line)
-  st.dims = saved
+  local function longEnv(line)
+    st.dims = {front = 4.5 + FC.OVERHANG, rear = FC.OVERHANG, halfWidth = saved.halfWidth}
+    local _, e = VEH.turnEnv(line)
+    st.dims = saved
+    return e
+  end
+  local longR = longEnv(tw.line)
   -- (the drop: beyond the default dims' band, inside the long car's sweep)
   local Rk, y0 = 1 / KMAX, tw.line[1].y
   local lo, hi = defR + 0.6 + 0.1, longR - 0.05
@@ -573,7 +650,17 @@ T.test("turn fix2 1: a long car's standing start: no probe before st.dims, its o
     defR, longR, lo, hi, tostring(pe and pe.env_r), phases(r), r.beyond))
   print("    trail: " .. r.trail)
   T.ok(lo < hi, "the case discriminates")
-  T.ok(pe == nil or pe.env_r >= longR - 0.02, "no probe, or one for the car's own dims: " .. tostring(pe and pe.env_r))
+  -- (q107: a car standing long enough, its probes waiting behind the
+  -- obstacles' cell probes, learns the long car's own smaller G0: the arc is
+  -- probed anew with that kMax, wider and so with a smaller env_r)
+  for _, m in ipairs(r.events) do
+    local f = m.fields or m
+    if f.phase == "probe" then
+      local own = longEnv(build(nodes, function() return false end, f.kMax).turns[1].line)
+      T.ok(f.env_r >= own - 0.1, string.format("the car's own dims probed: env_r %.2f of %.2f (kMax %.2f)", f.env_r, own,
+        f.kMax))
+    end
+  end
   T.ok(not r.overDrop, "no corner over the drop")
   T.ok(r.beyond <= 0.01, string.format("the body never beyond the road and an accepted band: %.2f m", r.beyond))
   T.ok(not r.trail:find("off_road", 1, true) and not r.trail:find("lost_control", 1, true), "no other stop: " .. r.trail)
@@ -923,6 +1010,37 @@ T.test("open corner: an empty junction turn is open; an oncoming or crossing car
   st.traffic = nil
 end)
 
+T.test("q90: corner waits build a departure profile only when arrival timing can change the decision", function()
+  local VEH, st = unit()
+  st.cornerWait = {}
+  local builds = 0
+  VEH.waitClearTime = function()
+    builds = builds + 1
+    return 8
+  end
+  local function check(track, clear, id, dA)
+    st.traffic = {tracks = {car = track}}
+    local actual, blocker = VEH.cornerClear(30, 0, dA)
+    T.eq(actual, clear, "corner clearance")
+    T.eq(blocker, id, "blocking car")
+  end
+  local function oncoming(s, speed)
+    return {class = "oncoming", ds = s, speed = speed, cosPsi = -1, len = 4.5}
+  end
+  for _ = 1, 120 do
+    check(oncoming(50, 8), false, "car")
+  end
+  check(oncoming(20, 0), false, "car")
+  check(oncoming(6, 0.5), true, nil, 12)
+  check({class = "lead", ds = 20}, true)
+  local k = VEH.turnCar()
+  check({class = "crossing", x = k.x, y = k.y + 55, speed = 5}, false, "car")
+  T.eq(builds, 0, "settled decisions skip the departure profile")
+  check(oncoming(85, 8), false, "car")
+  check(oncoming(120, 8), true)
+  T.eq(builds, 2, "borderline arrivals use the current departure profile")
+end)
+
 -- 0.4.10 39b (log 4.12. ge_t ~207.6, x -1106.8 y -162.5): an 89 deg right
 -- turn in hw 2.6 (the route's arc R 2.3 m, k 0.43 > kMax) whose wide arc the
 -- probe accepted far before; the lane mode (an oncoming car seen) had no
@@ -938,15 +1056,16 @@ T.test("39b evening turn: 89 deg right in hw 2.6, flat ground inside: the wide a
   T.ok(r.kMax <= KMAX * 1.05, string.format("driven k %.3f <= kMax %.3f", r.kMax, KMAX))
 end)
 
-T.test("39b evening turn without the probe's proof (a ditch inside the turn): today's stop 'turn_room'", function()
-  local function ground(x, y)
-    if x > 2.8 and x < 9 and y > 86 and y < 97.2 then return -1.5 end
-    return 0
-  end
-  local r = drive(junction(2.6, EVE), 8, ground, {hw = 2.6})
+-- (q107: the run ended at the stop; the crawl's late turn-in stays on the road)
+T.test("39b evening turn without the probe's proof (a ditch inside the turn): a stop, then the crawl round the ditch",
+  function()
+  local function drop(x, y) return x > 2.8 and x < 9 and y > 86 and y < 97.2 end
+  local function ground(x, y) return drop(x, y) and -1.5 or 0 end
+  local r = drive(junction(2.6, EVE), 8, ground, {hw = 2.6, drop = drop, car = {rearTracks = true}})
   print(string.format("    39b refused: s %.1f (J %.0f), nearest J %.1f m, %s", r.s, r.jS, r.minJ, phases(r)))
-  T.ok(r.trail:find("parked(turn_room)", 1, true) ~= nil, "the named controlled stop: " .. r.trail)
-  T.ok(r.minJ > 3 and r.hole > 0, string.format("before the turn (%.1f m from J), never over the ditch", r.minJ))
+  T.ok(phases(r):find("room:height crawl:start crawl:done", 1, true) ~= nil, "refused, then crawled: " .. phases(r))
+  T.ok(r.hole > 0 and not r.overDrop, "no body corner over the ditch")
+  T.ok(r.s >= r.jS + 60 and not r.trail:find("parked", 1, true), "drove on: " .. r.trail)
 end)
 
 -- (the lane window's case in the drive: the wide arc withheld, as by an
@@ -1485,6 +1604,7 @@ local function retryBlindBend(narrow, backoff)
   local nodes = blindBend()
   if narrow then for _, p in ipairs(nodes) do p.hw = 1.6 end end
   local car = sbrAt(73)
+  car.rearTracks = narrow -- (the crawl)
   if backoff then car.gearbox = FC.gearbox({type = "dctGearbox"}) end
   local r = drive(nodes, 0, nil, {hw = 3.8, g0 = Q67_G0, car = car,
     setup = function(game) FT.install(game, {}) end,
@@ -1529,10 +1649,11 @@ T.test("q67: a rear axle 0.92 m inside the band re-probes standing and drives on
   T.ok(r.s >= r.jS + 60 and not r.trail:find("parked", 1, true), "drove through: " .. r.trail)
 end)
 
-T.test("q67: a band that is too narrow still parks after two retries", function()
+-- (q107: the crawl probes its own line; the ground beside the road is flat)
+T.test("q67: a band that is too narrow still misses after two retries; the crawl takes the bend", function()
   local r, n = retryBlindBend(true)
   T.ok(phases(r):find("room:band_miss", 1, true) and n == 2, "two retries and the band still misses: " .. phases(r))
-  T.ok(r.trail:find("parked(turn_room)", 1, true) and r.s < r.jS, "controlled stop before the bend: " .. r.trail)
+  T.ok(phases(r):find("crawl:start crawl:done", 1, true) and not r.trail:find("parked", 1, true), "crawled: " .. phases(r))
 end)
 
 T.test("q67: a late entry that cannot blend backs up on the trace and retries", function()
@@ -1545,6 +1666,192 @@ T.test("q67: a late entry that cannot blend backs up on the trace and retries", 
   T.ok(n == 2 and backed and backed > 2, "second retry backed up: " .. tostring(backed) .. " " .. phases(r))
   T.ok(passed and stood and passed - stood < 25, "past the corner within 25 s: " .. r.trail)
   T.ok(not r.trail:find("parked", 1, true), "drove through: " .. r.trail)
+end)
+
+-- (q107 B) The crawl turn (VEH.crawlTry): the parked places of the logs of
+-- 6.-7.12., e.g. (-1718, -932): an 85 deg node, then 10-13 deg nodes every
+-- 2-4 m, whose short legs leave no room for the wide arc ("legs").
+local Q107_G0 = 0.222
+-- side 1: to the left, -1: to the right
+local function chainCorner(side, hw)
+  local nodes, x, y, h = {}, 0, 0, 90
+  for yy = 0, 100, 10 do nodes[#nodes + 1] = {x = 0, y = yy, z = 0, hw = hw} end
+  y = 100
+  for _, leg in ipairs({{85, 3.6}, {-12, 2.2}, {-10, 3.1}, {-13, 2.6}, {-11, 3.8}, {-10, 2.4}, {0, 10}, {0, 10}, {0, 10},
+    {0, 10}, {0, 10}, {0, 10}, {0, 10}, {0, 10}, {0, 10}, {0, 10}}) do
+    h = h + side * leg[1]
+    x, y = x + leg[2] * cos(rad(h)), y + leg[2] * sin(rad(h))
+    nodes[#nodes + 1] = {x = x, y = y, z = 0, hw = hw}
+  end
+  return nodes
+end
+
+-- A standing start 0.3 m aside and 5 deg askew before chainCorner; w: the
+-- crawl as driven (frames, vMax, off: the farthest off its line, paths, seq
+-- at its start and end), w.touch: a traffic car touched.
+local function crawlDrive(side, o)
+  local w = {n = 0, v = 0, off = 0, swaps = 0}
+  local hw, traffic = o.hw or 2.3, nil
+  local car = {x = -0.3 * side, y = 93.5, th = rad(90 - 5 * side), wheelbase = 2.7, maxWheelAngle = math.atan(Q107_G0 * 2.7),
+    rearTracks = true}
+  local r = drive(chainCorner(side, hw), 0, o.ground, {hw = hw, g0 = Q107_G0, car = car, lanes = o.lanes, rhd = o.rhd, drop = o.drop,
+    setup = function(game)
+      for _, b in ipairs(o.boxes or {}) do R.addBox(game.car.world or game.world, b) end
+      traffic = FT.install(game, o.cars or {}, {rhd = o.rhd})
+      w.traffic = traffic
+    end,
+    onFrame = function(game, vown, st)
+      if o.onFrame then o.onFrame(game, vown, st, w) end
+      local cr = st.crawl
+      if cr and cr.path then
+        w.t0, w.t1, w.n = w.t0 or game.t, game.t, w.n + 1
+        if w.path and (w.path ~= cr.path or st.path ~= cr.path) then w.swaps = w.swaps + 1 end
+        w.path, w.next = cr.path, cr.next or w.next
+        local rear = vown.debugVeh().turnCar()
+        w.v = max(w.v, FC.speed(game.car))
+        w.off = max(w.off, abs(P.project(cr.path, rear.x, rear.y).lat))
+      elseif w.path and not w.after then
+        w.after = {seq = st.seq, path = st.path}
+      end
+      local p = game.car.p
+      local ct, sn = cos(game.car.th), sin(game.car.th)
+      local mid = p.wheelbase * (1 - p.frontWeight) - p.wheelbase / 2
+      for _, id in ipairs(FT.touching(traffic, {x = game.car.x + ct * mid, y = game.car.y + sn * mid, z = 0,
+        yaw = game.car.th, hl = p.wheelbase / 2 + FC.OVERHANG, hw = (p.track + 0.25) / 2})) do w.touch = id end
+    end})
+  return r, w
+end
+
+local function crawlRow(r, what)
+  for _, m in ipairs(r.events) do
+    local f = m.fields or m
+    if f.crawl == what then return f end
+  end
+end
+
+local function crawledRound(r, w)
+  T.ok(crawlRow(r, "start") and crawlRow(r, "done"), "crawled: " .. phases(r))
+  T.ok(r.s >= r.jS + 60 and not r.trail:find("parked", 1, true) and not r.trail:find("stopping", 1, true),
+    "on down the road: " .. r.trail)
+  T.ok(w.v <= 2.8, string.format("under the crawl's cap: %.2f m/s", w.v))
+  T.ok(w.off <= 0.15, string.format("on its probed line: %.2f m off", w.off))
+end
+
+T.test("q107 crawl: a corner with a node chain after it, from standing askew, both traffic sides and turn sides", function()
+  for _, cs in ipairs({{1, false}, {-1, false}, {1, true}, {-1, true}}) do
+    local r, w = crawlDrive(cs[1], {lanes = true, rhd = cs[2]})
+    local f = crawlRow(r, "start") or {}
+    print(string.format("    crawl side %d rhd %s: len %s R %s off %s, v %.2f, off line %.2f, %s s, out-leg lat %.2f, %s", cs[1],
+      tostring(cs[2]), tostring(f.len), tostring(f.radius), tostring(f.off), w.v, w.off, w.t0 and w.t1 - w.t0 or "-",
+      r.latOut, phases(r)))
+    T.ok(phases(r):find("room:legs", 1, true) ~= nil, "refused for its legs: " .. phases(r))
+    crawledRound(r, w)
+    T.ok(r.latOut <= 2.3 - HALF + EXIT_TOL, string.format("on the outgoing road: %.2f m off", r.latOut))
+  end
+end)
+
+T.test("q107 crawl: windows renewed during the crawl leave its line; the newest one drives on after it", function()
+  local r, w = crawlDrive(1, {})
+  crawledRound(r, w)
+  T.ok(w.next and w.t1 - w.t0 > 1, "windows came during the crawl")
+  T.eq(w.swaps, 0, "one line all the way")
+  T.ok(w.after and w.after.seq >= w.next.seq and w.after.path ~= w.path, "the newest window after it: "
+    .. tostring(w.after and w.after.seq) .. " / " .. tostring(w.next and w.next.seq))
+end)
+
+T.test("q107 crawl: a car driving through the junction during the crawl is not hit; the crawl goes on", function()
+  for _, way in ipairs({{{14, 101, 0}, {-60, 101, 0}}, {{-6, 116, 0}, {-6, 40, 0}}}) do
+    local came
+    local r, w = crawlDrive(1, {cars = {{id = 7, path = way, len = 4.5, wid = 1.9, gone = true, speed = 5}},
+      onFrame = function(game, _, st, w)
+        -- (it comes across the turn once the crawl is under way)
+        if not came and st.crawl and st.crawl.path and FC.speed(game.car) > 1.5 then
+          came = game.t
+          FT.respawn(w.traffic, 7, 0)
+        end
+      end})
+    local f = crawlRow(r, "done") or {}
+    print(string.format("    crawl, a crossing car: driven %s s, held %s s, %s", tostring(f.t), tostring(f.held), phases(r)))
+    T.ok(came and (f.held or 0) > 0.3, "it came during the crawl and held it")
+    T.ok(not w.touch, "no contact")
+    crawledRound(r, w)
+  end
+end)
+
+T.test("q107 crawl: a car driving up beside the swinging front corner is not touched", function()
+  -- (a car on the outgoing road's far side, beside the crawl: the vehicle guard alone touched all three)
+  for _, y in ipairs({102.6, 103.0, 103.4}) do
+    local came
+    local r, w = crawlDrive(1, {cars = {{id = 7, path = {{14, y, 0}, {-60, y + 3, 0}}, len = 4.5, wid = 1.9, gone = true, speed = 4}},
+      onFrame = function(game, _, st, w)
+        if not came and st.crawl and st.crawl.path and FC.speed(game.car) > 1 then
+          came = game.t
+          FT.respawn(w.traffic, 7, 0)
+        end
+      end})
+    local f = crawlRow(r, "done") or {}
+    print(string.format("    crawl, a car beside at y %.1f: driven %s s, held %s s, %s", y, tostring(f.t), tostring(f.held), phases(r)))
+    T.ok(came and (f.held or 0) > 0.5, "held for it")
+    T.ok(not w.touch, "no contact at y " .. y)
+    crawledRound(r, w)
+  end
+end)
+
+T.test("q107 crawl: a car pushed beside its join is not done there", function()
+  local pushed
+  local r = crawlDrive(1, {onFrame = function(game, vown, st)
+    local cr = st.crawl
+    if not pushed and cr and cr.path and P.project(cr.path, game.car.x, game.car.y).s > cr.joinS - 1.5 then
+      pushed = true
+      local p = P.pointAt(cr.path, cr.joinS + 2)
+      FC.place(game.car, p.x - 1 * p.ty, p.y + 1 * p.tx, nil, 2)
+    end
+  end})
+  T.eq((crawlRow(r, "abort") or {}).why, "off_line", "given up: " .. phases(r))
+  T.eq(crawlRow(r, "done"), nil, "not done")
+end)
+
+T.test("q107 crawl: a turn that never clears of traffic is crawled after 15 s", function()
+  local r, w = crawlDrive(1, {onFrame = function(_, vown, st)
+    if not st.crawl or not st.crawl.path then vown.debugVeh().cornerClear = function() return false end end
+  end})
+  crawledRound(r, w)
+  T.ok(w.t0 >= 15 and w.t0 < 18, "waited first: " .. w.t0)
+end)
+
+T.test("q107 crawl: a car pushed off its probed line stops there", function()
+  local pushed
+  local r = crawlDrive(1, {onFrame = function(game, _, st)
+    if not pushed and st.crawl and st.crawl.path and game.car.y > 95 then
+      pushed = true
+      FC.place(game.car, game.car.x + 0.7, game.car.y, nil, 2)
+    end
+  end})
+  local f = crawlRow(r, "abort") or {}
+  T.eq(f.why, "off_line", "given up: " .. phases(r))
+  T.ok(r.trail:find("parked(turn_room)", 1, true) ~= nil, "a controlled stop: " .. r.trail)
+end)
+
+T.test("q107 crawl: a 0.14 m kerb across the way is crawled over", function()
+  -- (a raised plate from x = -3.0 on: its edge across the outgoing way)
+  local r, w = crawlDrive(1, {ground = function(x) return x < -3 and 0.14 or 0 end})
+  crawledRound(r, w)
+end)
+
+T.test("q107 crawl: a wall at the outer front corner, a ditch in the wheel track, a dead end: the car stays stopped", function()
+  local function ditch(x, y) return x > -9 and x < -1.2 and y > 90 and y < 110 and x + y < 98 and x + y > 94.5 end
+  local cases = {
+    {"wall", {boxes = {{min = {x = -12, y = 101.3, z = -1}, max = {x = 6, y = 101.8, z = 3}}}}},
+    {"ditch", {drop = ditch, ground = function(x, y) return ditch(x, y) and -1 or 0 end}},
+    {"dead end", {boxes = {{min = {x = -7, y = 80, z = -1}, max = {x = -6.5, y = 130, z = 3}}}}},
+  }
+  for _, cs in ipairs(cases) do
+    local r, w = crawlDrive(1, cs[2])
+    local f = crawlRow(r, "no") or {}
+    print(string.format("    crawl %s: %s, why %s, s %.1f of J %.0f", cs[1], phases(r), tostring(f.why), r.s, r.jS))
+    T.ok(crawlRow(r, "no") and w.n == 0, cs[1] .. ": no line: " .. phases(r))
+    T.ok(r.trail:find("parked(turn_room)", 1, true) and r.s < r.jS - 4 and not r.overDrop, cs[1] .. ": stopped before it")
+  end
 end)
 
 return T

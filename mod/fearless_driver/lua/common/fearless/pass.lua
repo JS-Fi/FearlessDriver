@@ -63,8 +63,9 @@
 --        return: the group grows past it, the group pass over the queue is
 --        taken when planned and no known oncoming car meets it (plan.onc),
 --        else the first gap return none meets, else the first.
---        "junction" (a sample
---        with junction = true over [ego.s, sRet]). On a two-way road the
+--        "two_way" (a one-way road that turns two-way before sRet),
+--        "junction" (mode "oncoming": a sample
+--        with junction = true, a main crossing (q114), over [ego.s, sRet]). On a two-way road the
 --        sight need's bound is needFits, or in bold mode (0.4.7 pass-047 3,
 --        "Rohkea ohitus kaikkialle") reserve boldFits: the bold sight's need
 --        within trackRange; plan.needBold then holds it.
@@ -231,7 +232,7 @@
 --        the most a passed car is ahead of its plan prediction (s + v dt +
 --        a dt^2 / 2, dt = now - plan.t, its speed capped at max(v, plan.vL))
 --        now (> 0: it accelerated more; a gone one counts 0), and its id.
---   endOn(T, path, prof, ego, plan, style, now) -> sEnd, tPass
+--   endOn(T, path, prof, ego, plan, style, now, gap) -> sEnd, tPass   (gap: instead of style.passGap)
 --        plan's end (the own rear passGap ahead of the group's front, as in
 --        plan) for ego driving prof on path: the passed cars from T (on
 --        path; the plan's prediction for a gone one). nil when never.
@@ -584,6 +585,8 @@ function M.plan(T, path, prof, ego, style, opts)
     return nil, "gain", M.trackInfo({vWish = vWish, vL = lead.v, gap = gap}, info, ego.s)
   end
   local road = roadAt(path, lead.s, rhd)
+  -- (q124c) a pass on the near side over the shoulder: no oncoming lane, no sight, a lanes-like plan
+  if opts.near == true and road.mode == "oncoming" then road.mode = "near" end
   local minGap, passGap = style.minGap or 4, style.passGap or 5
   local ownLen = dims.front + dims.rear
   -- the cars ahead in the lead's lane, nearest first
@@ -780,9 +783,15 @@ function M.plan(T, path, prof, ego, style, opts)
         needBold = nb
       end
     end
-    for _, p in ipairs(path.pts) do
+    -- (q114) only a main crossing is marked (window markCrossings); the own direction's lanes pass over any
+    for _, p in ipairs(road.mode == "oncoming" and path.pts or {}) do
       if p.s > sRet then break end
-      if p.s >= ego.s and p.junction == true then return nil, "junction" end
+      if p.s >= ego.s and p.junction == true then return nil, "junction", {jleg = p.jleg, jown = p.jown} end
+    end
+    -- a one-way road's pass is back before the road turns two-way: the corridor knows no divider there
+    for _, p in ipairs(road.div == nil and path.pts or {}) do
+      if p.s > sRet then break end
+      if p.s >= ego.s and type(p.lb) == "number" and p.lb >= 1 then return nil, "two_way" end
     end
     local ids, cars = {}, {}
     for k, c in ipairs(group) do
@@ -950,7 +959,7 @@ function M.probe(path, ego, plan, opts)
   local road = roadAt(path, sIn, plan.rhd)
   local rhd = plan.rhd == true
   local lead = plan.cars[1]
-  local margin = plan.mode == "oncoming" and plan.passSideGap or nil
+  local margin = (plan.mode == "oncoming" or plan.mode == "near") and plan.passSideGap or nil
   -- a car's lateral on the path at s: its route offset d (carOn: measured at
   -- its own place) less the path's dev at s (0.4.7 pass-047 1: the car keeps
   -- its place on the road, not on the own path; its lat at its own place
@@ -964,10 +973,29 @@ function M.probe(path, ego, plan, opts)
     local _, dev = sampleAt(path, s)
     local q = P.pointAt(path, s)
     local hw = finite(q.hw) and q.hw > 0 and q.hw or road.hw
-    local hwL, hwR = max(0, hw + dev), max(0, hw - dev)
+    local wL, wR = hw, hw
+    if plan.mode == "lanes" then
+      -- (q113) a one-way carriageway's paved room beyond the map's width
+      local a = sampleAt(path, s)
+      wL, wR = max(hw, a.wl or 0), max(hw, a.wr or 0)
+    end
+    local hwL, hwR = max(0, wL + dev), max(0, wR - dev)
     local divLat = road.div and road.div - dev or nil
     local out = {}
-    if plan.mode == "oncoming" then
+    if plan.mode == "near" then
+      -- (q124c) the near side's pass: everything up to the passed cars' far side is occupied (the oncoming
+      -- lane included), the free gap beyond them reaches over the shoulder (cells to opts.near m beyond hw)
+      local reach = finite(opts.near) and opts.near or 0
+      if rhd then
+        local lo = huge
+        for _, c in ipairs(plan.cars) do lo = min(lo, latOf(c, dev) - c.hw) end
+        out[1] = {lo, hwR + reach}
+      else
+        local hi = -huge
+        for _, c in ipairs(plan.cars) do hi = max(hi, latOf(c, dev) + c.hw) end
+        out[1] = {-hwL - reach, hi}
+      end
+    elseif plan.mode == "oncoming" then
       if margin then
         -- the passed cars' bodies to the own side's edge, the evader keeping
         -- passSideGap to them (obs.margin) and the line's own bounds at the
@@ -1023,17 +1051,20 @@ function M.probe(path, ego, plan, opts)
   for k, r in ipairs(at) do
     runs[k] = {lo = r[1], hi = r[2], sFront = sIn, sBack = sEnd, long = false, steps = varies and sts[k] or nil}
   end
-  local cells = PK.cells(hwL, hwR, step, runs, opts.shoulder == true and margin and {shoulder = M.SHOULDER} or nil)
+  local cells = PK.cells(hwL, hwR, step, runs, plan.mode == "near" and finite(opts.near) and opts.near > 0
+    and {shoulder = opts.near} or opts.shoulder == true and margin and {shoulder = M.SHOULDER} or nil)
   if not cells then return nil end
   local q = road.q
   local off = latOf(lead, devIn)
   return {id = M.id(plan.id), track = plan.id, d = sIn - (ego.s + front), lat = off,
     x = q.x + off * q.ty, y = q.y - off * q.tx, z = q.z or 0, t = opts.now, retry = true, src = "pass",
-    members = plan.ids, margin = margin,
+    members = plan.ids, margin = margin, way = plan.mode == "lanes" or nil,
     -- (the passing side's edge margin, as M.fits: fearless/cons c.edge)
     -- (0.4.7 S: opts.shoulder, the caller's gates passed: the shoulder's)
     edge = margin and (opts.shoulder == true and M.shoulderEdge() or M.edge()) or nil,
     shoulderPass = margin and opts.shoulder == true or nil,
+    -- (q124c: the local window's least reach, a near pass's route to its return and the braking after it)
+    reach = finite(opts.reach) and opts.reach or nil,
     -- (0.4.7 pass-047 1: the lead's route offset and the path's dev at sIn,
     -- the evader's "empty" reject logs them)
     leadD = finite(lead.d) and lead.d or nil, devIn = devIn,
@@ -1115,7 +1146,7 @@ function M.validate(T, path, prof, ego, style, now, opts)
   -- under way alike: the evader's standing-obstacle margins are not the
   -- moving pass's, and the hysteresis is the moving ones' only.
   local pBody, gapMove = pPassed, gap
-  if plan and plan.mode == "oncoming" and finite(plan.passSideGap) then
+  if plan and (plan.mode == "oncoming" or plan.mode == "near") and finite(plan.passSideGap) then
     pBody = {lat0 = 0, latRate = 0}
     gapMove = opts.keep and max(0, plan.passSideGap - M.KEEP_SLACK) or plan.passSideGap
   end
@@ -1143,9 +1174,13 @@ function M.validate(T, path, prof, ego, style, now, opts)
         local age = (finite(now) and finite(tr.t)) and max(0, now - tr.t) or 0
         local still = (tr.speed or 0) < TR.STILL_V
         local po = passed[id] and (still and pPassed or pBody) or (still and pStill or pMove)
+        -- (q124c) a near-side pass leaves the oncoming lane alone: its cars as observed, no grown margin
+        local nearOnc = plan and plan.mode == "near" and cls == "oncoming"
+        if nearOnc then po = pPassed end
         local function other(t) return TR.predict(T, tr, t + age, buf, po) end
         -- (a stopped car, reserve stopped, keeps oncomingGap as an oncoming one: 0.4.7 pass-047)
-        local pad = passed[id] and (still and gap or gapMove) or ((cls == "oncoming" or RS.stopped(tr)) and gapOn) or 0
+        local pad = passed[id] and (still and gap or gapMove) or nearOnc and 0
+          or ((cls == "oncoming" or RS.stopped(tr)) and gapOn) or 0
         local tc = TR.sweep(planned, other, 0, passed[id] and tRet or t1, {pad = pad})
         if lead > 0 then
           -- (0.4.8 Codex fix 2) the whole headway, not only its end: the footprint stretched forward over the
@@ -1482,7 +1517,7 @@ function M.noneWay(T, path, prof, ego, style, now, opts)
   return "guard", idS
 end
 
-function M.endOn(T, path, prof, ego, plan, style, now)
+function M.endOn(T, path, prof, ego, plan, style, now, gap)
   style = type(style) == "table" and style or {}
   if type(T) ~= "table" or type(T.tracks) ~= "table" or type(path) ~= "table" or type(ego) ~= "table"
     or not finite(ego.s) or type(plan) ~= "table" or type(plan.cars) ~= "table" then
@@ -1506,7 +1541,7 @@ function M.endOn(T, path, prof, ego, plan, style, now)
   end
   if #cars == 0 then return nil end
   local _, info = GD.egoTrack(path, prof, ego.s, ego.v, dims, M.MAX_T)
-  local passGap = style.passGap or 5
+  local passGap = finite(gap) and gap or style.passGap or 5
   local tPass = firstRoot(function(t)
     local f = -huge
     for _, c in ipairs(cars) do

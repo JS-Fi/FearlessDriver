@@ -289,6 +289,16 @@ T.test("pass: plan - gain, a standing lead, horizon, no lead", function()
     "lead", "an unknown id")
 end)
 
+T.test("pass: plan - a one-way road's pass is back before the road turns two-way", function()
+  for _, from in ipairs({150, 1e9}) do
+    local win = pathOf(zero)
+    for _, p in ipairs(win.pts) do p.lf, p.lb = 2, p.s >= from and 2 or 0 end
+    local plan, why = PS.plan(traffic({car(1, 25, -1.75, 15)}), win, wish(win, 15, 25), ego(15), STYLE)
+    T.eq(plan and plan.mode, from > 1e6 and "lanes" or nil, "from " .. from)
+    T.eq(why, from < 1e6 and "two_way" or nil)
+  end
+end)
+
 T.test("pass: plan - a junction over [s, sRet] refuses; one beyond it does not", function()
   local S = traffic({car(1, 25, -1.75, 15)})
   local win = pathOf(zero)

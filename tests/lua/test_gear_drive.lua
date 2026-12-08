@@ -568,6 +568,42 @@ T.test("gear drive: a frozen profile learns no launch gear", function()
   T.ok(sum and not (sum.launch and sum.launch.DIRT), "nothing learnt: " .. lit(sum and sum.launch))
 end)
 
+-- q125 A: a weak car cannot start up an 8 % dirt slope in the loose surface's 2nd gear.
+local function hillLaunch(profile)
+  local weak = FC.gearbox({torque = {{0, 140}, {7000, 140}}})
+  local game = newGame({gearbox = weak, surfaceAt = function() return FC.DIRT end})
+  local pts, total = track({{len = 300}})
+  for _, p in ipairs(pts) do p.z = 0.08 * p.y end
+  game.car.world.ground = function(_, y) return 0.08 * y end
+  start(game, pts, total, profile, "obstacles = false")
+  local movedAt
+  local rolled = 0
+  drive(game, 12, function(g)
+    local u = FC.body(g.car)
+    rolled = math.max(rolled, -u)
+    if not movedAt and u > 0.3 then movedAt = g.t end
+  end, function() return movedAt ~= nil end)
+  game.rolled = rolled
+  return game, movedAt
+end
+
+T.test("gear drive: a start up a dirt slope that does not move the car drops to 1st within 2 s and learns it", function()
+  local game, movedAt = hillLaunch(nil)
+  local sum = find(game, "gear_summary")
+  local shifts = kinds(game, "shift")
+  local back = nil
+  for _, m in ipairs(shifts) do if m.to == 1 and m.reason == "launch" and m.from == 2 then back = m end end
+  T.ok(back, "a launch shift 2 -> 1: " .. shiftLog(game))
+  T.ok(back and back._t < 4, "within 2 s of the 2nd: " .. tostring(back and back._t))
+  T.ok(movedAt and movedAt < 8, "the car moved off at " .. tostring(movedAt))
+  local prof = fresh()
+  prof.gear = {launch = {DIRT = {g = 1, n = 1}}}
+  local game1, moved1 = hillLaunch(prof)
+  T.ok(moved1 and moved1 < 5, "a learnt 1st starts at once: " .. tostring(moved1))
+  io.write(string.format("hill: moved at %s s (learnt 1st %s); shifts %s; launch %s\n", tostring(movedAt), tostring(moved1),
+    shiftLog(game), lit(sum and sum.launch)))
+end)
+
 -- Arcade modes and faults -------------------------------------------------------------------------
 
 for _, case in ipairs({
@@ -853,7 +889,8 @@ T.test("gear drive: behind a car accelerating gently (1 m/s^2) from 10 to 25 m/s
     if m.to > m.from then
       ups = ups + 1
       rpms[#rpms + 1] = string.format("%d", m.rpm)
-      T.ok(m.rpm < 0.8 * FC.MANUAL6.maxRPM, string.format("%d->%d well under the power point: %d rpm (%s)", m.from, m.to,
+      -- (q117: 0.85, not 0.8: the car closes up to its 0.5 s gap first, 1->2 at 5714 rpm)
+      T.ok(m.rpm < 0.85 * FC.MANUAL6.maxRPM, string.format("%d->%d well under the power point: %d rpm (%s)", m.from, m.to,
         m.rpm, m.reason))
     end
   end

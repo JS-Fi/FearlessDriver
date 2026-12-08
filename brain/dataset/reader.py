@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from brain.acceptance.log import _opt_num
+
 
 @dataclass
 class RawLog:
@@ -32,6 +34,14 @@ class RawLog:
     wxs: list[dict[str, Any]] = field(default_factory=list)
     marks: list[dict[str, Any]] = field(default_factory=list)  # the owner's ``mark`` events (marks.mark_records)
     recovers: list[dict[str, Any]] = field(default_factory=list)  # data-collection mode's ``data_recover`` events
+    tele: list[tuple[float, float]] = field(default_factory=list)  # telemetry (ge_t, damage), file order
+    speeds: list[tuple[float, float]] = field(default_factory=list)  # telemetry (ge_t, speed m/s), file order
+    # the traffic the AI (``tr_car``) and the owner (``w_tr_car``) saw: (ge_t, cars), a car is (id, dir, s, d, v)
+    tr: list[tuple[float, list[tuple[Any, Any, float, float, float]]]] = field(default_factory=list)
+    w_tr: list[tuple[float, list[tuple[Any, Any, float, float, float]]]] = field(default_factory=list)
+    crosses: list[tuple[float, Any]] = field(default_factory=list)  # ``cross`` events: (ge_t, id of the crossing car)
+    # the car's full-throttle envelope: every ``power`` / ``w_power`` record (ge_t, veh_id, speeds, accelerations)
+    powers: list[tuple[float, Any, list[float], list[float]]] = field(default_factory=list)
     dec_wx: list[dict[str, Any] | None] = field(default_factory=list)
     rejects: Counter = field(default_factory=Counter)
 
@@ -52,6 +62,18 @@ class RunEvents:
 
 def _str(x: Any) -> str | None:
     return x if isinstance(x, str) else None
+
+
+def _cars(raw: list[Any]) -> list[tuple[Any, Any, float, float, float]]:
+    """The cars of a ``tr_car`` row that have an id, a direction and numbers for s, d and v."""
+    out = []
+    for c in raw:
+        if not isinstance(c, dict) or c.get("id") is None:
+            continue
+        s, d, v = _opt_num(c.get("s")), _opt_num(c.get("d")), _opt_num(c.get("v"))
+        if s is not None and d is not None and v is not None:
+            out.append((c["id"], c.get("dir"), s, d, v))
+    return out
 
 
 def read_log(path: Path) -> RawLog:
@@ -77,7 +99,13 @@ def read_log(path: Path) -> RawLog:
                 continue
             ev = rec.get("event")
             rid = rec.get("run_id")
-            if ev == "profile":
+            if ev is None and "speed" in rec:
+                t, d = _opt_num(rec.get("ge_t")), _opt_num(rec.get("damage"))
+                if t is not None and d is not None:
+                    log.tele.append((t, d))
+                if t is not None and (v := _opt_num(rec.get("speed"))) is not None:
+                    log.speeds.append((t, v))
+            elif ev == "profile":
                 key = _str(rec.get("key"))
                 if key is not None:
                     last_key[rid] = key
@@ -90,9 +118,20 @@ def read_log(path: Path) -> RawLog:
                     log.dec_wx.append(cur_wx)
                 else:
                     log.outs.append(rec)
+            elif ev in ("power", "w_power"):
+                t, vs, acc = _opt_num(rec.get("ge_t")), rec.get("v"), rec.get("a")
+                if (t is not None and isinstance(vs, list) and isinstance(acc, list) and len(vs) == len(acc)
+                        and all(_opt_num(x) is not None for x in vs + acc)):
+                    log.powers.append((t, rec.get("veh_id"), vs, acc))
             elif ev == "wx":
                 cur_wx = rec
                 log.wxs.append(rec)
+            elif ev in ("tr_car", "w_tr_car"):
+                if (t := _opt_num(rec.get("ge_t"))) is not None and isinstance(rec.get("cars"), list):
+                    (log.tr if ev == "tr_car" else log.w_tr).append((t, _cars(rec["cars"])))
+            elif ev == "cross":
+                if (t := _opt_num(rec.get("ge_t"))) is not None and rec.get("id") is not None:
+                    log.crosses.append((t, rec["id"]))
             elif ev == "mark":
                 log.marks.append(rec)
             elif ev == "data_recover":

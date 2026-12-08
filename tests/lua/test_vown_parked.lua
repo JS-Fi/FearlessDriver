@@ -110,7 +110,7 @@ end
 -- Returns r: the facts (contact, the least speed and side gap per parked
 -- car while beside it, TRAFFIC_WAIT time, veh_ms peak).
 local function run(o)
-  local car = {speed = o.speed or 0, world = o.world}
+  local car = {speed = o.speed or 0, world = o.world, y = o.y}
   local game = newGame({segments = o.segments, car = car, setup = function(g)
     if o.hwAt then for _, n in pairs(g.mapNodes) do n.radius = o.hwAt(n.pos.y) end end
     laneTrack(g, o.lanes or "-+")
@@ -358,6 +358,48 @@ T.test("vown parked: the same bend without the wall -> passed, no contact", func
   T.eq(r.hit, nil, "no contact")
   T.ok(r.ended and msg(r.game, "parked", "arrived"), "arrived: " .. trail(r.game))
   T.ok(srcTraffic(r.game, r.ev0, "start", "veh:751"), "passed")
+end)
+
+-- 5b. A crest ahead (q125 B) ---------------------------------------------------------------------------
+
+-- Standing behind a car parked 45 m ahead with a hill crest 130 m ahead of the pull-out: the oncoming
+-- lane is seen to the crest (~110 m), under the need from a standstill. No oncoming car for a while:
+-- after a short wait (VEH.SIGHT_WAIT_S) the bold sight lets the car go; an oncoming car seen in the
+-- way still holds it.
+local function crestStand(oncoming)
+  local CREST, W, H = 95, 120, 8
+  local function ground(_, y)
+    local u = (y - CREST) / W
+    return abs(u) < 1 and H * (1 - u * u) or 0
+  end
+  return run({segments = {{len = 500}}, speed = 0, maxS = 40, world = R.newWorld({ground = ground}),
+    cars = function(_, line, back, L)
+      local cars = {parkedCar(771, line, 45, 2.0)}
+      if oncoming then cars[#cars + 1] = {id = 772, path = back, s0 = L - 420, speed = 14} end
+      return cars
+    end})
+end
+
+T.test("vown parked: standing behind a parked car with a crest ahead, no traffic -> goes after a short wait, no contact",
+  function()
+  local r = crestStand(false)
+  T.eq(r.hit, nil, "no contact")
+  local ref = phases(r.game, "reserve", r.ev0, "refuse")
+  local st = phases(r.game, "evade", r.ev0, "start")[1]
+  io.write(string.format("vown parked: crest: refusals %d (first sight %s need %s), started %s, ended %s\n",
+    #ref, tostring(ref[1] and ref[1].rec.sight), tostring(ref[1] and ref[1].rec.need), tostring(st ~= nil), tostring(r.ended)))
+  T.ok(st, "the pull-out started: " .. trail(r.game))
+  T.ok(r.ended and msg(r.game, "parked", "arrived") or (r.gap[771] and r.gap[771] > 0.3), "passed the parked car")
+end)
+
+T.test("vown parked: the same crest, an oncoming car seen on the way -> no pull-out over its lane, passed after it, no contact",
+  function()
+  local r = crestStand(true)
+  T.eq(r.hit, nil, "no contact")
+  T.ok(r.ended and msg(r.game, "parked", "arrived"), "arrived: " .. trail(r.game))
+  local ref = phases(r.game, "reserve", r.ev0, "refuse")
+  io.write(string.format("vown parked: crest + oncoming: %d refusals, first %s, waited %.1f s\n", #ref,
+    tostring(ref[1] and ref[1].rec.why), r.waitT))
 end)
 
 -- 6. An oncoming car appears before the return point -------------------------------------------------
@@ -1046,4 +1088,55 @@ T.test("vown lead: no lead stop or hold for a parked car the parked logic passes
     id = lead({x = 40, y = 0.925 + 0.95 + 0.1, byaw = 0}, false)
     T.eq(id, 9, "a parked car the body reaches (0.1 m): still the lead")
   end)
+end)
+
+-- 5c. Close behind a standing car (q125 D) ---------------------------------------------------------------
+
+-- Standing 4.3 m behind a car parked at offset OFF on the own side of a two-way road, no other traffic: the
+-- corner swing of the pull-out does not fit the road's edge from here. The car backs up a little and plans
+-- again (nothing close behind it), then passes; it never reverses into anything.
+local y0Pass = 60
+local function closeStand(off, behind)
+  local rearGap = 4.3
+  local y0 = 30
+  return run({segments = {{len = 500}}, speed = 0, maxS = 80, y = y0, ["until"] = function(g) return g.car.y > y0 + 40 end,
+    cars = function(_, line)
+      local cars = {parkedCar(781, line, y0 + rearGap + 2.16 + 2.25, off)}
+      if behind then cars[#cars + 1] = {id = 782, path = line, s0 = y0 - 2.44 - behind - 2.25, speed = 0,
+        parked = false, len = 4.5, wid = 1.9} end
+      return cars
+    end,
+    onFrame = function(game, st, r)
+      -- (the way the car came: a trace 15 m behind it, as a car that drove up to the standing one has)
+      if st and st.mode == "drive" and not r.seeded then
+        r.seeded = true
+        local tr = {}
+        for i = -15, 0 do tr[#tr + 1] = {x = 0, y = game.car.y + i, z = 0} end
+        st.boTrace = tr
+      end
+    end})
+end
+
+for _, off in ipairs({1.2, 1.65}) do
+  T.test("vown parked: standing 4.3 m behind a car parked at offset " .. off .. " -> backs up and passes, no contact",
+    function()
+    local r = closeStand(off)
+    local bo = phases(r.game, "backoff", r.ev0, "start")[1]
+    local st = phases(r.game, "evade", r.ev0, "start")[1]
+    io.write(string.format("vown parked: close %.2f: backoff %s, evade start %s, y %.1f ended %s hit %s\n", off,
+      tostring(bo ~= nil), tostring(st ~= nil), r.game.car.y, tostring(r.ended), tostring(r.hit)))
+    T.eq(r.hit, nil, "no contact")
+    T.ok(bo and bo.rec.why == "stuck", "a back-off for the standing car (why stuck)")
+    T.ok(bo and bo.rec.d >= 3 and bo.rec.d <= 5, "first back-off 3-5 m: " .. tostring(bo and bo.rec.d))
+    T.ok(r.game.car.y > y0Pass, "passed: y " .. r.game.car.y)
+  end)
+end
+
+T.test("vown parked: a car 1 m behind as well as the standing one ahead -> no reverse, no contact", function()
+  local r = closeStand(1.2, 1.0)
+  io.write(string.format("vown parked: boxed in: backoff %s, y %.1f hit %s\n",
+    tostring(phases(r.game, "backoff", r.ev0, "start")[1] ~= nil), r.game.car.y, tostring(r.hit)))
+  T.eq(r.hit, nil, "no contact")
+  T.eq(#phases(r.game, "backoff", r.ev0, "start"), 0, "no back-off with a car close behind")
+  T.ok(r.game.car.y > 29.7, "not reversed: y " .. r.game.car.y)
 end)

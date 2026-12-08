@@ -84,6 +84,15 @@ M.CACHE_MAX = 8       -- an obstacle's ground probe results kept (the oldest dro
 M.DECIDE_HOLD = 3     -- s the car may stand still before the obstacle while a decision is open
 M.HOLD_V = 0.3        -- m/s: standing still (fearless_vown PARK_SPEED)
 M.COMMIT_LAT = 0.3    -- m: a solution this far from the driving path at the car plans again (commit)
+-- (q117) m: the same for a close overtake (ctx.close): from a few metres behind the lead the line out starts at once and the
+-- probe's age (~0.5 s of travel) puts the car 0.4 - 0.9 m beside it; it came back to the line within its first metres
+-- (a refusal "moved" every second held a pass that was wanted at 7 m for 11 s at 12 m/s). The acceptance checks the
+-- solution from the car's place as before.
+M.COMMIT_LAT_PASS = 0.6
+-- (q117) m/s: the speed the braking envelope may be exceeded by for an overtake's line out (ctx.accept): from close
+-- behind the lead the line out is at the grip's limit and the car's speed was 0.1 m/s over it at 20 m/s ("speed",
+-- the pass held until the car had dropped back 25 m); the driving profile sheds that in the first metres.
+M.SPEED_SLACK_PASS = 0.2
 M.COMMIT_MARGIN = 0.5 -- m: the line's start must lie this far ahead of the rear axle
 M.BRAKE_HEADROOM = 1.15 -- the braking to the entry speed planned with this headroom
 M.SKIP_GAP = 0.3      -- m around the footprint in which a cluster is the passed obstacle
@@ -102,7 +111,7 @@ M.TWIN_FAIL = {empty = true, anchor = true} -- a road candidate's solve failures
 -- ctx.accept refusals that clear by themselves (the oncoming car passes, the
 -- sight opens, an overtake's plan is rebuilt): a road candidate refused for
 -- one of them keeps a shoulder squeeze waiting (step, "road_wait")
-M.TRANSIENT_REFUSE = {sight = true, oncoming = true, stopped = true, rebuild = true, confirm = true}
+M.TRANSIENT_REFUSE = {pass_long = true, sight = true, oncoming = true, stopped = true, rebuild = true, confirm = true}
 -- ... and those that retry a retry obstacle at REPLAN_HZ (retryLater): the
 -- oncoming car and the sight, an overtake's moving footprints ("validate":
 -- the oncoming car still meeting the line as it goes by) and its traffic
@@ -113,7 +122,8 @@ M.TRANSIENT_REFUSE = {sight = true, oncoming = true, stopped = true, rebuild = t
 -- nor "divider" (it clears as the car comes nearer the lead: at REPLAN_HZ
 -- the start came right at PASS_DIVIDER_T, too soon for the abort of a
 -- lead speeding up to show before the divider)
-M.QUICK_REFUSE = {sight = true, oncoming = true, stopped = true, validate = true, picture = true, confirm = true}
+M.QUICK_REFUSE = {sight = true, oncoming = true, stopped = true, validate = true, picture = true, confirm = true,
+  pass_long = true} -- (q106 "pass_long": an overtake's longer line refused, decided again on the usual one)
 -- ("stopped": fearless/reserve check's name for a stopped car beside the line, 0.4.7; refused as "oncoming" before)
 -- A start after a quick retry (QUICK_REFUSE) waits until the acceptance
 -- has held for the same candidate over this long (one REPLAN_HZ round,
@@ -215,8 +225,9 @@ end
 -- Road half-width at s on win as seen from the own path: the route's
 -- half-width less the path's offset from the route (conservative, symmetric),
 -- and the road's edge on each side of the path (the right one nearer by the
--- offset, lat > 0 = right): hw, hwL, hwR.
-local function roadHalf(win, s)
+-- offset, lat > 0 = right): hw, hwL, hwR. way (a pass in the own direction's
+-- lanes): the sides reach a one-way carriageway's paved room (q113: wl, wr).
+local function roadHalf(win, s, way)
   local p = P.pointAt(win, s)
   local pr = P.project(win, p.x, p.y, nil, p.z)
   local a, b = win.pts[pr.i], win.pts[pr.i + 1]
@@ -225,7 +236,9 @@ local function roadHalf(win, s)
   local len = b and b.s - a.s or 0
   local t = len > 1e-9 and min(1, max(0, (pr.s - a.s) / len)) or 0
   local dev = da + (db - da) * t
-  return max(0, p.hw - abs(dev)), max(0, p.hw + dev), max(0, p.hw - dev)
+  local wL, wR = p.hw, p.hw
+  if way then wL, wR = max(p.hw, a.wl or 0), max(p.hw, a.wr or 0) end
+  return max(0, p.hw - abs(dev)), max(0, wL + dev), max(0, wR - dev)
 end
 
 -- The side margin of an overtake's probe (ctx.obs.margin, fearless/pass
@@ -323,7 +336,7 @@ local function constraintFor(ctx, probe, c)
     sBack = sB, runs = runs, far = #far > 0 and far or nil, v = ctx.v, shoulder = c.shoulder,
     shoulderMax = shoulderMax, margin = ctx.obs.queueSqueeze and ctx.sideGap or sq and sq.gap or pm,
     vCap = crawl or ctx.obs.queueSqueeze and ctx.squeeze and ctx.squeeze.v or sq and sq.v or nil,
-    edge = not sq and pm and finite(ctx.obs.edge) and ctx.obs.edge or nil})
+    edge = not sq and pm and finite(ctx.obs.edge) and ctx.obs.edge or nil, way = ctx.obs.way})
   -- the evasion corridor reaches back to the car's place at the decision
   -- (cons.apply c.from): a line left wide by the previous pass may turn
   -- from where the car is; the ground probe covers the line from the car
@@ -442,7 +455,8 @@ end
 -- The feasibility check of a solution at the car (cons validate opts).
 local function checkOpts(ctx, path, popts, react)
   local s = carS(ctx, path)
-  return {from = s, feasible = {popts = popts, sCar = s, v = ctx.v, stopA = ctx.aBrake, react = react}}, s
+  local v = ctx.close and ctx.v - M.SPEED_SLACK_PASS or ctx.v
+  return {from = s, feasible = {popts = popts, sCar = s, v = v, stopA = ctx.aBrake, react = react}}, s
 end
 
 -- True when line a (world points) lies within tol of polyline b at every
@@ -876,7 +890,7 @@ end
 local function planBegin(ev, ctx, probe)
   local cur, half = ev.cur, ctx.car.halfWidth
   local gaps = EV.gaps(probe.cells, {hits = probe.hits})
-  local hw, hwL, hwR = roadHalf(ctx.win, probe.sFront)
+  local hw, hwL, hwR = roadHalf(ctx.win, probe.sFront, ctx.obs.way)
   -- an overtake: its own margin to the passed cars and none at the road's
   -- edge (the line's bounds keep the body on the road there)
   local pm = passMarginOf(ctx)
@@ -898,7 +912,7 @@ local function planBegin(ev, ctx, probe)
   end
   -- the local window reaches past the evasion corridor's end, so that the
   -- solution is back within the line mode's bounds on it (probeEnd)
-  local reach = max(CN.LOCAL_REACH, (probe.sBack or ctx.sCar) - ctx.sCar + CN.rampReach(ctx.v) + M.LOCAL_TAIL)
+  local reach = max(CN.LOCAL_REACH, finite(ctx.obs.reach) and ctx.obs.reach or 0, (probe.sBack or ctx.sCar) - ctx.sCar + CN.rampReach(ctx.v) + M.LOCAL_TAIL)
   local pts = CN.localPts(ctx.win.srcPts, ctx.win, ctx.sCar, reach)
   local work = {i = 0, cands = {}, sols = {}, queue = 0, reason = pts and "no_gap" or "local", pts = pts,
     hwL = hwL, hwR = hwR, tried = {}}
@@ -1220,7 +1234,7 @@ end
 local function commitOrReplan(ev, ctx, io, probe, sl)
   local cur, t0 = ev.cur, os.clock()
   local _, s = checkOpts(ctx, sl.path, sl.popts, M.REACT)
-  local ok, fi = CN.feasible(sl.path, sl.popts, s, ctx.v, ctx.aBrake, M.REACT)
+  local ok, fi = CN.feasible(sl.path, sl.popts, s, ctx.close and ctx.v - M.SPEED_SLACK_PASS or ctx.v, ctx.aBrake, M.REACT)
   local lastResort = not ok and sl.lastResort == true and cannotStop(ctx)
   -- (Codex review of P1a: a candidate that lost its braking margin since
   -- planFinish, e.g. carried over a twin round, is refused like the
@@ -1237,7 +1251,7 @@ local function commitOrReplan(ev, ctx, io, probe, sl)
       and P.project(sl.path, sl.line[1].x, sl.line[1].y).s <= s + M.COMMIT_LAT) then
       return false, "moved"
     end
-  elseif abs(onSol.lat - P.project(ctx.win, pose.x, pose.y).lat) > M.COMMIT_LAT then
+  elseif abs(onSol.lat - P.project(ctx.win, pose.x, pose.y).lat) > (ctx.close and M.COMMIT_LAT_PASS or M.COMMIT_LAT) then
     return fail(ev, ctx, io, "moved")
   end
   -- the caller's acceptance (10.4: the oncoming lane's reservation and sight)
@@ -1367,8 +1381,12 @@ local function step(ev, ctx, io)
     -- The cells show nothing at the radar's hit: the map cannot be trusted
     -- around this obstacle (e.g. a shape between the probe heights).
     if probe.own == false then return leave(ev, ctx, io, "unseen", true) end
+    cur.probe = probe
     return plan(ev, ctx, io, probe)
   end
+  -- (q104) a later picture of the obstacle may come without its cell probe (7.12.: the driver
+  -- fell over in the commitment's log at 26 m/s): the one the decision was planned on
+  probe = probe or cur.probe or {}
   -- The first candidate in order whose ground probe accepts it, once all
   -- before it are rejected; every result joins the obstacle's cache. Each
   -- one goes through the caller's acceptance (ctx.accept) on its own: a

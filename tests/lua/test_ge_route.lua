@@ -1522,3 +1522,266 @@ do
     T.eq(#routes(game), 1)
   end)
 end
+
+-- q110: on a road, stay on the road ------------------------------------------------------
+do
+  local FE = require("fake_earth")
+
+  -- The road of the 534 m leg's case: 100 m north to (0, 0) and on, then a right bend of
+  -- radius R about (R, 100), the straight chord from (0, 0) across its inside.
+  local R = 600
+  local function roadAt(s)
+    if s <= 100 then return 0, s, 0, 1 end
+    local a = (s - 100) / R
+    return R - R * math.cos(a), 100 + R * math.sin(a), math.sin(a), math.cos(a)
+  end
+  local function offBend(x, y)
+    if y < 100 then return abs(x) end
+    return abs(sqrt((x - R) ^ 2 + (y - 100) ^ 2) - R)
+  end
+  -- off(x, y): distance from the paved road's centre; hw its half width
+  local function terrain(g, off, hw, z)
+    local tb = {getMaterialIdxWs = function(_, p) return off(p.x, p.y) <= hw and 1 or 0 end,
+      getMaterial = function() return nil end,
+      getMaterialName = function(_, i) return i == 1 and "ASPHALT_OLD" or "GRASS" end}
+    rawset(g.genv, "scenetree", {findClassObjects = function() return {"tb"} end, findObject = function() return tb end})
+    rawset(g.genv, "core_terrain", {getTerrainHeight = function() return z end})
+  end
+  local function worstGap(a, b, x, y, reach)
+    local worst = 0
+    for _, p in ipairs(a) do
+      local far = sqrt((p.x - x) ^ 2 + (p.y - y) ^ 2)
+      if far <= reach then
+        local best = math.huge
+        for i = 1, #b - 1 do
+          local ax, ay, dx, dy = b[i].x, b[i].y, b[i + 1].x - b[i].x, b[i + 1].y - b[i].y
+          local t = max(0, min(1, ((p.x - ax) * dx + (p.y - ay) * dy) / max(dx * dx + dy * dy, 1e-9)))
+          best = min(best, sqrt((ax + dx * t - p.x) ^ 2 + (ay + dy * t - p.y) ^ 2))
+        end
+        worst = max(worst, best)
+      end
+    end
+    return worst
+  end
+
+  -- paved: the road's surface is in the terrain; side: Earth's line this far right of it
+  local function bendRun(paved, side)
+    local pl = {}
+    for s = -100, 1000, 20 do
+      local x, y, ux, uy = roadAt(s)
+      pl[#pl + 1] = {x + uy * side, y - ux * side}
+    end
+    local e = FE.new()
+    FE.setRoute(e, pl)
+    local game = newGame({segments = {{len = 20}}, links = true, setup = function(g)
+      rawset(g.genv, "beamngEarth_api", e.api)
+      if paved then terrain(g, offBend, 3.2, 0.01) end
+      for k in pairs(g.mapNodes) do g.mapNodes[k] = nil end
+      local fx, fy = roadAt(600)
+      g.mapNodes.n1 = {pos = W.vec3(0, 0, 0), radius = 3, links = {}}
+      g.mapNodes.n2 = {pos = W.vec3(fx, fy, 0), radius = 3, links = {}}
+      local l = {drivability = 1, oneWay = false, inNode = "n1", outNode = "n2"}
+      g.mapNodes.n1.links.n2, g.mapNodes.n2.links.n1 = l, l
+      W.setGpsRoute(g, {"n1", "n2"})
+    end})
+    -- the game replans to the same leg all the time, from the car
+    local fx, fy = roadAt(600)
+    local function replan()
+      W.setGpsRoute(game, {{pos = W.vec3(0, 0, 0)}, {pos = W.vec3(fx, fy, 0), wp = "n2", distToTarget = 5000}})
+    end
+    replan()
+    main(game).setObstacles(false, true)
+    local cmd0 = #game.sent
+    startOwn(game)
+    local worst, places, seen = 0, {}, 0
+    for _ = 1, 60 * 18 do
+      replan()
+      step(game)
+      worst = max(worst, offBend(game.car.x, game.car.y))
+      local n = #H.sentCmds(game, "setPath", cmd0 + 1)
+      if n > seen then seen, places[n] = n, {game.car.x, game.car.y} end
+      if geState(game) ~= "driving" then break end
+    end
+    local wins = {}
+    for i, c in ipairs(H.sentCmds(game, "setPath", cmd0 + 1)) do wins[i] = H.parsePts(c.code) end
+    return game, worst, wins, places
+  end
+
+  T.test("q110 GE: a 534 m leg across the country -> the car follows the sensed road, the same line in every window", function()
+    local game, worst, wins, places = bendRun(true, 2.5)
+    T.eq(geState(game), "driving", "still driving; " .. trail(game))
+    T.ok(game.car.x > 60, "well into the bend: " .. game.car.x)
+    T.ok(worst < 3, "the car never left the road: " .. worst)
+    local evs, look, ms = events(game, "path"), 0, 0
+    for _, ev in ipairs(evs) do
+      local r = ev.rec
+      T.ok((r.route_fix or 0) > 10 and r.route_kind == "fixed", "repaired: " .. tostring(r.route_kind))
+      T.ok((r.fix_w or 0) > 5, "centred: " .. tostring(r.fix_w))
+      look, ms = max(look, r.fix_look or 0), max(ms, r.route_ms or 0)
+    end
+    T.ok(look <= 500, "lookups a window: " .. look)
+    local gap, line = 0, 0
+    for i = 2, #wins do
+      local p = places[i]
+      if p then
+        local ahead = {} -- (without the window's back part, straight back from the car)
+        for k = 2, #wins[i] do ahead[k - 1] = wins[i][k] end
+        gap = max(gap, worstGap(ahead, wins[i - 1], p[1], p[2], i > 4 and 150 or 60))
+        for _, q in ipairs(wins[i]) do
+          if sqrt((q.x - p[1]) ^ 2 + (q.y - p[2]) ^ 2) < 80 and q.y > 0 then line = max(line, offBend(q.x, q.y)) end
+        end
+      end
+    end
+    print(string.format("q110 repaired windows: %d, max %d lookups, route %.2f ms max (fake map), window to window %.3f m,"
+      .. " line off the road's centre %.2f m, car %.2f m", #wins, look, ms, gap, line, worst))
+    T.ok(gap < 0.05, "no jitter between windows: " .. gap)
+    T.ok(line < 0.6, "the line is the road's centre: " .. line)
+  end)
+
+  T.test("q110 GE: the same leg without paved material -> Earth's own line, no stop", function()
+    local game, worst = bendRun(false, 1)
+    T.eq(geState(game), "driving", "still driving; " .. trail(game))
+    T.ok(game.car.x > 60 and worst < 3.5, "along the road: " .. worst)
+    T.eq(events(game, "path")[3].rec.fix_w, 0, "nothing centred")
+  end)
+
+  T.test("q110 GE: a repaired route running to Earth's end -> the window ends at the goal", function()
+    local e = FE.new()
+    FE.setRoute(e, {{0, -100}, {0, 247}})
+    local game = newGame({segments = {{len = 600}}, setup = function(g) rawset(g.genv, "beamngEarth_api", e.api) end})
+    W.setGpsRoute(game, {{pos = W.vec3(12, 0, 0)}, {pos = W.vec3(12, 30, 0)}, {pos = W.vec3(12, 60, 0)},
+      {pos = W.vec3(90, 120, 0), distToTarget = 900}})
+    startOwn(game)
+    local r = events(game, "ai_start_sent")[1].rec
+    T.eq(r.fix_why, "aside", "why")
+    T.ok(r.goal_dist and abs(r.goal_dist - 257) < 2, "goal_dist: " .. tostring(r.goal_dist))
+  end)
+
+  -- The car on a 2 km road; after `at` frames the local path hops to a road `hop` m to the
+  -- right for `frames` frames, then back. opts.route: Earth's line along the car's road.
+  local function hopRun(opts)
+    local e = FE.new()
+    if opts.route then FE.setRoute(e, {{0, -100}, {0, 4000}}) end
+    local game = newGame({segments = {{len = 2000}}, links = true, setup = function(g)
+      if not opts.noApi then rawset(g.genv, "beamngEarth_api", e.api) end
+      for i = 0, 150 do
+        g.mapNodes["h" .. i] = {pos = W.vec3(opts.hop or 10, 15 * i, 0), radius = 2.4, links = {}}
+      end
+    end})
+    if opts.init then opts.init(game) end
+    main(game).setObstacles(false, true)
+    startOwn(game)
+    for _ = 1, 60 * 8 do step(game) end
+    if opts.before then opts.before(game, e) end
+    local ev0, t0 = #events(game, "path"), game.t
+    for _ = 1, opts.frames do
+      local list, i0 = {}, math.floor(game.car.y / 15)
+      for i = i0, i0 + 50 do list[#list + 1] = {pos = W.vec3(opts.hop or 10, 15 * i, 0), wp = "h" .. i} end
+      list[#list].distToTarget = opts.noApi and 0 or 5000
+      W.setGpsRoute(game, list)
+      step(game)
+      if geState(game) ~= "driving" then break end
+    end
+    local tHop = game.t - t0
+    local out = {}
+    for i, ev in ipairs(events(game, "path")) do if i > ev0 then out[#out + 1] = ev.rec end end
+    if opts.back then
+      W.setGpsRoute(game, game.names)
+      for _ = 1, 120 do step(game) end
+    end
+    return game, out, tHop
+  end
+
+  T.test("q110 GE: the local path hops to a road 10 m aside, Earth's route goes on -> repaired, the car drives on", function()
+    local game, recs = hopRun({route = true, frames = 240, back = true})
+    T.eq(geState(game), "driving", "no off_road; " .. trail(game))
+    T.ok(abs(game.car.x) < 2.5, "on its road: " .. game.car.x)
+    T.ok(#recs >= 6, "windows: " .. #recs)
+    for i = 2, #recs do T.ok(recs[i].fix_why == "aside" and not recs[i].route_hold, "repaired, not held") end
+    local whys = {}
+    for _, d in ipairs(events(game, "win_dump")) do whys[d.rec.why or ""] = true end
+    T.ok(whys.fix and whys.fix_end, "the repair's start and end are dumped")
+  end)
+
+  T.test("q110 GE: a repaired stretch between one-way nodes is marked: its lanes stay unknown", function()
+    local game = hopRun({route = true, frames = 1})
+    local y, out = game.car.y, {}
+    for i, q in ipairs({{0, 0}, {0, 15}, {0, 30}, {60, 150}, {0, 300}, {0, 330}, {0, 360}}) do
+      out[i] = {x = q[1], y = y + q[2], z = 0, hw = 3, lf = 2, lb = 0}
+    end
+    local res, _, info = main(game).fix.route(out, {}, 300, game.gveh)
+    T.ok(info.fixed and info.rejoin == 5 and info.first == 4, "repaired: " .. tostring(info.reason))
+    for i, p in ipairs(res) do
+      local run = i >= info.first - 1 and i <= info.last
+      T.ok((p.laneNone == true) == run and (p.lf == nil) == run, "point " .. i)
+    end
+  end)
+
+  T.test("q110 GE: the same hop without Earth's route -> the last route is held; back as soon as the path is", function()
+    local game, recs = hopRun({frames = 180, back = true})
+    T.eq(geState(game), "driving", "no off_road; " .. trail(game))
+    T.ok(abs(game.car.x) < 2.5, "on its road: " .. game.car.x)
+    for i = 2, #recs do
+      local h = recs[i].route_hold
+      T.ok(h and h.why == "aside" and h.d > 6 and h.t <= 8, "held")
+    end
+    local evs = events(game, "path")
+    T.eq(evs[#evs].rec.route_hold, nil, "the local path again")
+  end)
+
+  T.test("q110 GE: a hold ends after 8 s or 100 m before the route's end; then the new path as before", function()
+    local game, recs, t = hopRun({frames = 60 * 12})
+    local held, after = 0, 0
+    for _, r in ipairs(recs) do
+      if r.route_hold then
+        T.eq(after, 0, "no second hold")
+        held = held + 1
+      elseif held > 0 then
+        after = after + 1
+      end
+    end
+    T.ok(held >= 4 and t <= 9.5, string.format("held %d windows, ended after %.1f s", held, t))
+    T.ok(after >= 1 or geState(game) ~= "driving", "the hopped path was sent")
+  end)
+
+  T.test("q110 GE: a new destination or a car put elsewhere -> no hold", function()
+    local _, recs = hopRun({frames = 40, before = function(_, e) e.routeVersion = e.routeVersion + 1 end})
+    for _, r in ipairs(recs) do T.eq(r.route_hold, nil, "a new destination is taken at once") end
+    T.ok(#recs >= 1, "windows")
+    local _, recs2 = hopRun({frames = 40, before = function(g) main(g).onVehicleResetted(W.VEH_ID) end})
+    T.ok(#recs2 >= 1 and recs2[1].route_hold == nil, "after a reset")
+  end)
+
+  T.test("q110 GE: a map without Earth -> every command as without the repair and the hold", function()
+    local function cmds(init)
+      local out = {}
+      local game = hopRun({noApi = true, frames = 60, hop = 5, init = init})
+      for _, c in ipairs(game.sent) do
+        -- (the run id and the window's seq are the clock's)
+        if c.code:find("pts = ", 1, true) then
+          out[#out + 1] = c.code:match("pts = .*")
+        elseif c.code:find("setPath(", 1, true) then
+          out[#out + 1] = c.code:match("setPath%b()"):gsub('^setPath%(.-, %d+, ', "")
+        end
+      end
+      return out, game
+    end
+    local real, game = cmds()
+    local plain = cmds(function(g)
+      main(g).fix.route = function(o, w) return o, w, {fixed = false} end
+      main(g).routeHold = function(w) return w end
+    end)
+    T.eq(#real, #plain, "the same windows")
+    for i = 1, #real do T.ok(real[i] == plain[i] and #real[i] > 50, "command " .. i .. " byte for byte") end
+    for _, ev in ipairs(events(game, "path")) do
+      T.ok(ev.rec.route_fix == nil and ev.rec.route_hold == nil, "untouched")
+    end
+    local M0 = main(game)
+    T.ok(#real > 10, "windows: " .. #real)
+    local same, w2 = {}, {}
+    local o, w, info = M0.fix.route(same, w2, 300, game.gveh)
+    T.ok(o == same and w == w2 and info.reason == "no_api", "the route's own tables")
+    local win = {pts = {{x = 0, y = 0, z = 0}, {x = 0, y = 50, z = 0}}}
+    T.ok(M0.routeHold(win, game.gveh) == win, "the window itself")
+  end)
+end

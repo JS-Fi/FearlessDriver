@@ -76,6 +76,20 @@ T.test("matext: the wire's runs round-trip (steps beyond hw, -1 none); nil witho
   T.eq(old[1].mxL, nil, "an older GE: none")
 end)
 
+T.test("matext: dropMedian takes the median side's room (wl right-hand, wr left-hand), the extents stay (q115)", function()
+  for _, rhd in ipairs({false, true}) do
+    local pts = road(2.5, true)
+    MX.unpack(pts, {5, MX.WAY + 2, 3}) -- (a one-way carriageway: wl, wr too)
+    T.ok(pts[1].wl and pts[1].wr and pts[1].mxL and pts[1].mxR, "the room before")
+    MX.dropMedian(pts, rhd)
+    for _, p in ipairs(pts) do
+      T.eq(p[rhd and "wr" or "wl"], nil, "the median side's room dropped, rhd " .. tostring(rhd))
+      T.ok(p[rhd and "wl" or "wr"] ~= nil, "the outer side's room kept")
+      T.ok(p.mxL and p.mxR, "the extents kept")
+    end
+  end
+end)
+
 T.test("matext: a grass strip between two points 10 m apart ends both points' extent across it", function()
   T.eq(MX.HW_MAX, LN.HW_MAX, "matext's HW_MAX is line's")
   local pts = road(2.5)
@@ -271,6 +285,45 @@ local function longRoad(n, y0)
 end
 local function asphalt() return "asphalt" end
 
+T.test("matext: the range grows with the speed on any road to RANGE_MAX (q124c)", function()
+  T.eq(MX.rangeAt(10), 300, "slow: RANGE")
+  T.eq(MX.rangeAt(50), 400, "8 s of 50 m/s")
+  T.eq(MX.rangeAt(90), 450, "at most RANGE_MAX")
+  T.eq(MX.rangeAt(nil), 300, "no speed: RANGE")
+end)
+
+T.test("matext: a known one-way road's points get the longer range, the others stay at RANGE; a resent window stays cheap (q115)", function()
+  T.eq(MX.wayRange(10), 300, "slow: RANGE")
+  T.eq(MX.wayRange(50), 400, "8 s of 50 m/s")
+  T.eq(MX.wayRange(90), 600, "at most 600")
+  local function road2(oneWay)
+    local pts = longRoad(130, 0) -- 645 m
+    for _, p in ipairs(pts) do p.lf, p.lb = 1, oneWay and 0 or 1 end
+    return pts
+  end
+  local function strip(x) return math.abs(x) <= 4 and "asphalt" or "grass" end -- (a paved shoulder, then grass)
+  local w = road2(true)
+  local cache = MX.newCache()
+  local t0 = os.clock()
+  local n1, s1 = MX.windowExtents(w, strip, terrain, {cache = cache, rangeWay = 560, budget = math.huge})
+  local ms1 = (os.clock() - t0) * 1000
+  T.ok(w[113].mxR, "560 m along: measured")
+  T.eq(w[114].mxR, nil, "beyond the longer range: none")
+  T.eq(n1, 113, "the points within")
+  local two = road2(false)
+  MX.windowExtents(two, strip, terrain, {rangeWay = 560, budget = math.huge})
+  T.ok(two[61].mxR, "a two-way road: RANGE")
+  T.eq(two[62].mxR, nil, "a two-way road: none beyond RANGE")
+  local w2 = road2(true)
+  t0 = os.clock()
+  local _, s2 = MX.windowExtents(w2, strip, terrain, {cache = cache, rangeWay = 560, budget = math.huge})
+  local ms2 = (os.clock() - t0) * 1000
+  T.eq(s2.lookups, 0, "a resent window: no lookups")
+  print(string.format("matext rangeWay 560: first window %d lookups %.1f ms; resent %d lookups %.1f ms", s1.lookups, ms1, s2.lookups, ms2))
+  local _, s3 = MX.windowExtents(road2(true), strip, terrain, {cache = MX.newCache(), budget = math.huge})
+  print(string.format("matext range 300: %d lookups", s3.lookups))
+end)
+
 T.test("matext: the cache across windows (identical: 0 lookups; shifted 50 m: only the new segments)", function()
   local cache = MX.newCache()
   local w1 = longRoad(40, 0)
@@ -392,4 +445,137 @@ T.test("matext: GE's cache is cleared at an Earth rebase", function()
   T.ok(G.matCache ~= nil, "a cache")
   G.onBeamNGEarthRebased()
   T.eq(G.matCache, nil, "cleared at a rebase")
+end)
+
+
+-- One-way carriageways (q113) ------------------------------------------------------------------------
+
+-- 11 points every 10 m north along x = 0, hw 4, lanes lf, lb
+local function way(lf, lb, hw)
+  local pts = {}
+  for i = 0, 10 do pts[#pts + 1] = {x = 0, y = i * 10, z = 0, hw = hw or 4, lf = lf, lb = lb} end
+  return pts
+end
+-- the map's nearest centre line: straights {x0, y0, x1, y1}, the own one first
+local function roads(...)
+  local list = {{0, -200, 0, 400}, ...}
+  return function(x, y)
+    local best = math.huge
+    for _, r in ipairs(list) do
+      local dx, dy = r[3] - r[1], r[4] - r[2]
+      local t = math.max(0, math.min(1, ((x - r[1]) * dx + (y - r[2]) * dy) / (dx * dx + dy * dy)))
+      best = math.min(best, math.sqrt((r[1] + t * dx - x) ^ 2 + (r[2] + t * dy - y) ^ 2))
+    end
+    return best
+  end
+end
+local function paved(lo, hi, beside)
+  return function(x) return x >= lo and x <= hi and "ASPHALT_OLD" or beside or "GRASS" end
+end
+local function all(pts, l, r, msg)
+  for i, p in ipairs(pts) do
+    T.eq(p.mxL, l, msg .. ": left " .. i)
+    T.eq(p.mxR, r, msg .. ": right " .. i)
+  end
+end
+
+T.test("matext way: a one-way road's wider asphalt is its room, the map's hw stays; the wire carries it", function()
+  local pts = way(2, 0)
+  local _, st = MX.windowExtents(pts, paved(-5.1, 6.6, "GRAVEL"), terrain, {closest = roads()})
+  all(pts, 5, 6.5, "the asphalt up to the gravel")
+  T.eq(st.way, 11, "every point") T.eq(st.wayL, 1, "left beyond hw") T.eq(st.wayR, 2.5, "right beyond hw")
+  T.ok(st.roads > 0 and st.roads <= 11 * 2 * 3 * 2, "map lookups " .. st.roads)
+  local back = way(2, 0)
+  T.ok(MX.unpack(back, load("return " .. MX.literal(pts))()), "unpacked")
+  T.eq(back[5].hw, 4, "hw") T.eq(back[5].mxL, 5, "mxL") T.eq(back[5].wl, 5, "wl") T.eq(back[5].wr, 6.5, "wr")
+  local path = env.require("fearless/path").build(back, {smoothIter = 0, smoothZIter = 0})
+  T.eq(path.pts[8].wr, 6.5, "on the path") T.eq(path.pts[8].hw, 4, "the path's hw")
+  -- left-hand traffic, the median on the right: the asphalt that goes on there is not used
+  MX.windowExtents(pts, paved(-5.1, 50), terrain, {closest = roads(), rhd = true})
+  all(pts, 5, 4, "rhd")
+end)
+
+T.test("matext way: twin carriageways on continuous asphalt: the median side keeps the map's width", function()
+  for _, d in ipairs({9, 12, 16}) do
+    local pts = way(2, 0)
+    MX.windowExtents(pts, paved(-50, 50), terrain, {closest = roads({-d, 400, -d, -200})})
+    all(pts, 4, 7, "opposite at " .. d)
+  end
+  local pts = way(2, 0)
+  MX.windowExtents(pts, paved(-50, 50), terrain, {closest = roads()})
+  all(pts, 4, 7, "the opposite carriageway not on the map")
+  MX.windowExtents(pts, paved(-5.6, 50), terrain, {closest = roads({-10, 400, -10, -200})})
+  all(pts, 4, 7, "asphalt ending past half way")
+end)
+
+T.test("matext way: the outer side at most half way to another road; no map lookup or a route off the map's line: none",
+  function()
+    local pts = way(2, 0)
+    for _, c in ipairs({{11.4, 5.5}, {11, 5}, {8, 4}, {6, 4}, {14.4, 7}}) do
+      MX.windowExtents(pts, paved(-4.2, 50), terrain, {closest = roads({c[1], -200, c[1], 400})})
+      all(pts, 4, c[2], "a road at " .. c[1])
+      T.ok(c[2] <= math.max(4, c[1] / 2), "half way")
+    end
+    MX.windowExtents(pts, paved(-5.1, 50), terrain)
+    all(pts, 4, 4, "no map lookup")
+    MX.windowExtents(pts, paved(-5.1, 50), terrain, {closest = function(x) return abs(x - 1) end})
+    all(pts, 4, 4, "the route 1 m off the centre line")
+  end)
+
+T.test("matext way: a ramp leaving on the right and a short bay give no jumps", function()
+  -- the ramp's centre line leaves at y 50 (1 m in 10)
+  local pts = way(2, 0)
+  MX.windowExtents(pts, function(x, y) return x <= (y > 45 and 50 or 6.1) and x >= -4.2 and "ASPHALT" or "GRASS" end,
+    terrain, {closest = roads({0, 50, 35, 400})})
+  local last = 99
+  for i, p in ipairs(pts) do
+    T.ok(p.mxR <= last, "never wider along the ramp: " .. i)
+    last = p.mxR
+  end
+  T.eq(pts[1].mxR, 6, "before it") T.eq(pts[3].mxR, 4, "30 m before it") T.eq(pts[11].mxR, 4, "beside it")
+  -- a 40 m bay: not used
+  local bay = way(2, 0)
+  MX.windowExtents(bay, function(x, y) return x >= -5.1 and x <= (y > 28 and y < 72 and 7 or 5.1) and "ASPHALT" or "GRASS" end,
+    terrain, {closest = roads()})
+  all(bay, 5, 5, "the bay")
+end)
+
+T.test("matext way: two-way, unknown and unpaved roads as before", function()
+  local near = roads({-9, -200, -9, 400}, {9, -200, 9, 400})
+  for _, l in ipairs({{1, 1}, {2, 1}, {0, 1}, {}}) do
+    local a, b = way(l[1], l[2]), way()
+    local _, st = MX.windowExtents(a, paved(-50, 6.1), terrain, {closest = near})
+    MX.windowExtents(b, paved(-50, 6.1), terrain)
+    all(a, 7, 6, "lanes " .. tostring(l[1]))
+    T.eq(MX.literal(a), MX.literal(b), "the same wire")
+    T.eq(st.way, nil, "no carriageway") T.eq(st.roads, nil, "no map lookups")
+  end
+  local dirt = way(1, 0)
+  MX.windowExtents(dirt, function(x) return abs(x) <= 5.1 and "DIRT" or "GRASS" end, terrain, {closest = roads()})
+  all(dirt, 5, 5, "a dirt road's extents")
+  MX.unpack(dirt, MX.pack(dirt))
+  T.eq(dirt[5].wr, nil, "no pass room on dirt")
+end)
+
+T.test("matext way: GE looks the roads up once per graph (a new graph: the opposite carriageway has loaded)", function()
+  local G = geMain()
+  local genv = getfenv(G.materialExtents)
+  local n, other, gp = 0, false, {}
+  local nodes = {a = {pos = {x = 0, y = -200}}, b = {pos = {x = 0, y = 400}}, c = {pos = {x = 6.4, y = -200}},
+    d = {pos = {x = 6.4, y = 400}}}
+  rawset(genv, "map", {getMap = function() return {nodes = nodes} end, getGraphpath = function() return gp end,
+    findClosestRoad = function(p)
+      n = n + 1
+      if other and p.x > 3.2 then return "c", "d" end
+      return "a", "b"
+    end})
+  local pts = way(1, 0, 2.5)
+  G.materialExtents(pts)
+  T.eq(pts[5].mxR, 3.5, "the asphalt") T.ok(n > 0, "looked up")
+  local n0 = n
+  G.materialExtents(pts)
+  T.eq(n, n0, "cached")
+  other, gp = true, {}
+  G.materialExtents(pts)
+  T.ok(n > n0, "a new graph: looked up again") T.eq(pts[5].mxR, 3, "half way") T.eq(pts[5].mxL, 3.5, "the other side")
 end)

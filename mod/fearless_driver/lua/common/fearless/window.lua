@@ -69,19 +69,35 @@ end
 -- next): a point without them takes the previous point's (BeamNG.Earth's
 -- continuation and the route's end are not map nodes), and the points
 -- before the first known take that one's (route[1], the car's own place,
--- lies on the segment to the first node).
+-- lies on the segment to the first node). One-way counts (lb 0) only fill a
+-- gap between two one-way points (q112): past the last map edge or before
+-- the first the road may be two-way, and a pass there needs the sight.
+-- A point of a repaired stretch (laneNone = true, GE M.fix.route, q110) has no
+-- map edge: its lanes stay unknown, and no counts are carried across it.
 -- A point GE looked up on the map and found beside no road (fearless/snap
 -- nearWidths, hwFrom = "graph_none", 0.4.3 5j-B review round 1) is marked
 -- hwNone = true and keeps no width: no neighbour's (here), never filled in
 -- by the car (fillHoles, fillFrom). The fills pass over it as over a point
 -- without a width.
 local function fillLanes(out)
+  local nextLf, nextLb = {}, {} -- the first known counts at or after i
   local lf, lb = nil, nil
-  for i = 1, #out do
-    if out[i].lf then lf, lb = out[i].lf, out[i].lb break end
+  for i = #out, 1, -1 do
+    if out[i].lf then lf, lb = out[i].lf, out[i].lb elseif out[i].laneNone then lf, lb = nil, nil end
+    nextLf[i], nextLb[i] = lf, lb
   end
+  lf, lb = nil, nil
   for i = 1, #out do
-    if out[i].lf then lf, lb = out[i].lf, out[i].lb else out[i].lf, out[i].lb = lf, lb end
+    local p = out[i]
+    if p.lf then
+      lf, lb = p.lf, p.lb
+    elseif p.laneNone then
+      lf, lb = nil, nil
+    else
+      local f, k = lf, lb
+      if not f then f, k = nextLf[i], nextLb[i] end
+      if f and (k > 0 or (lf and nextLb[i] == 0)) then p.lf, p.lb = f, k end
+    end
   end
 end
 
@@ -96,6 +112,7 @@ local function clean(route)
       if finite(p.lf) and finite(p.lb) and p.lf >= 0 and p.lb >= 0 then
         out[#out].lf, out[#out].lb = p.lf, p.lb
       end
+      if p.laneNone == true and not out[#out].lf then out[#out].laneNone = true end
       if p.junction == true then out[#out].junction, out[#out].jlegs = true, p.jlegs end
     end
   end
@@ -150,9 +167,9 @@ function M.cut(route, len, opts)
   local ux, uy, uz = (dirTo.x - first.x) / d, (dirTo.y - first.y) / d, (dirTo.z - first.z) / d
   local pts = {
     {x = first.x - ux * M.BACK, y = first.y - uy * M.BACK, z = first.z - uz * M.BACK, hw = first.hw,
-      hwGiven = first.hwGiven, hwNone = first.hwNone, lf = first.lf, lb = first.lb},
+      hwGiven = first.hwGiven, hwNone = first.hwNone, lf = first.lf, lb = first.lb, laneNone = first.laneNone},
     {x = first.x, y = first.y, z = first.z, hw = first.hw, hwGiven = first.hwGiven, hwNone = first.hwNone,
-      lf = first.lf, lb = first.lb},
+      lf = first.lf, lb = first.lb, laneNone = first.laneNone},
   }
   local acc, truncated, jPend, jLegs = 0, false, false, nil
   for i = 2, #r do
@@ -168,7 +185,8 @@ function M.cut(route, len, opts)
       local none = (a.hwNone or b.hwNone) or nil
       if none then hwA, given = nil, nil end
       pts[#pts + 1] = {x = a.x + (b.x - a.x) * t, y = a.y + (b.y - a.y) * t, z = a.z + (b.z - a.z) * t,
-        hw = hwA and hwB and hwA + (hwB - hwA) * t or nil, hwGiven = given, hwNone = none, lf = a.lf, lb = a.lb}
+        hw = hwA and hwB and hwA + (hwB - hwA) * t or nil, hwGiven = given, hwNone = none, lf = a.lf, lb = a.lb,
+        laneNone = a.laneNone}
       acc, truncated = len, i < #r or acc + seg > len + EPS
       break
     end
@@ -182,7 +200,7 @@ function M.cut(route, len, opts)
         if jPend then legs = M.mergeLegs(jLegs, b.jlegs) else legs = b.jlegs end
       end
       pts[#pts + 1] = {x = b.x, y = b.y, z = b.z, hw = b.hw, hwGiven = b.hwGiven, hwNone = b.hwNone, lf = b.lf,
-        lb = b.lb, junction = (b.junction or jPend) or nil, jlegs = legs}
+        lb = b.lb, laneNone = b.laneNone, junction = (b.junction or jPend) or nil, jlegs = legs}
       jPend, jLegs = false, nil
     elseif b.junction then
       if jPend then jLegs = M.mergeLegs(jLegs, b.jlegs) else jLegs = b.jlegs end
@@ -255,6 +273,7 @@ M.JOIN_KEEP_DOT = math.cos(math.rad(10))
 M.JOIN_KEEP_MIN = 0.3 -- m
 
 -- The back part keeps the old geometry, but only the new window supplies material proof.
+-- (wl, wr stay: a car beside the map's width in a pass has its rear on the back part.)
 local function copyBackPoint(p)
   local o = {}
   for k, v in pairs(p) do o[k] = v end
@@ -493,7 +512,8 @@ end
 -- given (hwGiven nil) and hwFill = true: never remembered itself, never
 -- wider than what it came from (the smaller of the widths it lies between).
 -- Never across a junction point (a junction's node radius is the junction,
--- not the road).
+-- not the road) but a minor one's (q114, M.flares: a side road narrower than
+-- the road driven does not widen it).
 
 -- m along the route: a hole between two given widths this far apart is
 -- filled. Route nodes in the logs lie 10-47 m apart, so this is a hole of one
@@ -528,11 +548,11 @@ function M.fillHoles(pts, maxGap)
       local a, j = i - 1, i
       while j <= n and not given(pts[j]) do j = j + 1 end
       if j <= n then
-        local len, junction = 0, pts[a].junction == true or pts[j].junction == true
+        local len, junction = 0, M.flares(pts, a) or M.flares(pts, j)
         for q = a + 1, j do
           local p, b = pts[q - 1], pts[q]
           len = len + dist({x = p.x, y = p.y, z = finite(p.z) and p.z or 0}, {x = b.x, y = b.y, z = finite(b.z) and b.z or 0})
-          if b.junction == true then junction = true end
+          if M.flares(pts, q) then junction = true end
         end
         if len <= maxGap and not junction then
           local hw = min(pts[a].hw, pts[j].hw)
@@ -583,10 +603,13 @@ end
 -- Returns the number of segments remembered.
 function M.remember(mem, pts, x, y, range)
   if type(mem) ~= "table" or type(pts) ~= "table" then return 0 end
-  local function own(p) return type(p) == "table" and given(p) and not p.hwFill and p.junction ~= true end
+  local function own(i)
+    local p = pts[i]
+    return type(p) == "table" and given(p) and not p.hwFill and not M.flares(pts, i)
+  end
   for i = 2, #pts do
     local a, b = pts[i - 1], pts[i]
-    if own(a) and own(b) and finite(a.x) and finite(a.y) and finite(b.x) and finite(b.y) then
+    if own(i - 1) and own(i) and finite(a.x) and finite(a.y) and finite(b.x) and finite(b.y) then
       local k = segKey(a, b)
       if not mem.keys[k] then
         mem.keys[k] = true
@@ -648,8 +671,8 @@ end
 function M.fillFrom(mem, pts)
   if type(mem) ~= "table" or type(pts) ~= "table" or #mem.segs == 0 then return 0 end
   local filled = 0
-  for _, p in ipairs(pts) do
-    if type(p) == "table" and not given(p) and p.junction ~= true and p.hwNone ~= true then
+  for i, p in ipairs(pts) do
+    if type(p) == "table" and not given(p) and p.hwNone ~= true and not M.flares(pts, i) then
       local hw = M.recall(mem, p)
       if hw then
         p.hw, p.hwGiven, p.hwFill = hw, nil, true
@@ -666,13 +689,14 @@ end
 -- the car's body out of each crossing leg's real room): {x, y (the node),
 -- dx1, dy1, hw1, dx2, ...} with each link's unit heading from the node to
 -- its other node and that node's radius (the node's own without one); {x, y}
--- alone when every link is the route's; nil without the node.
-function M.junctionLegs(nodes, n, skip)
+-- alone when every link is the route's; nil without the node. links (q112):
+-- n's neighbours from both ends of its edges (GE M.mapLinks), else nodes[n].links.
+function M.junctionLegs(nodes, n, skip, links)
   local ok, out = pcall(function()
     local nd = nodes[n]
     local px, py, r0 = nd.pos.x, nd.pos.y, nd.radius
     local o = {px, py}
-    for m in pairs(nd.links) do
+    for m in pairs(links or nd.links) do
       local q = not (skip and skip[m]) and nodes[m] or nil
       if q then
       local dx, dy = q.pos.x - px, q.pos.y - py
@@ -706,6 +730,78 @@ function M.mergeLegs(a, b)
   for _, g in ipairs(ga) do out[#out + 1] = g end
   for _, g in ipairs(gb) do out[#out + 1] = g end
   return out
+end
+
+-- (q114) The main crossings. The road driven at point i of pts: the wider of
+-- the given half-widths before and after it (the nearest point that is no
+-- junction within OWN_PTS points, else the nearest: a junction node's radius
+-- is the average of its roads').
+M.MAIN_LEG = 0.9 -- of the road driven: a crossing leg this wide is a main crossing (10 % for the map radii's noise)
+M.OWN_DOT = 0.94 -- cos ~20 deg: a leg along the route is the road driven or a ramp, no crossing
+M.OWN_PTS = 3
+local function roadHw(pts, i, step)
+  local near = nil
+  for k = 1, M.OWN_PTS do
+    local p = pts[i + k * step]
+    if type(p) ~= "table" then break end
+    if given(p) then
+      if p.junction ~= true then return p.hw end
+      near = near or p.hw
+    end
+  end
+  return near
+end
+
+-- Whether the junction point i of pts is a main crossing: a crossing leg
+-- (jlegs) at least MAIN_LEG of the road driven, or either of them unknown.
+-- Second and third value for the log: the widest crossing leg's half-width
+-- and the road driven's (nil: unknown).
+function M.mainCrossing(pts, i)
+  local a, q, b = pts[i - 1], pts[i], pts[i + 1]
+  local h1, h2 = roadHw(pts, i, -1), roadHw(pts, i, 1)
+  local own = h1 and h2 and max(h1, h2) or h1 or h2
+  local G = M.legGroups(q.jlegs)
+  if not G then return true, nil, own end
+  -- (a leg back along the segment before i or on along the one after it: GE
+  -- cannot leave out the car's own road where the route starts between nodes)
+  local function along(from, to, dx, dy)
+    if not (from and to) then return false end
+    local ex, ey = to.x - from.x, to.y - from.y
+    local l = sqrt(ex * ex + ey * ey)
+    return l > EPS and (ex * dx + ey * dy) / l > M.OWN_DOT
+  end
+  local leg = 0
+  for _, J in ipairs(G) do
+    for k = 3, #J - 2, 3 do
+      if not (along(q, a, J[k], J[k + 1]) or along(q, b, J[k], J[k + 1])) then leg = max(leg, J[k + 2]) end
+    end
+  end
+  return not own or leg >= M.MAIN_LEG * own, leg, own
+end
+
+-- Whether point i of pts is a junction whose node radius may be wider than
+-- the road driven: a main crossing, or a place where the road driven changes its width.
+function M.flares(pts, i)
+  if pts[i].junction ~= true then return false end
+  local h1, h2 = roadHw(pts, i, -1), roadHw(pts, i, 1)
+  -- (the road itself changes its width here: the wider side's is not carried on past the node)
+  if h1 and h2 and min(h1, h2) < M.MAIN_LEG * max(h1, h2) then return true end
+  return (M.mainCrossing(pts, i))
+end
+
+-- Marks path's samples within r m of the main crossings of pts (its window
+-- points) for fearless/pass: junction = true, jleg, jown (mainCrossing's
+-- half-widths for the log). project: fearless/path's.
+function M.markCrossings(path, pts, r, project)
+  for i, q in ipairs(pts) do
+    if q.junction and finite(q.x) and finite(q.y) then
+      local main, leg, own = M.mainCrossing(pts, i)
+      local s = main and project(path, q.x, q.y, nil, q.z).s
+      for _, p in ipairs(main and path.pts or {}) do
+        if math.abs(p.s - s) <= r then p.junction, p.jleg, p.jown = true, leg, own end
+      end
+    end
+  end
 end
 
 -- The points marked junction = true (0.4.0 10.5 decision 7: a compact list
@@ -763,6 +859,72 @@ function M.unpackJunctions(pts, list)
     end
   end
   return pts
+end
+
+-- (q128) A short narrow stretch of one carriageway between wider ones is a
+-- map artefact (a ramp's gore, a node radius dip), not a road narrowing: the
+-- window's lanes and half width flipped to it for a moment, the bounds jumped
+-- 2.5 m and the car braked 38 -> 22 m/s on a straight motorway.
+-- NARROW_MAX: the longest such stretch (m, from its first node to the first
+-- of the wider edge after it) that is bridged; a narrowing held over more, or
+-- running to the window's end, is real and kept.
+M.NARROW_MAX = 150
+M.NARROW_START = 2 -- the stretch may start at the car (point 1 or 2), when the car drove a wide one (opts.at)
+
+-- route: the raw route points (before cut) with lf, lb (the edge to the next
+-- point) and hw. Only one-way edges (lb == 0) are touched: a two-way road's
+-- width covers the oncoming side, and a one-way/two-way change is real. A
+-- run of edges narrower than the edge after it, preceded by an edge of the
+-- same lane count as that one, within NARROW_MAX m: its lanes become the wide
+-- ones' and its points' hw at least the narrower of the neighbours'. A run at
+-- the route's start has opts.at = {lf, lb, hw} before it: the last window's
+-- edge at the car (without it, a one-lane ramp that joins a motorway would
+-- count as wide). Changes route in place; returns it.
+function M.bridgeNarrow(route, opts)
+  if type(route) ~= "table" then return route end
+  local at = opts and opts.at
+  if at and not (at.lb == 0 and finite(at.lf)) then at = nil end
+  local n = #route
+  local function lanes(i)
+    local p = route[i]
+    if p and not p.laneNone and p.lb == 0 and finite(p.lf) and p.lf > 0 then return p.lf end
+    return nil
+  end
+  local a = 1
+  while a < n do
+    local la, prev = lanes(a), route[a - 1]
+    local before = lanes(a - 1)
+    if a <= M.NARROW_START and not (before and la and before > la) and at then before, prev = at.lf, at end
+    local start = la and before and before > la
+    local k, s, ok = a + 1, 0, false
+    while start and k < n do
+      s = s + sqrt((route[k].x - route[k - 1].x) ^ 2 + (route[k].y - route[k - 1].y) ^ 2)
+      local lk = lanes(k)
+      if s > M.NARROW_MAX or not lk then break end
+      -- (the same count as before: a run that meets more lanes is no dip in the same road, e.g. a lane that starts)
+      if lk > before then break end
+      if lk == before then
+        ok = true
+        break
+      end
+      k = k + 1
+    end
+    if ok then
+      local ref = nil
+      for _, q in ipairs({prev, route[k + 1]}) do
+        if finite(q.hw) then ref = ref and min(ref, q.hw) or q.hw end
+      end
+      for e = a, k do
+        if e < k then route[e].lf = before end
+        local h = route[e].hw
+        if ref and finite(h) and h < ref then route[e].hw = ref end
+      end
+      a = k
+    else
+      a = a + 1
+    end
+  end
+  return route
 end
 
 return M

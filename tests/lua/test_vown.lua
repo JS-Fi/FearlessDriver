@@ -12,6 +12,7 @@ local S = require("sim")
 local FC = require("fake_car")
 local FI = require("fake_input")
 local O = require("fearless/obstacle")
+local PR = require("fearless/profile")
 local R = require("fake_rays")
 
 local abs, max, rad, sqrt = math.abs, math.max, math.rad, math.sqrt
@@ -148,6 +149,60 @@ for _, case in ipairs({{name = "60 fps"}, {name = "24-68 fps", seed = 7}, {name 
     T.eq(vown(game).debugState(), nil, "the own driver stopped")
   end)
 end
+
+-- (q107) The real input is rate limited by the fake input's FILTER_AI.
+T.test("q107: full-lock calibration keeps the small-angle fit and reuses the saved lock", E.withLockSweep(function()
+  local function steerAngle(s)
+    local extra = max(abs(s) - 0.4, 0) / 0.6
+    return math.atan(2.8 * s * (0.18 + extra * (s < 0 and 0.09 or 0.10)))
+  end
+  local function sweep(profile, limitRight, angleAt)
+    local game, pts = newGame({steerAngle = angleAt or steerAngle}), track({{len = 200}})
+    local input = game.venv.input
+    local event = input.event
+    local left, right = false, false
+    input.event = function(channel, value, ...)
+      if channel == "steering" then
+        left, right = left or value == -1, right or value == 1
+        if limitRight then value = math.min(value, 0.95) end
+      end
+      return event(channel, value, ...)
+    end
+    start(game, "r1", pts, nil, "profile = " .. PR.literal(profile))
+    T.ok(run(game, "r1", 5, function(g) return find(g, "calibrated") ~= nil end), "calibrated")
+    local st = vown(game).debugState()
+    return find(game, "calibrated"), st.profile, left, right, st.kLock
+  end
+  local defaults = PR.defaults("test|steer|0")
+  local cal, profile, left, right, kLock = sweep(defaults)
+  T.ok(left and right, "requested both locks")
+  T.near(cal.g0, 0.18, 0.002, "G0 from the small angles")
+  T.near(cal.lockL, 0.27, 0.008, "left lock")
+  T.near(cal.lockR, 0.28, 0.008, "right lock")
+  T.eq(cal.lock, cal.lockL, "the weaker side limits the turn")
+  T.eq(kLock, cal.lock, "the run uses the measured lock")
+  T.eq(profile.steer.lock, cal.lock, "stored in the profile")
+  local again, _, leftAgain, rightAgain = sweep(assert(PR.validate(profile)))
+  T.ok(not leftAgain and not rightAgain, "no full-lock phases with a saved value")
+  T.eq(again.samples, cal.samples, "the same small-angle samples")
+  T.eq(again.g0, cal.g0, "the same fit")
+  T.near(again.lock, cal.lock, 1e-9, "the accepted lock is reported again")
+
+  local incomplete, pending = sweep(defaults, true)
+  T.eq(incomplete.lockR, nil, "the capped input never reached right lock")
+  T.eq(incomplete.lock, nil, "one side alone is insufficient")
+  T.eq(pending.steer.lock, nil, "incomplete measurement is not saved")
+  local retried, _, retryLeft, retryRight = sweep(pending)
+  T.ok(retryLeft and retryRight, "the next standstill start retries")
+  T.eq(retried.lock, cal.lock, "a complete sweep recovers the value")
+
+  local invalid, rejected = sweep(defaults, false, function(s)
+    return math.atan(2.8 * s * (0.18 + 0.22 * max(abs(s) - 0.4, 0) / 0.6))
+  end)
+  T.ok(invalid.lockL > 1.6 * invalid.g0 and invalid.lockR > 1.6 * invalid.g0, "both readings exceed the sanity bound")
+  T.eq(invalid.lock, nil, "the implausible measurement is ignored")
+  T.eq(rejected.steer.lock, nil, "the implausible measurement is not saved")
+end))
 
 -- DoD: a silent GE stops the car on the route --------------------------------------
 

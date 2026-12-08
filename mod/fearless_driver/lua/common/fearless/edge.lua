@@ -78,6 +78,15 @@ M.STEP = 5
 -- (max(REACH, REACH_T * v)): 200 m up to 40 m/s
 M.REACH = 200
 M.REACH_T = 5
+-- (q124c) a pass on the near side over the shoulder at the owner's 60-70 m/s lasts 400 m and wants the survey that
+-- far ahead. Only on request (stepProbe's far, fearless_vobstacle edgeFar: the near plan found the ground unknown
+-- beyond the survey): the far reach is REACH_FAR_T s of speed up to REACH_MAX m. The records farther ahead than the
+-- ordinary reach change what the line and the meeting caps know of the road, so every other driver keeps the
+-- ordinary reach. The rays per frame are the budget's whatever the reach: only the first fill is longer (12
+-- frames at 40 rays for 450 m). FAR_HOLD s: the request's life.
+M.REACH_FAR_T = 10 -- (a 40 m/s car behind a 15 m/s one needs the ground ~400 m ahead; at 20 m/s this is the ordinary reach)
+M.REACH_MAX = 450
+M.FAR_HOLD = 2
 -- rays per frame the probe may use (fearless_vobstacle gives it
 -- min(BUDGET, its probe budget left) after the obstacle probes)
 M.BUDGET = 40
@@ -488,7 +497,7 @@ local function resample(pts)
     if type(p) == "table" and finite(p.x) and finite(p.y) then
       local hw = finite(p.hw) and p.hw > 0 and p.hw or nil
       local q = {x = p.x, y = p.y, z = num(p.z, 0), hw = hw, given = hw ~= nil and p.hwGiven ~= false,
-        junction = p.junction == true or nil, mxL = finite(p.mxL) and p.mxL or nil,
+        hwGiven = p.hwGiven, junction = p.junction == true or nil, jlegs = p.jlegs, mxL = finite(p.mxL) and p.mxL or nil,
         mxR = finite(p.mxR) and p.mxR or nil}
       local last = src[#src]
       local d = last and sqrt((q.x - last.x) ^ 2 + (q.y - last.y) ^ 2) or 0
@@ -948,7 +957,7 @@ end
 
 -- Probes samples while a whole sample (RAYS rays) fits in budget, from the
 -- car's place carS (m along the raw route; samples behind it are skipped)
--- up to carS + max(REACH, REACH_T * v). Returns the rays cast (at most
+-- up to carS + max(REACH, REACH_T * v) (far: min(REACH_MAX, REACH_FAR_T * v) when more). Returns the rays cast (at most
 -- budget, + faces). The probe follows the car: call it every frame with
 -- its s. reach: m instead of REACH (probeStart's). faces: rays for the
 -- faces' bisection on top of budget (probeStart's START_FACE_BUDGET); nil
@@ -957,14 +966,15 @@ end
 -- edge points (outerStep, also after the probe is done), so the samples per
 -- frame are today's and it may lag behind; outer: rays for it on top of
 -- that (probeStart's START_OUTER_BUDGET; nil = none).
-function M.stepProbe(pr, cast, budget, carS, v, reach, faces, outer)
+function M.stepProbe(pr, cast, budget, carS, v, reach, faces, outer, far)
   if type(pr) ~= "table" or type(cast) ~= "function" then return 0 end
   local oq = pr.oq
   if pr.state ~= "probing" and not (pr.state == "done" and oq and oq.head <= oq.n) then return 0 end
   budget = num(budget, 0)
   carS = num(carS, 0)
   local faceLeft = faces ~= nil and max(num(faces, 0), 0) or nil
-  local target = carS + max(num(reach, M.REACH), M.REACH_T * max(num(v, 0), 0))
+  local target = carS + max(num(reach, M.REACH), M.REACH_T * max(num(v, 0), 0),
+    far == true and min(M.REACH_MAX, M.REACH_FAR_T * max(num(v, 0), 0)) or 0)
   local sm, used, faceUsed = pr.samples, 0, 0
   while sm[pr.i] and sm[pr.i].s < carS do pr.i = pr.i + 1 end
   while pr.state == "probing" do

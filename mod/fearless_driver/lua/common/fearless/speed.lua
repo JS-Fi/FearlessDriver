@@ -94,6 +94,11 @@ local function applyCaps(pts, n, caps, vLimit, src)
   end
 end
 
+-- (q115) A lane change's samples (fearless/line p.chg) have a short gentle bend of their own: CHANGE_SHARE times
+-- the side limit, at most CHANGE_LAT m/s^2 (or the limit itself), so that a change does not slow the car.
+M.CHANGE_SHARE = 1.6
+M.CHANGE_LAT = 7
+
 -- Builds the speed profile. opts: aLat(v), aBrake(v), aAccel(v) (m/s^2,
 -- safety factor already applied), vMax (150 m/s, a technical ceiling:
 -- docs/v0.3.4-topspeed-plan.md 3.1), g (9.81), stopS (m, optional), v0 +
@@ -122,7 +127,11 @@ end
 -- profile does not limit).
 function M.profile(path, opts)
   opts = opts or {}
-  local aLatF = opts.aLat or M.const(DEFAULT_ACCEL)
+  local aLat0 = opts.aLat or M.const(DEFAULT_ACCEL)
+  local function aChange(v)
+    local a = pos(aLat0(v))
+    return max(a, min(M.CHANGE_SHARE * a, M.CHANGE_LAT))
+  end
   local aBrakeF = opts.aBrake or M.const(DEFAULT_ACCEL)
   local aAccelF = opts.aAccel or M.const(DEFAULT_ACCEL)
   local stopBrakeF = opts.stopBrake or aBrakeF
@@ -141,6 +150,7 @@ function M.profile(path, opts)
   for i = 1, n do
     local p = pts[i]
     local absK = abs(p.k)
+    local aLatF = p.chg and aChange or aLat0
     -- min(|k|, max(CURVE_MEAN_K, mean |k|)): no step at the threshold, and
     -- non-decreasing in the sample's own |k| (its mean rises with it)
     if absK > M.CURVE_MEAN_K then absK = min(absK, max(M.CURVE_MEAN_K, meanAbsK(pts, n, i, M.CURVE_MEAN_H))) end
@@ -238,7 +248,7 @@ function M.profile(path, opts)
   -- with the braking function bf
   local function brakeAt(vsq, p, bf)
     local v = sqrt(vsq)
-    local ax = pos(bf(v)) * ellipse(vsq, abs(p.k), pos(aLatF(v))) + g * p.grade
+    local ax = pos(bf(v)) * ellipse(vsq, abs(p.k), pos((p.chg and aChange or aLat0)(v))) + g * p.grade
     return max(ax, minDecel)
   end
 
@@ -291,7 +301,7 @@ function M.profile(path, opts)
   if type(opts.v0) == "number" and opts.v0 == opts.v0 and last >= 1 then
     local function accelAt(vs, p)
       local v = sqrt(vs)
-      local ax = pos(aAccelF(v)) * ellipse(vs, abs(p.k), pos(aLatF(v))) - g * p.grade
+      local ax = pos(aAccelF(v)) * ellipse(vs, abs(p.k), pos((p.chg and aChange or aLat0)(v))) - g * p.grade
       return max(ax, 0)
     end
     local sStart = opts.sStart or 0

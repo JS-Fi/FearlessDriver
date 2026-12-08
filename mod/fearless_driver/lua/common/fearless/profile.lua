@@ -32,6 +32,9 @@
 --     power = fearless/power's dump (L1, docs/learning-plan.md 3: the car's
 --     full-throttle envelope's sample history, optional, at most
 --     fearless/power SAVE_MAX bytes as a literal);
+--     brake = {noabs = a car without ABS's measured stopping share of the
+--     emergency base (q111, fearless/control noAbsStep)}, optional, dropped
+--     alone when bad;
 --     validate() checks the known fields (grip.validSurfaces for surfaces; a
 --     bad steer, gear or power field is dropped alone: power is checked
 --     apart from the rest, so even a non-finite number in it never drops the
@@ -47,6 +50,7 @@
 local GRIP = require("fearless/grip")
 local GEAR = require("fearless/gear")
 local PW = require("fearless/power")
+local CT = require("fearless/control")
 
 local M = {}
 
@@ -179,6 +183,7 @@ local function validK(v) return isFinite(v) and v >= 0 and v <= M.STEER_K_MAX en
 -- under 0 (over STEER_S_MAX is capped). Works on validate's copy.
 local function cleanSteer(steer)
   if not validG0(steer.g0) then steer.g0 = nil end
+  if not validG0(steer.lock) then steer.lock = nil end
   if steer.k ~= nil and type(steer.k) ~= "table" then steer.k = nil end
   for surf, e in pairs(steer.k or {}) do
     if type(surf) ~= "string" or type(e) ~= "table" or not validK(e.k) then
@@ -247,11 +252,33 @@ function M.steerRecordK(profile, surf, k, dt)
   e.s = math.min((count(e.s) and e.s or 0) + dt, M.STEER_S_MAX)
 end
 
+-- (q107) The full-lock curvature must agree with the car's steering gain.
+function M.validSteerLock(lock, g0)
+  return validG0(lock) and isFinite(g0) and lock >= 0.9 * g0 and lock <= 1.6 * g0
+end
+
 -- The car's G0 into the profile (a valid one only).
-function M.steerRecordG0(profile, g0)
+function M.steerRecordG0(profile, g0, lock)
   if type(profile) ~= "table" or not validG0(g0) then return end
   if type(profile.steer) ~= "table" then profile.steer = {} end
   profile.steer.g0 = g0
+  if M.validSteerLock(lock, g0) then profile.steer.lock = lock end
+end
+
+-- Braking without ABS (q111) ------------------------------------------------------
+
+-- The stored share, or nil.
+function M.noAbsShare(profile)
+  local b = type(profile) == "table" and profile.brake
+  local v = type(b) == "table" and b.noabs or nil
+  return CT.validNoAbsShare(v) and v or nil
+end
+
+-- A valid share into the profile.
+function M.noAbsRecord(profile, share)
+  if type(profile) ~= "table" or not CT.validNoAbsShare(share) then return end
+  if type(profile.brake) ~= "table" then profile.brake = {} end
+  profile.brake.noabs = share
 end
 
 -- A checked copy of t (missing known fields filled from the defaults,
@@ -309,6 +336,8 @@ function M.validate(t, expectKey)
   end
   cleanSteer(out.steer)
   cleanGear(out.gear)
+  if type(out.brake) ~= "table" then out.brake = nil end
+  if out.brake and not CT.validNoAbsShare(out.brake.noabs) then out.brake.noabs = nil end
   out.power = PW.clean(power)
   return out
 end

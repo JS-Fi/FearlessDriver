@@ -228,6 +228,33 @@ T.test("line lane: one-way roads and missing lanes are the full road bit for bit
   end
 end)
 
+T.test("line lane: one lane of a one-way road, 2 lanes behind the car and 3 from it on: the middle lane stays the middle lane (q115)", function()
+  local function mid(sCar)
+    local pts = samples(300, 6, nil, nil, function(s) return s < 100 and 2 or 3, 0 end)
+    local entry = sCar and {sCar = sCar, s = sCar + 60, v = 30, d0 = 0, prev = function() return 0 end} or nil
+    local lo, hi = lane(pts, {lane = {i = 2, n = 3, d = 0}, entry = entry})
+    local k = #pts - 5
+    return (lo[k] + hi[k]) / 2, hi[k] - lo[k]
+  end
+  local c, w = mid(120)
+  T.near(c, 0, 0.3, "the middle lane's centre, " .. c)
+  T.ok(w < 4, "the lane's width, not the road's: " .. w)
+end)
+
+T.test("line lane: a one-way lane's way in does not keep the old line on the oncoming side of two-way samples (q115)", function()
+  local function bounds(rhd, entry)
+    local pts = samples(200, 3.5, 1, 1)
+    local lo, hi = lane(pts, {rhd = rhd, lane = {i = 1, n = 2, d = 0}, entry = entry})
+    return lo[10], hi[10]
+  end
+  for _, rhd in ipairs({false, true}) do
+    local x = rhd and 2 or -2 -- (the old line, on the oncoming side)
+    local lo0, hi0 = bounds(rhd, nil)
+    local lo1, hi1 = bounds(rhd, {sCar = 0, hold = 100, s = 160, v = 30, d0 = x, prev = function() return x end})
+    T.near(rhd and hi1 or lo1, rhd and hi0 or lo0, 1e-9, "the oncoming side as without the old line, rhd " .. tostring(rhd))
+  end
+end)
+
 T.test("line lane: no given width -> CENTRE moved LANE_NOHW_SHIFT to the driving side", function()
   local lo, hi = lane(samples(200, 3, 1, 1, nil, false))
   allNear(lo, hi, L.LANE_NOHW_SHIFT - L.CENTRE, L.LANE_NOHW_SHIFT + L.CENTRE, "right-hand")

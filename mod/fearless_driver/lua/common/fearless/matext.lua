@@ -38,6 +38,8 @@ M.HW_MAX = 6
 -- groundmodel names the stats keep
 M.GM_NAMES = 3
 
+local carriageway -- (below)
+
 local function finite(x) return type(x) == "number" and x == x and x ~= huge and x ~= -huge end
 
 local function given(p) return finite(p.hw) and p.hw > 0 and p.hwGiven ~= false end
@@ -79,12 +81,34 @@ function M.onTerrainWith(heightAt, surfaceBelow)
   end
 end
 
+-- The groundmodel name lookup of TerrainBlock tb (v3: the game's vec3):
+-- f(x, y, z) -> name, false (unknown) or nil (off the terrain). Cached per
+-- material index, for one window's lookups (Earth's indices may change).
+function M.materialWith(tb, v3)
+  local gms = {}
+  return function(x, y, z)
+    local idx = tb:getMaterialIdxWs(v3(x, y, z))
+    if type(idx) ~= "number" or idx < 0 then return nil end
+    local gm = gms[idx]
+    if gm == nil then
+      local mtl = tb:getMaterial(idx)
+      gm = mtl and mtl.getGroundmodelName and mtl:getGroundmodelName() or nil
+      if type(gm) ~= "string" or gm == "" then gm = mtl and mtl.getInternalName and mtl:getInternalName() or nil end
+      if type(gm) ~= "string" or gm == "" then gm = tb:getMaterialName(idx) end
+      if type(gm) ~= "string" or gm == "" then gm = false end
+      gms[idx] = gm
+    end
+    return gm
+  end
+end
+
 -- One cross-section's extents (m from the route, magnitudes; -1: none) at
 -- (x, y, z) along the unit normal (rx, ry) to the right, from h0 out to
 -- cap: the centre's own groundmodel on the terrain, then per side the last
 -- lateral of the unbroken run (lookups every STEP from h0, and at cap).
 -- Also the centre's groundmodel (nil: no terrain or unknown) and whether
--- the centre is on the terrain. st.lookups counts the groundmodel lookups.
+-- the centre is on the terrain, and per side whether the run reached cap
+-- (the surface goes on). st.lookups counts the groundmodel lookups.
 local function section(x, y, z, rx, ry, h0, cap, materialAt, onTerrain, st)
   local gm = materialAt(x, y, z)
   st.lookups = st.lookups + 1
@@ -104,7 +128,7 @@ local function section(x, y, z, rx, ry, h0, cap, materialAt, onTerrain, st)
     end
     out[s] = e
   end
-  return out[-1], out[1], gm, true
+  return out[-1], out[1], gm, true, out[-1] >= cap, out[1] >= cap
 end
 
 -- m along the window from its start that gets extents: beyond the car's
@@ -112,6 +136,18 @@ end
 -- every 0.5 s and 50 m), and the next windows measure it when it comes
 -- within (the cache keeps the rest)
 M.RANGE = 300
+-- (q115) on a known one-way road the range grows with the speed: the car's shoulder lasts as far as it is
+-- known, so the unknown part beyond it must be rare (the owner takes the shoulder 110-150 m before the cars)
+M.RANGE_WAY_T, M.RANGE_WAY_MAX = 8, 600
+function M.wayRange(v)
+  return max(M.RANGE, min(M.RANGE_WAY_MAX, M.RANGE_WAY_T * (finite(v) and v or 0)))
+end
+-- (q124c) and on any road the range grows with the speed to RANGE_MAX: the shoulder pass of the owner at 60-70 m/s
+-- needs the paved proof 400 m ahead (fearless/edge REACH_MAX), the car's outer survey reaches that far
+M.RANGE_T, M.RANGE_MAX = 8, 450
+function M.rangeAt(v)
+  return max(M.RANGE, min(M.RANGE_MAX, M.RANGE_T * (finite(v) and v or 0)))
+end
 -- groundmodel lookups a window at most (newKeys cost them; the points past
 -- the cut get none this window and are measured in the next ones)
 M.BUDGET = 3000
@@ -153,6 +189,140 @@ local function put(cache, tbl, k, v)
   cache.n = cache.n + 1
 end
 
+-- One-way carriageways (q113) --------------------------------------------------
+-- On a known one-way road (lf >= 1, lb 0) the extents are also the room a
+-- pass may use (p.way; the car's p.wl, p.wr). hw itself stays the map's: the
+-- lanes, the own lane's place and the lines are laid out from it. EXT_MAX is
+-- the most beyond the map's width on a side: a motorway's outer shoulder is
+-- 3 m, a lane more than that is another road's.
+-- Never the opposite carriageway (a median barrier would trap the car there):
+--  * a place beside the road counts only while the own centre line is the
+--    map's nearest one: at most half way to any other road's;
+--  * on the median side (left, rhd: right) it counts only where the surface
+--    ends by itself before that: asphalt that goes on may be the opposite
+--    carriageway's, the map keeps its width there.
+
+-- m along the road between the map lookups
+M.WAY_STEP = 10
+-- m: the route lies within this of the map's centre line (else no room), and
+-- a bend's inside may be this much nearer to it
+M.WAY_TOL = 0.3
+-- m each way along the road: the least extent counts (a gore, a joining lane)
+M.WAY_SMOOTH = 30
+
+local function oneWay(p) return p ~= nil and finite(p.lf) and p.lf >= 1 and p.lb == 0 end
+
+local function isPaved(gm)
+  if type(gm) ~= "string" then return false end
+  local l = gm:lower()
+  return l:find("asphalt", 1, true) ~= nil or l:find("concrete", 1, true) ~= nil
+end
+
+-- The extents that the map's centre lines leave of mL, mR (the most measured
+-- on the segment a -> b, nil: none) at every lookup along it; 0: none.
+-- closest(x, y, z, r) -> the distance to the nearest centre line within r m.
+-- A place q m out is the own road's when the place WAY_TOL farther out has no
+-- centre line within q: q + half of WAY_TOL is then at most half way (the
+-- route itself may lie WAY_TOL off the own centre line).
+local function nearestOwn(a, b, h0, mL, mR, closest, st)
+  local dx, dy, za, zb = b.x - a.x, b.y - a.y, finite(a.z) and a.z or 0, finite(b.z) and b.z or 0
+  local len = sqrt(dx * dx + dy * dy)
+  if len <= 1e-6 or not closest then return 0, 0 end
+  local function dist(x, y, z, r)
+    st.roads = st.roads + 1
+    local d = closest(x, y, z, r)
+    return finite(d) and d or nil
+  end
+  local lim = {[-1] = mL or 0, [1] = mR or 0}
+  local m = math.ceil(len / M.WAY_STEP)
+  for j = 0, m do
+    if lim[-1] <= h0 and lim[1] <= h0 then break end
+    local x, y, z = a.x + dx * j / m, a.y + dy * j / m, za + (zb - za) * j / m
+    local d0 = dist(x, y, z, 1)
+    if not d0 or d0 > M.WAY_TOL then return 0, 0 end
+    for s = -1, 1, 2 do
+      while lim[s] > h0 do
+        local o = s * (lim[s] + M.WAY_TOL) / len
+        local d = dist(x + o * dy, y - o * dx, z, lim[s] + 1)
+        if d and d >= lim[s] then break end
+        lim[s] = lim[s] - M.STEP
+      end
+    end
+  end
+  return lim[-1] > h0 and lim[-1] or 0, lim[1] > h0 and lim[1] or 0
+end
+
+-- Limits the extents of the one-way points way[i] = {full (the surface goes
+-- on past the cap: [-1] left, [1] right), gm} of pts and marks the paved ones
+-- p.way. opts: closest, rhd, roads = {seg = {}, n} (the map lookups' results,
+-- the caller drops them with the map's nodes). st: way (points), wayL, wayR
+-- (m beyond hw at the first of them), roads (map lookups).
+function carriageway(pts, way, opts, st)
+  local cache = opts.roads or {seg = {}, n = 0}
+  local median = opts.rhd == true and 1 or -1
+  local KEY = {[-1] = "mxL", [1] = "mxR"}
+  st.way, st.roads = 0, 0
+  local raw = {}
+  for i in pairs(way) do raw[i] = {[-1] = pts[i].mxL, [1] = pts[i].mxR} end
+  -- segment i's limits from the measured extents of its points
+  local function seg(i)
+    local a, b, ra, rb = pts[i], pts[i + 1], raw[i], raw[i + 1]
+    local function most(s)
+      local x, y = ra and ra[s], rb and rb[s]
+      return x and y and max(x, y) or x or y
+    end
+    local h0 = min(ra and M.wireHw(a.hw) or huge, rb and M.wireHw(b.hw) or huge)
+    local mL, mR = most(-1), most(1)
+    local k = string.format("%s>%s:%.1f,%.1f,%.1f", keyOf(a), keyOf(b), h0, mL or 0, mR or 0)
+    local c = cache.seg[k]
+    if not c then
+      c = {}
+      c[-1], c[1] = nearestOwn(a, b, h0, mL, mR, opts.closest, st)
+      if cache.n >= M.CACHE_MAX then cache.seg, cache.n = {}, 0 end
+      cache.seg[k], cache.n = c, cache.n + 1
+    end
+    return c
+  end
+  local at, s = {}, 0
+  for i = 1, #pts do
+    local p, w = pts[i], way[i]
+    if i > 1 and finite(p.x) and finite(pts[i - 1].x) then
+      s = s + sqrt((p.x - pts[i - 1].x) ^ 2 + (p.y - pts[i - 1].y) ^ 2)
+    end
+    if w then
+      local h, segs = M.wireHw(p.hw), {}
+      if pts[i + 1] then segs[1] = seg(i) end
+      if oneWay(pts[i - 1]) then segs[#segs + 1] = seg(i - 1) end
+      for d = -1, 1, 2 do
+        local mx = p[KEY[d]]
+        if mx and mx > h then
+          local e = #segs > 0 and mx or h
+          for _, c in ipairs(segs) do e = min(e, c[d]) end
+          if d == median and (w.full[d] or e < mx) then e = h end
+          p[KEY[d]] = h + M.STEP * max(0, floor((e - h) / M.STEP + 1e-6))
+        end
+      end
+      if isPaved(w.gm) and (i == 1 or oneWay(pts[i - 1])) then at[#at + 1] = {p = p, s = s, h = h} end
+    end
+  end
+  -- the least extra within WAY_SMOOTH (a side without any: 0)
+  local ex = {}
+  for j, q in ipairs(at) do ex[j] = {[-1] = (q.p.mxL or q.h) - q.h, [1] = (q.p.mxR or q.h) - q.h} end
+  for j, q in ipairs(at) do
+    for d = -1, 1, 2 do
+      local e = ex[j][d]
+      local k = j - 1
+      while at[k] and q.s - at[k].s <= M.WAY_SMOOTH do e, k = min(e, ex[k][d]), k - 1 end
+      k = j + 1
+      while at[k] and at[k].s - q.s <= M.WAY_SMOOTH do e, k = min(e, ex[k][d]), k + 1 end
+      if q.p[KEY[d]] then q.p[KEY[d]] = q.h + e end
+      if j == 1 then st[d < 0 and "wayL" or "wayR"] = e end
+    end
+    q.p.way = true
+    st.way = st.way + 1
+  end
+end
+
 -- Per point of pts ({x, y, z, hw, hwGiven}) with a given width under
 -- HW_MAX within RANGE m along the window from pts[1]: p.mxL, p.mxR (m from
 -- the point, magnitudes; nil = none) = wireHw(hw) + STEP x k, k the whole
@@ -167,7 +337,8 @@ end
 -- (x, y, z, 1 cm), hw, the normal's direction (1 deg) and, for a segment,
 -- its cross-section count, reused across a run's windows), range (m, default RANGE), budget
 -- (lookups, default BUDGET: the points from the first one that would need
--- more get none, st.cut of them). Returns the points with an extent and
+-- more get none, st.cut of them), rangeWay (m: the range of a known one-way road's points, M.wayRange),
+-- closest, rhd, roads (carriageway: the points of a known one-way road). Returns the points with an extent and
 -- stats {pts, given, on, mesh, gms, sides, beyond, lookups, cached, cut}.
 function M.windowExtents(pts, materialAt, onTerrain, opts)
   opts = opts or {}
@@ -175,10 +346,11 @@ function M.windowExtents(pts, materialAt, onTerrain, opts)
   if type(pts) ~= "table" then return 0, st end
   local n = #pts
   st.pts = n
-  for i = 1, n do pts[i].mxL, pts[i].mxR = nil, nil end
+  for i = 1, n do pts[i].mxL, pts[i].mxR, pts[i].way = nil, nil, nil end
   if type(materialAt) ~= "function" or type(onTerrain) ~= "function" or n < 2 then return 0, st end
   local cache = opts.cache or M.newCache()
   local range, budget = opts.range or M.RANGE, opts.budget or M.BUDGET
+  local rangeWay = max(range, opts.rangeWay or range) -- (a known one-way road's points: M.wayRange)
   local seen = {}
   local function note(gm, on)
     if on then st.on = st.on + 1 elseif gm then st.mesh = st.mesh + 1 end
@@ -227,9 +399,10 @@ function M.windowExtents(pts, materialAt, onTerrain, opts)
     local res = {l = huge, r = huge}
     for q = 0, m do
       local f = q / m
-      local l, r, gm, on = section(a.x + f * (b.x - a.x), a.y + f * (b.y - a.y), za + f * (zb - za), ty, -tx, h0, cap,
+      local l, r, gm, on, fl, fr = section(a.x + f * (b.x - a.x), a.y + f * (b.y - a.y), za + f * (zb - za), ty, -tx, h0, cap,
         materialAt, onTerrain, st)
       res.l, res.r = min(res.l, l), min(res.r, r)
+      res.fl, res.fr = res.fl or fl, res.fr or fr
       if q == 0 then res.gm0, res.on0 = gm, on end
       if q == m then res.gm1, res.on1 = gm, on end
     end
@@ -254,18 +427,20 @@ function M.windowExtents(pts, materialAt, onTerrain, opts)
     local res = {l = -1, r = -1}
     if len > 1e-6 then
       local p = pts[i]
-      res.l, res.r = section(p.x, p.y, zOf(p), by / len, -bx / len, hw[i], hw[i] + M.EXT_MAX, materialAt, onTerrain, st)
+      local l, r, _, _, fl, fr = section(p.x, p.y, zOf(p), by / len, -bx / len, hw[i], hw[i] + M.EXT_MAX, materialAt,
+        onTerrain, st)
+      res.l, res.r, res.fl, res.fr = l, r, fl, fr
     end
     put(cache, "bis", k, res)
     return res
   end
-  local cnt, s = 0, 0
+  local cnt, s, way = 0, 0, {}
   for i = 1, n do
     if i > 1 and key[i] and key[i - 1] then
       s = s + sqrt((pts[i].x - pts[i - 1].x) ^ 2 + (pts[i].y - pts[i - 1].y) ^ 2)
     end
-    if s > range then break end
-    if hw[i] then
+    if s > rangeWay then break end
+    if hw[i] and (s <= range or oneWay(pts[i])) then
       st.given = st.given + 1
       local a, b, c = nil, nil, nil -- false: over the budget
       if i > 1 then a = seg(i - 1) end
@@ -282,11 +457,15 @@ function M.windowExtents(pts, materialAt, onTerrain, opts)
       if own then
         if b then note(b.gm0, b.on0) else note(a.gm1, a.on1) end
       end
-      local eL, eR = huge, huge
+      local eL, eR, full = huge, huge, {}
       for _, x in ipairs({a or false, b or false, c or false}) do
-        if x then eL, eR = min(eL, x.l), min(eR, x.r) end
+        if x then
+          eL, eR = min(eL, x.l), min(eR, x.r)
+          full[-1], full[1] = full[-1] or x.fl, full[1] or x.fr
+        end
       end
       local p, h = pts[i], hw[i]
+      if oneWay(p) then way[i] = {full = full, gm = own and (b and b.gm0 or a and a.gm1) or nil} end
       local function ext(e)
         if not (finite(e) and e >= h - 1e-9) then return nil end
         local k = min(M.N, floor((e - h) / M.STEP + 1e-9))
@@ -300,6 +479,7 @@ function M.windowExtents(pts, materialAt, onTerrain, opts)
       if p.mxL or p.mxR then cnt = cnt + 1 end
     end
   end
+  if next(way) then carriageway(pts, way, opts, st) end
   return cnt, st
 end
 
@@ -311,7 +491,7 @@ function M.safeExtents(pts, materialAt, onTerrain, opts)
   if okCall then return n, st, nil end
   if type(pts) == "table" then
     for _, p in ipairs(pts) do
-      if type(p) == "table" then p.mxL, p.mxR = nil, nil end
+      if type(p) == "table" then p.mxL, p.mxR, p.way = nil, nil, nil end
     end
   end
   return 0, {pts = type(pts) == "table" and #pts or 0, err = tostring(n)}, n
@@ -327,12 +507,15 @@ end
 -- (n points in a row with the same steps beyond their hw; -1 = none): a
 -- road's material runs long, and a pair of numbers a point would take
 -- ~4.8 kB of a 600-point command's 24 kB. nil when no point has one.
+-- WAY added to kL: the extents are a one-way carriageway's room (p.way).
+M.WAY = 10
 function M.pack(pts)
   if type(pts) ~= "table" then return nil end
   local runs, any, lastL, lastR = {}, false, nil, nil
   for _, p in ipairs(pts) do
     local kL, kR = stepsOf(p, p.mxL), stepsOf(p, p.mxR)
     if kL >= 0 or kR >= 0 then any = true end
+    if p.way then kL = kL + M.WAY end
     if #runs > 0 and kL == lastL and kR == lastR then
       runs[#runs - 2] = runs[#runs - 2] + 1
     else
@@ -358,31 +541,44 @@ local function int(v, lo, hi) return finite(v) and v == floor(v) and v >= lo and
 -- width is given (p.hw as decoded: the wire's) and returns pts. nil runs
 -- (an older GE) or bad ones (a count or step not an integer in range, the
 -- runs' total not the point count) set none and return nil: the whole
--- mats is rejected.
+-- mats is rejected. On a one-way carriageway's points (WAY) also p.wl, p.wr:
+-- the same extents as a pass's room (fearless/pass, fearless/cons c.way).
 function M.unpack(pts, runs)
   if type(pts) ~= "table" then return pts end
   -- a missing or rejected mats never leaves an earlier window's extents
-  for _, p in ipairs(pts) do if type(p) == "table" then p.mxL, p.mxR = nil, nil end end
+  for _, p in ipairs(pts) do if type(p) == "table" then p.mxL, p.mxR, p.wl, p.wr = nil, nil, nil, nil end end
   if type(runs) ~= "table" then return nil end
   local nr, total = #runs, 0
   if nr == 0 or nr % 3 ~= 0 then return nil end
   for r = 1, nr, 3 do
-    if not (int(runs[r], 1, #pts) and int(runs[r + 1], -1, M.N) and int(runs[r + 2], -1, M.N)) then return nil end
+    if not (int(runs[r], 1, #pts) and (int(runs[r + 1], -1, M.N) or int(runs[r + 1], M.WAY - 1, M.WAY + M.N)) and int(runs[r + 2], -1, M.N)) then return nil end
     total = total + runs[r]
   end
   if total ~= #pts then return nil end
   local i = 1
   for r = 1, nr, 3 do
     local n, kL, kR = runs[r], runs[r + 1], runs[r + 2]
+    local way = kL >= M.WAY - 1
+    if way then kL = kL - M.WAY end
     for _ = 1, n do
       local p = pts[i]
       if type(p) == "table" and given(p) then
         p.mxL = kL >= 0 and p.hw + kL * M.STEP or nil
         p.mxR = kR >= 0 and p.hw + kR * M.STEP or nil
+        if way then p.wl, p.wr = p.mxL, p.mxR end
       end
       i = i + 1
     end
   end
+  return pts
+end
+
+-- (q115) The fallback pass's room on a one-way carriageway never includes the median side: drops p.wl in right-hand
+-- traffic, p.wr in left-hand (rhd); mxL, mxR stay as they are.
+function M.dropMedian(pts, rhd)
+  if type(pts) ~= "table" then return pts end
+  local key = rhd and "wr" or "wl"
+  for _, p in ipairs(pts) do if type(p) == "table" then p[key] = nil end end
   return pts
 end
 

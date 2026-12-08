@@ -203,3 +203,293 @@ T.test("GE window: no lane data and right-hand traffic by default; an older setP
   centre = VT.debugCentre()
   T.eq(centre[3].lf, nil, "its points have no lanes")
 end)
+
+-- (q112) A single-sided map as BeamNG's (map.lua convertToSingleSided): each
+-- edge on its outNode only, links[inNode] ---------------------------------------------
+
+-- The track's edges with the string lanes, kept on one node; back: inNode is
+-- the farther node (driven out -> in); upTo: only the first upTo edges.
+local function singleTrack(g, lanes, oneWay, back, rhd, from, upTo)
+  for i = from or 1, upTo or #g.names - 1 do
+    local a, b = g.names[i], g.names[i + 1]
+    if back then a, b = b, a end
+    g.mapNodes[b].links[a] = {drivability = 1, oneWay = oneWay, lanes = lanes, inNode = a, outNode = b}
+  end
+  if rhd then g.genv.map.getRoadRules = function() return {rightHandDrive = true} end end
+end
+
+local function centreOf(setup)
+  local game = newGame({setup = setup})
+  startOwn(game)
+  return rawget(game.venv, "fearless_vtraffic").debugCentre(), game
+end
+
+T.test("GE window, single-sided map: one-way and two-way edges found from both ends, both driving sides", function()
+  for _, c in ipairs({
+    {"++", true, false, false, 2, 0, "one-way, its own way"}, {"++", true, true, false, 0, 2, "one-way, the wrong way"},
+    {"++", true, false, true, 2, 0, "one-way, left-hand traffic"},
+    {"-+", false, false, false, 1, 1, "two-way in -> out"}, {"-+", false, true, false, 1, 1, "two-way out -> in"},
+    {"-++", false, false, false, 2, 1, "2+1 in -> out"}, {"-++", false, true, false, 1, 2, "2+1 out -> in"},
+    {"++-", false, false, true, 2, 1, "left-hand 2+1 in -> out"}, {"++-", false, true, true, 1, 2, "left-hand 2+1 out -> in"},
+  }) do
+    local pts = centreOf(function(g) singleTrack(g, c[1], c[2], c[3], c[4]) end)
+    local n, bad = 0, 0
+    for _, p in ipairs(pts) do
+      if p.y > 0 and p.y < 250 then
+        n = n + 1
+        if p.lf ~= c[5] or p.lb ~= c[6] then bad = bad + 1 end
+      end
+    end
+    T.ok(n > 10 and bad == 0, string.format("%s: %d of %d points wrong", c[7], bad, n))
+  end
+end)
+
+T.test("GE window, single-sided map: the car's own two-way segment keeps its lanes before a one-way road", function()
+  local pts = centreOf(function(g)
+    singleTrack(g, "-+", false, false, false, 1, 1)
+    singleTrack(g, "++", true, false, false, 2)
+  end)
+  for _, p in ipairs(pts) do
+    if p.y < 4.9 then T.eq(p.lb, 1, "two-way at y " .. p.y) end
+    if p.y > 5.1 and p.y < 100 then T.eq(p.lb, 0, "one-way at y " .. p.y) end
+  end
+end)
+
+T.test("window: one-way counts fill a gap between one-way points, not the unknown road before or after", function()
+  local route = {}
+  for i = 0, 10 do route[#route + 1] = {x = 0, y = i * 10, z = 0, hw = 4} end
+  route[3].lf, route[3].lb, route[6].lf, route[6].lb = 2, 0, 2, 0
+  local at = {}
+  for _, p in ipairs(WIN.cut(route, 200).pts) do at[p.y] = p end
+  T.eq(at[0].lf, nil, "before: unknown")
+  T.eq(at[30].lf, 2, "the gap: lf") T.eq(at[30].lb, 0, "the gap: lb")
+  T.eq(at[60].lf, nil, "after: unknown")
+end)
+
+T.test("window: a repaired stretch (laneNone, q110) between one-way points stays unknown, also when cut again", function()
+  local route = {}
+  for i = 0, 10 do route[#route + 1] = {x = 0, y = i * 10, z = 0, hw = 4, laneNone = i >= 4 and i <= 6 or nil} end
+  for _, i in ipairs({2, 9}) do route[i].lf, route[i].lb = 2, 0 end
+  local pts = WIN.cut(route, 200).pts
+  for _ = 1, 2 do
+    local at = {}
+    for _, p in ipairs(pts) do at[p.y] = p end
+    for y = 20, 70, 10 do T.eq(at[y].lf, nil, "unknown at " .. y) end
+    T.eq(at[10].lb, 0, "its own") T.eq(at[80].lb, 0, "its own")
+    pts = WIN.cut(pts, 200).pts
+  end
+end)
+
+-- A one-way "++" road of half-width 4 m over a crest at y 250, a lead at 15
+-- m/s in the right lane (x 2): a lane pass without any sight condition, the
+-- body stays on the carriageway.
+T.test("own driver, single-sided map: a one-way road driven its own way -> past by a lane change (q115), no pass", function()
+  local FT, R = require("fake_traffic"), require("fake_rays")
+  for _, rhd in ipairs({false, true}) do
+    local side = rhd and -1 or 1
+    local function ground(_, y)
+      local u = (y - 250) / 150
+      return math.abs(u) < 1 and 6 * (1 - u * u) or 0
+    end
+    local game = newGame({segments = {{len = 2000}}, car = {speed = 20, world = R.newWorld({ground = ground})},
+      setup = function(g)
+        for _, n in pairs(g.mapNodes) do n.radius = 4 end
+        singleTrack(g, "++", true, false, rhd)
+      end})
+    local line = {}
+    for i, n in ipairs(game.names) do
+      local p = game.mapNodes[n].pos
+      line[i] = {p.x, p.y, p.z}
+    end
+    local F = FT.install(game, {{id = 601, path = line, s0 = 80, speed = 15, offset = 2 * side, len = 4.5, wid = 1.9}},
+      {rhd = rhd})
+    startOwn(game)
+    local hit, wide, t1, passed = false, 0, game.t + 40, false
+    while game.t < t1 and not passed do
+      step(game)
+      local c = game.car
+      local box = {x = c.x, y = c.y - 0.14, yaw = c.th, hl = 2.3, hw = 0.925}
+      hit = hit or #FT.touching(F, box) > 0
+      wide = math.max(wide, math.abs(c.x) + 0.925)
+      passed = c.y > FT.boxes(F)[601].y + 15
+    end
+    -- (q115: a lane change, no pass)
+    local start, go = nil, 0
+    for _, e in ipairs(H.events(game, "pass")) do if e.rec.phase == "start" then start = e.rec end end
+    for _, e in ipairs(H.events(game, "lane")) do if e.rec.phase == "go" then go = go + 1 end end
+    local label = rhd and "left-hand: " or "right-hand: "
+    T.ok(not start and go <= 1, label .. "at most one lane change, no pass: " .. go)
+    T.ok(passed and not hit, label .. "passed without contact")
+    T.ok(wide <= 4, string.format("%sthe body on the carriageway: %.2f m", label, wide))
+    print(string.format("one-way lane change %s%d, widest %.2f m, passed at y %.0f", label, go, wide, game.car.y))
+  end
+end)
+
+-- (q114) A road off the track's node J to a node "side" dx, dy m from it
+-- (half-width r), its edge kept on the side node (away) or on J; seen: the
+-- game's graph with both ends of every edge (map.getGraphpath).
+local function sideRoad(g, J, dx, dy, r, away, seen)
+  local n = g.names[J]
+  local q = g.mapNodes[n].pos
+  g.mapNodes.side = {pos = W.vec3(q.x + dx, q.y + dy, q.z), radius = r, links = {}}
+  local a, b = n, "side"
+  if not away then a, b = b, a end
+  g.mapNodes[b].links[a] = {drivability = 1, oneWay = false, lanes = "-+", inNode = a, outNode = b}
+  if not seen then return end
+  local graph = {}
+  for name in pairs(g.mapNodes) do graph[name] = {} end
+  for name, nd in pairs(g.mapNodes) do
+    for m in pairs(nd.links) do graph[name][m], graph[m][name] = {}, {} end
+  end
+  g.genv.map.getGraphpath = function() return {graph = graph} end
+end
+
+T.test("GE window, single-sided map: a T junction's side road is found whichever node keeps the edges", function()
+  for _, away in ipairs({false, true}) do
+    local game = newGame({setup = function(g)
+      singleTrack(g, "-+", false, false, false)
+      sideRoad(g, 21, 60, 0, 3, away, true) -- the node at y 100
+    end})
+    local from = #game.sent + 1
+    startOwn(game)
+    local code = sentCmds(game, "start", from)[1].code
+    local list = {}
+    for e in (code:match("junctions = (%b{})") or ""):sub(2, -2):gmatch("%b{}") do
+      local v = {}
+      for x in e:sub(2, -2):gmatch("[^,]+") do v[#v + 1] = tonumber(x) end
+      list[#list + 1] = v
+    end
+    T.eq(#list, 1, "one junction, only at the T")
+    local v = list[1] or {}
+    near(v[3] or -1, 100, 0.05, "its place")
+    T.eq(#v, 6, "one crossing leg besides the route's two")
+    near(v[4] or 0, 1, 0.01, "heading east")
+  end
+end)
+
+T.test("window: a main crossing is a crossing leg as wide as the road driven, or unknown (q114)", function()
+  local function at(legs, hw, all)
+    local pts = {}
+    for i = 1, 9 do pts[i] = {x = 0, y = i * 10, z = 0, hw = hw or 4, junction = all or nil, jlegs = all and legs} end
+    pts[5].hw, pts[5].junction, pts[5].jlegs = 3.2, true, legs -- (the node's radius: the roads' average)
+    return WIN.mainCrossing(pts, 5)
+  end
+  local main, leg, own = at({0, 50, 1, 0, 2.5})
+  T.eq(main, false, "a farm road") T.eq(leg, 2.5, "its width") T.eq(own, 4, "the road's, not the node's")
+  T.eq((at({0, 50, 1, 0, 3.5})), false, "a narrower side road")
+  T.eq((at({0, 50, 1, 0, 3.7})), true, "as wide but for the noise")
+  T.eq((at({0, 50, 1, 0, 2, -1, 0, 5})), true, "the widest leg decides")
+  T.eq((at({{0, 50, 1, 0, 2}, {0, 48, -1, 0, 4}})), true, "two junctions in one point")
+  T.eq((at({0, 50, 0, -1, 4, 1, 0, 2.5})), false, "the car's own road behind it is no crossing")
+  T.eq((at({0, 50, 0.2, 0.98, 4})), false, "nor a ramp leaving along the road")
+  T.eq((at({0, 50})), false, "no leg but the route's")
+  T.eq((at({0, 50, 1, 0, 2.5}, 4, true)), false, "a farm road at every node")
+  T.eq((at(nil)), true, "unknown legs")
+  T.eq((at({0, 50, 1, 0, 2.5}, -1)), true, "an unknown road width")
+end)
+
+-- A straight of half-width hw on a single-sided map, a side road off its
+-- node at y 150 (nodes 5 m apart) with the edge on the side node; a lead at
+-- 15 m/s 80 m ahead unless c.alone. Returns the first pass start, its y, the
+-- junction skips, the game; stops when the lead is passed.
+local JY = 150
+local function junctionDrive(c)
+  local FT = require("fake_traffic")
+  local game = newGame({segments = c.segments or {{len = 1500}}, car = {speed = 20}, setup = function(g)
+    for _, n in pairs(g.mapNodes) do n.radius = c.hw end
+    singleTrack(g, c.lanes, c.oneWay == true, false, false)
+    g.mapNodes[g.names[JY / 5 + 1]].radius = c.node or c.hw
+    sideRoad(g, JY / 5 + 1, c.dx or 60, c.dy or 0, c.leg, true, c.seen ~= false)
+  end})
+  local line = {}
+  for i, n in ipairs(game.names) do
+    local p = game.mapNodes[n].pos
+    line[i] = {p.x, p.y, p.z}
+  end
+  local cars = {}
+  if not c.alone then
+    cars[1] = {id = 601, path = line, s0 = 80, speed = 15, offset = c.hw / 2, len = 4.5, wid = 1.9}
+  end
+  if c.cross then
+    cars[#cars + 1] = {id = 701, path = {{200, JY, 0}, {-200, JY, 0}}, s0 = c.cross, speed = 10, offset = 0, len = 4.5,
+      wid = 1.9}
+  end
+  local F = FT.install(game, cars)
+  startOwn(game)
+  local r = {game = game, skips = {}, v = {}, why = {}}
+  local t1, seen = game.t + (c.maxS or 40), 0
+  while game.t < t1 and not r.passed do
+    step(game)
+    local o = game.car
+    r.v[#r.v + 1] = {s = o.y, v = require("fake_car").speed(o)}
+    r.hit = r.hit or #FT.touching(F, {x = o.x, y = o.y - 0.14, yaw = o.th, hl = 2.3, hw = 0.925}) > 0
+    local ev = H.events(game, "pass")
+    for i = seen + 1, #ev do
+      local e = ev[i].rec
+      r.why[#r.why + 1] = string.format("%s:%s@%.0f", tostring(e.phase), tostring(e.why), o.y)
+      if e.phase == "start" and not r.start then r.start, r.y, r.t = e, o.y, game.t end
+      if e.why == "junction" then r.skips[#r.skips + 1] = e end
+    end
+    seen = #ev
+    r.passed = not c.alone and o.y > FT.boxes(F)[601].y + 15
+  end
+  r.crossEv = H.events(game, "cross")
+  return r
+end
+
+T.test("own driver, single-sided map: passes over a ramp's and a side road's junction, not over a main crossing (q114)",
+  function()
+    for _, c in ipairs({
+      {"a lane change over a ramp (q115), no pass", nil, false, lanes = "++", oneWay = true, hw = 4, leg = 4, dx = 40, dy = 40},
+      {"an oncoming pass over a side road", "oncoming", false, lanes = "-+", hw = 3.5, leg = 2.5, node = 3},
+      {"an equally wide crossing", "oncoming", true, lanes = "-+", hw = 3.5, leg = 3.5},
+    }) do
+      local r = junctionDrive(c)
+      local log = c[1] .. ": " .. table.concat(r.why, " ")
+      T.ok(r.passed and not r.hit, "passed without contact, " .. log)
+      T.eq(r.start and r.start.mode, c[2], "the mode, " .. log)
+      if c[3] then
+        T.ok(#r.skips > 0 and (r.y or 0) > JY, "refused before it, " .. log)
+        local e = r.skips[1] or {}
+        T.eq(e.jleg, 3.5, "the leg logged") T.eq(e.jown, 3.5, "the road logged")
+      else
+        T.ok(#r.skips == 0 and (not c[2] or (r.y or JY) < JY), "started before it, " .. log)
+      end
+      print(string.format("q114 %s: start at y %.0f, %d junction skips", c[1], r.y or -1, #r.skips))
+    end
+  end)
+
+T.test("own driver, single-sided map: along the road over a side road nobody is on -> never slower than unseen (q114)",
+  function()
+    for _, c in ipairs({{3}, {4.5}, {3, {{len = 130}, {r = 70, deg = 60}, {len = 400}}},
+      {4.5, {{len = 130}, {r = 70, deg = 60}, {len = 400}}}}) do
+      local runs = {}
+      for k, seen in ipairs({false, true}) do
+        runs[k] = junctionDrive({lanes = "-+", hw = 3.5, leg = 2.5, node = c[1], segments = c[2], alone = true,
+          seen = seen, maxS = 12})
+      end
+      local a, b, worst, vMin = runs[1].v, runs[2].v, 0, 1e9
+      for i = 1, math.min(#a, #b) do worst, vMin = math.min(worst, b[i].v - a[i].v), math.min(vMin, b[i].v) end
+      T.ok(a[#a].s > JY + 30, "driven over it: y " .. a[#a].s)
+      local label = string.format("node radius %.1f%s", c[1], c[2] and ", in a bend" or "")
+      T.ok(worst > -0.05, string.format("%s: %.3f m/s slower at most", label, -worst))
+      T.eq(#runs[2].crossEv, 0, "no yield")
+      print(string.format("q114 along the road, %s: worst %.3f m/s, least v %.2f, end y %.1f vs %.1f", label, worst, vMin,
+        b[#b].s, a[#a].s))
+    end
+  end)
+
+T.test("own driver, single-sided map: a tracked car crossing from the side road stops or delays the pass (q114)",
+  function()
+    local base = {lanes = "-+", hw = 3.5, leg = 2.5, node = 3}
+    local free = junctionDrive(base)
+    for _, s0 in ipairs({120, 140, 160}) do
+      local r = junctionDrive(setmetatable({cross = s0}, {__index = base}))
+      local log = string.format("crossing from %d m: %s", 200 - s0, table.concat(r.why, " "))
+      T.ok(not r.hit, "no contact, " .. log)
+      -- (from 80 m it reaches the road behind the pass)
+      if s0 > 120 then T.ok(#r.crossEv > 0 and (not r.start or r.t > free.t + 0.5), "yielded, delayed, " .. log) end
+      print(string.format("q114 crossing car from %d m: start y %.0f (free %.0f), %d cross events", 200 - s0, r.y or -1,
+        free.y or -1, #r.crossEv))
+    end
+  end)

@@ -713,6 +713,80 @@ T.test("probe: a wide swept probe on a 12 % cross slope passes, a 0.3 m drop bes
     "a ground reject: " .. tostring(res.reason))
 end)
 
+-- (q107) Swept body limits and the crawl terrain checks.
+local function bodyProbe(terrain, crawl, useBody, wall)
+  local line = {{x = 0, y = 0, z = 0, sl = 1.1, sr = 1.1}, {x = 12, y = 0, z = 0, sl = 1.2, sr = 1.2}}
+  if useBody then
+    line[1].bl, line[1].br = 1.03, 1.01
+    line[2].bl, line[2].br = 1.11, 1.13
+  end
+  local world = R.newWorld({ground = terrain})
+  if wall then boxLat(world, 1.8, 2.3, 5.1, 5.3) end
+  local gp = PR.newGround(line, HALF, {rng = fixed(0.5), swept = 0, kerb = true, crawl = crawl, scanSwept = true})
+  local cast = R.caster(world)
+  for _ = 1, 100 do
+    if gp.state ~= "probing" then break end
+    local before = world.casts
+    T.eq(PR.stepGround(gp, cast, 120), world.casts - before, "all rays counted")
+  end
+  T.eq(gp.state, "done")
+  return PR.groundResult(gp), gp
+end
+
+T.test("probe: body limits spare an outside kerb but guard both inside directions (q107)", function()
+  local function outside(_, y) return -y > 1.16 and 0.14 or 0 end
+  local res, gp = bodyProbe(outside, nil, true)
+  T.eq(res.ok, true, "an outside kerb passes with normal limits")
+  local mid = gp.pts[13]
+  T.near(mid.bl, 1.07, 1e-9, "interpolated left limit")
+  T.near(mid.br, 1.07, 1e-9, "interpolated right limit")
+  T.near(mid.offs[mid.firstBody], -mid.bl, 1e-9, "ray on left body edge")
+  T.near(mid.offs[mid.lastBody], mid.br, 1e-9, "ray on right body edge")
+  T.near(mid.offs[#mid.offs], HALF + 1.15, 1e-9, "interpolated survey width")
+  local legacy = bodyProbe(outside)
+  T.deepEq(legacy, bodyProbe(outside, false, false), "omitting the new fields preserves the legacy result")
+  T.eq(legacy.reason, "step", "legacy outer lines use normal limits")
+  T.eq(legacy.at.off, nil, "legacy result shape")
+  local function outsideAlong(x, y) return x >= 5.5 and x <= 7.5 and -y > 1.16 and 0.14 or 0 end
+  T.eq(bodyProbe(outsideAlong, nil, true).ok, true, "an outside kerb also passes lengthwise")
+  local function across(_, y) return -y > 0.55 and 0.14 or 0 end
+  local function along(x) return x >= 5.5 and x <= 7.5 and 0.14 or 0 end
+  for kind, terrain in pairs({along = along, across = across}) do
+    local normal = bodyProbe(terrain, nil, true)
+    T.eq(normal.reason, "step")
+    T.eq(normal.at.kind, kind)
+    T.near(math.abs(normal.at.d), 0.14, 1e-6)
+    T.near(normal.at.y, -normal.at.off, 1e-9)
+    T.near(normal.at.x, normal.at.s, 1e-9)
+    T.ok(normal.at.bodyLimit and normal.at.dzRow[normal.at.k] == normal.at.dz, "body and row diagnostics")
+    T.eq(bodyProbe(terrain, true, true).ok, true, kind .. " kerb passes at crawl")
+  end
+end)
+
+T.test("probe: crawl chords allow a thin kerb that normal limits catch (q107)", function()
+  local function along(x) return x > 5.2 and x < 5.3 and 0.14 or 0 end
+  local function across(_, y) return -y > 0.4 and -y < 0.5 and 0.14 or 0 end
+  for kind, terrain in pairs({along = along, across = across}) do
+    local normal = bodyProbe(terrain, nil, true)
+    T.eq(normal.reason, "kerb")
+    T.eq(normal.at.kind, kind)
+    T.eq(bodyProbe(terrain, true, true).ok, true, kind .. " thin kerb passes at crawl")
+  end
+end)
+
+T.test("probe: crawl still rejects drops, missing ground and walls in the survey (q107)", function()
+  for _, off in ipairs({0.55, 1.5}) do
+    local function dip(x, y, depth)
+      return x >= 5.5 and x <= 7.5 and -y > off and -depth or 0
+    end
+    for _, crawl in ipairs({false, true}) do
+      T.eq(bodyProbe(function(x, y) return dip(x, y, 0.3) end, crawl, true).ok, false, "drop at " .. off)
+      T.eq(bodyProbe(function(x, y) return dip(x, y, 10) end, crawl, true).reason, "no_ground")
+    end
+  end
+  T.eq(bodyProbe(nil, true, true, true).reason, "blocked", "the static scan still checks the outer survey")
+end)
+
 -- fearless_vobstacle wiring --------------------------------------------------
 
 local function vec3(x, y, z) return {x = x, y = y, z = z} end

@@ -2,6 +2,12 @@
 
 Step-by-step checks per version, run in BeamNG.drive; newest first.
 
+## 0.4.21
+
+1. Restart BeamNG after the sync, data mode **on**, AI on Earth with traffic for 1–1.5 h, two or three cars. **Expected:** the AI gives up fewer passes when no oncoming car is in sight; now and then it tries a bolder pass. The log's `passnet` event has `on = 1`, `mode = "learning"`.
+2. Data mode **off**, AI for 10–15 min. **Expected:** `mode = "learned"`; no experiments. Behind a slower car with a clear road it should not wait clearly longer than before (the model may hold a pass for about 6 s at most). Mark long waits with the bad key.
+3. Shadow on, drive yourself for about 30 min. Now and then stay behind a slower car on purpose and pass when you really would; also meet cars on narrow roads.
+
 ## 0.4.20
 
 Before the test: on the development computer `tools/sync_mod.sh` (or install the release zip), then restart BeamNG. After the run `tools/fetch_logs.sh`. Mark each item OK, or what happened and the time of day.

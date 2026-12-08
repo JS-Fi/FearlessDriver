@@ -2,6 +2,35 @@
 
 Semantic versioning; newest first. Development versions are marked with their in-game test status.
 
+## 0.4.21 — 2026-12-08 (alpha, partly tested in game: not yet the near-side pass, the junction fix, less needless braking and backing up behind a standing car)
+
+- A trained pass model helps decide when to overtake. It weighs crash, near miss and unfinished pass against the time spent behind a slower car. It can start a pass with less sight than the soft margins ask, or hold one for about 6 s at most; the hard minimum sight, the oncoming-car check and the way back stay in the rules.
+- Two modes: with data mode off the car drives as the model has learned; with data mode on it also experiments, and drives a share of passes by the rules alone for comparison.
+- `python3 -m brain.learn` trains the model from the logs (Python only, no extra packages).
+- A committed pass on a free road is finished when the car being passed speeds up a little, and a briefly unclear car no longer ends it.
+- Data mode recovers the car after a hard crash: the game's own crash brake is no longer taken for the owner's handbrake.
+- Data mode repairs a car that was wrecked after its run ended, and one that refuses to start (off the road), instead of giving up. A driver error in an evasion is fixed.
+- An overtake on a road with no oncoming car is finished even when the passed car speeds up a lot: its line is planned 35 m longer, and the car returns to its lane as soon as it is clear.
+- Sharp turns: the car measures its real full-lock turning radius once (a short steering sweep at its first standing start). Stopped at a turn its route says is too tight, it fits its own arc, checks the ground and obstacles under it and crawls round at 2.5 m/s instead of giving up. A kerb beside the car no longer counts as one under the wheels.
+- Data mode tries three ways at narrow meetings (the rules, no stop, no slowing), as long as the cars fit, and logs the time lost and real hits for later training.
+- The pass model can use the car's acceleration, braking and grip on the current surface once enough new drives are logged.
+- Motorways are known as one-way roads: lanes were read from one end of the map's road links only, so a one-way road driven the right way looked like a two-way road of unknown lanes. The car now passes in the next lane there without waiting for oncoming sight.
+- On BeamNG.Earth the car stays on its road when the local GPS line cuts across country or jumps to the road beside: it follows Earth's full route, centred on the paved surface, or keeps its last route for up to 8 s. A new destination is taken at once.
+- A car without ABS learns how well it really brakes (kept in its profile) instead of always planning with a weak value.
+- Data mode varies how much longer an overtake may run (10, 35 or 60 m) when the passed car speeds up, and logs the outcome.
+- Motorway lanes: on a road with several lanes its own way the car picks its lane 8 s ahead and goes by slower cars without lifting. The outer shoulder counts as one more lane when it is clear; the median side and the other carriageway never do.
+- It follows much closer, about 0.5 s behind the car ahead (at least 5 m), and can start a pass from there. A conflict more than 3 s away with the passed car no longer aborts a pass.
+- Two-way roads: only a main crossing ahead stops a pass into the oncoming lane, not every side road.
+- A car without ABS follows closer too, and learns its braking from short brake pulses.
+- The car keeps its speed up to a slower car it means to pass, on two-way roads and in motorway lanes, and brakes only at the last point where it still fits.
+- A pass goes on when the passed car speeds up: the return moves further on instead of the car braking back into the queue, as long as no oncoming car or short sight stands against it.
+- A start that does not move the car (uphill on dirt in 2nd) drops to 1st, and the car remembers it. Behind a standing car with no oncoming car seen for 4 s it goes with less sight.
+- Less needless braking: a traffic car the game has just moved ahead of us (its speed reads 0 or the wrong way for up to a second) counts as driving on; a pass of a queue goes on past the whole queue; after a pass the car keeps its speed for the next one and back into its lane.
+- Too close behind a standing car to pull out, it backs up 3-5 m and plans again, unless the lane beside is taken.
+- Passing on the near side over the shoulder: when the oncoming lane is not clearly free and the surveyed shoulder is wide and long enough, the car goes by at speed on that side with about 0.5 m between the cars. Unknown ground never counts as room. In the simulation only so far.
+- Motorway junctions: a short narrow stretch in the map's data between two wide ones (a ramp's edge) no longer makes the car slow down or jump sideways.
+- Training: hitting a car that suddenly turns round in the road counts for little, and the owner's own passes carry the car's acceleration, grip and braking where the log has them.
+
 ## 0.4.20 — 2026-12-06 (alpha, not yet tested in game)
 
 - Cambered roads: a bend on a road with a side slope is read on its real height difference, so the car no longer brakes for a false "bend" on a sloped straight and reads bends correctly on cambered roads.

@@ -43,7 +43,7 @@
 local M = {}
 M.dependencies = {"fearless_util", "fearless_log", "fearless_profiles", "fearless_profiler", "fearless_tunestore"}
 
-local MOD_VERSION = "0.4.20"
+local MOD_VERSION = "0.4.21"
 local LOG_TAG = "fearless"
 local NOTICE_CATEGORY = "fearless"
 local NOTICE_TTL = 5
@@ -685,14 +685,25 @@ local function rightHandDrive()
   return ok and r == true
 end
 
+-- The map edge between nodes a and b, in either order, or nil (q112). BeamNG
+-- keeps an edge on one of its two nodes only (map.lua convertToSingleSided:
+-- nodes[outNode].links[inNode]), so a road driven inNode -> outNode (every
+-- one-way road driven the right way) is found on b.
+function M.mapEdge(nodes, a, b)
+  local na, nb = nodes[a], nodes[b]
+  local e = na and type(na.links) == "table" and na.links[b] or nil
+  if type(e) ~= "table" then e = nb and type(nb.links) == "table" and nb.links[a] or nil end
+  return type(e) == "table" and e or nil
+end
+
 -- The directed lane counts lf, lb of the map edge a -> b (docs/v0.4-traffic-
 -- plan.md 10.8): the edge's lanes string, or the game's lanes from the node
 -- radii when it has none, as seen driving from a. nil when a and b are not
 -- linked.
 local function edgeLanes(nodes, a, b, rhd)
   local ok, lf, lb = pcall(function()
-    local edge = nodes[a].links[b]
-    if type(edge) ~= "table" then return nil end
+    local edge = M.mapEdge(nodes, a, b)
+    if not edge then return nil end
     local lanes = edge.lanes
     if type(lanes) ~= "string" or lanes == "" then
       local inN, outN = edge.inNode or a, edge.outNode or b
@@ -706,11 +717,41 @@ local function edgeLanes(nodes, a, b, rhd)
   return nil
 end
 
+-- (q112) The lanes of the car's own segment: out[1], the car's place, is no
+-- map node, and the window gave it the next edge's lanes: a car on a two-way
+-- road before a one-way one would pass without the oncoming sight. The map
+-- edge at out[1] when it leads to the route's first node wps[2]; else none.
+function M.headLanes(nodes, out, wps, rhd)
+  local p, q, to = out[1], out[2], wps[2]
+  if not (p and q and wps[1] == nil and to ~= nil) or type(nodes) ~= "table" then return end
+  pcall(function()
+    local V = G("vec3")
+    local a, b = G("map").findBestRoad(V(p.x, p.y, p.z), V(q.x - p.x, q.y - p.y, 0))
+    local from = nil
+    if a == to then from = b elseif b == to then from = a end
+    if from == nil then return end
+    -- (the edge behind the car, not the one past the node)
+    local f, n = nodes[from].pos, nodes[to].pos
+    if (n.x - f.x) * (q.x - p.x) + (n.y - f.y) * (q.y - p.y) <= 0 then return end
+    p.lf, p.lb = edgeLanes(nodes, from, to, rhd)
+    if p.lf then p.edgeA, p.edgeB = from, to end
+  end)
+end
+
+-- The neighbours of map node n as a table keyed by node (q112): the graph's
+-- (map.getGraphpath().graph, both ends of every edge), else the node's own
+-- links (a single-sided map has only some of them there).
+function M.mapLinks(nodes, n)
+  local ok, l = pcall(function() return G("map").getGraphpath().graph[n] end)
+  if ok and type(l) == "table" then return l end
+  return nodes[n].links
+end
+
 -- Whether map node n is a junction (0.4.0 10.5 decision 7): 3 or more links.
 local function isJunction(nodes, n)
   local ok, j = pcall(function()
     local k = 0
-    for _ in pairs(nodes[n].links) do k = k + 1 end
+    for _ in pairs(M.mapLinks(nodes, n)) do k = k + 1 end
     return k >= 3
   end)
   return ok and j == true
@@ -756,14 +797,10 @@ local function snapRoute(out, wps, nodes, rhd, veh)
     path = function(p, q) return mp.getPointToPointPath(V(p.x, p.y, p.z), V(q.x, q.y, q.z), 0, SNAP.DIR_MULT) end,
     pos = pos,
     radius = radius,
-    -- BeamNG keeps an edge on one of its two nodes only (map.lua
-    -- convertToSingleSided: on the one that is not its inNode), in either
-    -- order of findBestRoad's pair: looked up both ways
+    -- (findBestRoad's pair comes in either order: looked up both ways)
     edge = function(a, b)
-      local na, nb = nodes[a], nodes[b]
-      local e = na and type(na.links) == "table" and na.links[b] or nil
-      if type(e) ~= "table" then e = nb and type(nb.links) == "table" and nb.links[a] or nil end
-      if type(e) == "table" then return e.oneWay == true, e.inNode end
+      local e = M.mapEdge(nodes, a, b)
+      if e then return e.oneWay == true, e.inNode end
       return nil
     end,
   }
@@ -831,7 +868,7 @@ local function snapRoute(out, wps, nodes, rhd, veh)
             if dir then qx, qy = dir.x, dir.y end
             local ql = math.sqrt(qx * qx + qy * qy)
             if ql < 0.5 then return end
-            for m in pairs(nodes[c.name].links) do
+            for m in pairs(M.mapLinks(nodes, c.name)) do
               local mp = nodes[m] and nodes[m].pos
               local mx, my = mp and mp.x - p0.x, mp and mp.y - p0.y
               local ml = mx and math.sqrt(mx * mx + my * my) or 0
@@ -867,7 +904,7 @@ local function snapRoute(out, wps, nodes, rhd, veh)
           end
           toward(beyond, dir)
         end
-        e.jlegs = WIN.junctionLegs(nodes, c.name, skip)
+        e.jlegs = WIN.junctionLegs(nodes, c.name, skip, M.mapLinks(nodes, c.name))
       end
     else
       local ra, rb = radius(c.a), radius(c.b)
@@ -926,7 +963,7 @@ local function firstEdge(nodes, route)
   for _, q in ipairs(route) do
     if q.edgeA ~= nil and q.edgeB ~= nil then
       local ok, lanes, oneWay = pcall(function()
-        local edge = nodes[q.edgeA].links[q.edgeB]
+        local edge = M.mapEdge(nodes, q.edgeA, q.edgeB)
         return edge.lanes, edge.oneWay
       end)
       if not ok then return nil end
@@ -936,6 +973,212 @@ local function firstEdge(nodes, route)
     end
   end
   return nil
+end
+
+-- (q110) BeamNG.Earth's local path may leave the road: a straight leg of
+-- 534 m across a slope where the loaded graph lacks the road, or a hop to
+-- the road beside. M.fix.route puts Earth's full route in its place there
+-- (fearless/farroute repair), centred on the road the terrain material shows
+-- (fearless/roadline), at the terrain's height. cache: the cross-sections
+-- measured on one route version and coordinate frame (key); BUDGET: material
+-- lookups a window (~3-4 us each), the nearest sections first, the rest in
+-- the next windows.
+M.fix = {ROAD = require("fearless/roadline"), BUDGET = 500, HEAD_DROP = 10, OLD_MIN = 3.5}
+
+-- The level's TerrainBlock or nil.
+function M.terrainBlock()
+  local sc = G("scenetree")
+  local names = sc and sc.findClassObjects("TerrainBlock")
+  return type(names) == "table" and names[1] and sc.findObject(names[1]) or nil
+end
+
+-- out, wps: windowRoute's points and their map nodes; len: the window's m.
+-- Returns out and wps (the same tables when nothing is repaired: no Earth, no
+-- bad leg, any doubt) and repair's info (fixed, reason, n, at, why, rejoin;
+-- centred = points on the sensed road, shift: roadline run). The points where
+-- the run begins and ends keep no lanes and no junction: those belong to
+-- the map edge that was left out. The run's points and the one before it are
+-- marked laneNone (fearless/window: no neighbour's lanes).
+function M.fix.route(out, wps, len, veh)
+  local fix = M.fix
+  local api = G("beamngEarth_api")
+  if type(api) ~= "table" then return out, wps, {fixed = false, reason = "no_api"} end
+  local cp, cd = vecOf(veh, "getPosition"), vecOf(veh, "getDirectionVector")
+  local hl = cd and sqrt(cd[1] * cd[1] + cd[2] * cd[2]) or 0
+  if not cp or hl < 1e-6 then return out, wps, {fixed = false, reason = "no_car"} end
+  local car = {x = cp[1], y = cp[2], z = cp[3], ux = cd[1] / hl, uy = cd[2] / hl}
+  local res, info = FAR.repair(out, api, car, {len = len + 20, headDrop = fix.HEAD_DROP})
+  if not info.fixed then return out, wps, info end
+  local ok, r, w = pcall(function()
+    local nodes = {}
+    for i = 1, #res do nodes[i] = info.loc[i] and wps[info.loc[i]] or nil end
+    local a, b = info.first and info.first - 1 or #res, info.last and info.last + 1 or 0
+    for _, i in ipairs({a, b}) do
+      if res[i] then
+        local p = res[i]
+        res[i] = {x = p.x, y = p.y, z = p.z, hw = p.hw}
+        -- (the edge after the rejoin point is the route's own)
+        if i == b then res[i].lf, res[i].lb, res[i].edgeA, res[i].edgeB = p.lf, p.lb, p.edgeA, p.edgeB end
+      end
+    end
+    if info.first then
+      for i = math.max(a, 1), info.last do res[i].laneNone = true end
+    end
+    local key = tostring(info.version) .. "|" .. tostring(info.frame)
+    if not fix.cache or fix.cache.key ~= key then fix.cache = {key = key, sec = {}} end
+    local v3, ct = G("vec3"), G("core_terrain")
+    local tb = v3 and M.terrainBlock()
+    local mat = tb and M.MX.materialWith(tb, v3)
+    local old = state ~= MANUAL and M.hold.last and M.hold.last.run == runId and M.hold.near(M.hold.last, cp) or nil
+    if old and (old.d > 6 or old.ux * car.ux + old.uy * car.uy < 0.9) then old = nil end
+    local cinfo
+    info.centred, info.shift, cinfo = fix.ROAD.run(res, info, FAR.at, mat and function(x, y) return mat(x, y, car.z) end,
+      {budget = fix.BUDGET, cache = fix.cache.sec, corners = FAR.corners, old = old, oldMin = fix.OLD_MIN})
+    info.lookups = cinfo and cinfo.lookups
+    if info.first then
+      local before = res[info.first - 1]
+      fix.ROAD.heights(res, info.first, info.last, function(x, y)
+        return ct and ct.getTerrainHeight and ct.getTerrainHeight(v3(x, y, 0)) or nil
+      end, before and before.z or car.z)
+      local free = {}
+      for i = 2, #res do free[i] = nodes[i] == nil end
+      if info.first == 1 and not (math.abs(res[1].z) >= SNAP.Z_NONE) then res[1].z = car.z end
+      SNAP.heights(res, free)
+    end
+    return res, nodes
+  end)
+  if not ok then
+    logMsg("W", "route repair failed: " .. errText(r))
+    return out, wps, {fixed = false, reason = "error", err = errText(r)}
+  end
+  return r, w, info
+end
+
+-- (q110) The last route sent to the run's car, held when Earth's local path
+-- jumps to another road and Earth's full route cannot repair it (none, or the
+-- car is off it): "if it just drove on, the route would come back". last =
+-- {pts, run, key, goal, src, s}: the window as sent, its run and
+-- destination, whether it ends at the goal, the car's place on it (m).
+M.hold = {SECS = 8, START_LEFT = 150, MIN_LEFT = 100, HW_MIN = 4, GAP = 2, BACK_DOT = -0.5, JUMP_M = 15, last = nil, t0 = nil}
+
+-- The place on the sent route l nearest to pos ({x, y}), looked for around
+-- the last one (a route passing near itself): {x, y, d, i, s, left, ux, uy,
+-- hw} or nil.
+function M.hold.near(l, pos)
+  local pts, acc, best = l.pts, 0, nil
+  for i = 1, #pts - 1 do
+    local a, b = pts[i], pts[i + 1]
+    local dx, dy = b.x - a.x, b.y - a.y
+    local seg = sqrt(dx * dx + dy * dy)
+    if seg > 1e-6 and acc + seg >= l.s - 20 and acc <= l.s + 150 then
+      local t = math.max(0, math.min(1, ((pos[1] - a.x) * dx + (pos[2] - a.y) * dy) / (seg * seg)))
+      local x, y = a.x + dx * t, a.y + dy * t
+      local d = sqrt((x - pos[1]) ^ 2 + (y - pos[2]) ^ 2)
+      if not best or d < best.d then
+        best = {x = x, y = y, z = a.z + (b.z - a.z) * t, d = d, i = i, s = acc + seg * t, ux = dx / seg, uy = dy / seg,
+          hw = a.hw or b.hw}
+      end
+    end
+    acc = acc + seg
+  end
+  if best then best.left = acc - best.s end
+  return best
+end
+
+-- (q128) The last sent window's edge at the car: {lf, lb, hw}, or nil (none
+-- for this run, or the car is off it).
+function M.hold.edge(veh)
+  local l, pos = M.hold.last, vecOf(veh, "getPosition")
+  local n = l and l.run == runId and pos and M.hold.near(l, pos)
+  if not n or n.d > math.max(n.hw or 0, M.hold.HW_MIN) then return nil end
+  local p = l.pts[n.i]
+  return {lf = p.lf, lb = p.lb, hw = p.hw}
+end
+
+-- What names the destination: Earth's (its place and route version: a new
+-- one is the owner's change), else the local path's end.
+function M.hold.key()
+  local ok, g = pcall(function() return G("beamngEarth_api").gps() end)
+  if ok and M.route.coordinates(g) then return string.format("%.6f|%.6f|%s", g.lat, g.lon, tostring(g.routeVersion)) end
+  return M.dm.routeStamp()
+end
+
+-- A window went to the run's car (a held one leaves the sent route as it is).
+function M.hold.sent(w)
+  if w.held then return end
+  M.hold.last = {pts = w.pts, run = runId, key = M.hold.key(), goal = w.goalDist ~= nil, src = w.src, s = WIN.BACK}
+  M.hold.t0 = nil
+end
+
+-- Why the car may not take window w: it lies farther from the car than its
+-- half width (HW_MIN at least) + GAP ("aside", the distance), or leads back
+-- ("back"); nil: it may.
+function M.hold.bad(w, pos, ux, uy)
+  local n = M.hold.near({pts = w.pts, s = WIN.BACK}, pos)
+  if not n then return nil end
+  if n.d > math.max(n.hw or 0, M.hold.HW_MIN) + M.hold.GAP then return "aside", n.d end
+  local a, b = w.pts[2], nil
+  for i = 3, #w.pts do
+    b = w.pts[i]
+    if (b.x - a.x) ^ 2 + (b.y - a.y) ^ 2 >= 100 then break end
+  end
+  if not b then return nil end
+  local dx, dy = b.x - a.x, b.y - a.y
+  local l = sqrt(dx * dx + dy * dy)
+  if l > 1e-6 and (dx * ux + dy * uy) / l < M.hold.BACK_DOT then return "back", n.d end
+  return nil
+end
+
+-- w: the run's new window. The last sent route cut at the car instead, when
+-- w jumps away (M.hold.bad) and the car is on the last one with START_LEFT m
+-- of it ahead; for SECS s (simulation time) or until MIN_LEFT m are left.
+-- Never without Earth, for another run or destination, after the car jumped
+-- (reset, teleport, recovery), or when Earth's route repaired w.
+function M.routeHold(w, veh)
+  local h = M.hold
+  local l, t0 = h.last, h.t0
+  local pos, cd = vecOf(veh, "getPosition"), vecOf(veh, "getDirectionVector")
+  local p0, tp = h.pos, h.posT
+  h.pos, h.posT = pos, geSimT
+  if not (w and l and pos and cd) or type(G("beamngEarth_api")) ~= "table" then return w end
+  h.t0 = nil
+  if l.run ~= runId or runDriver ~= "own" or not (state == STARTING or state == DRIVING) then return w end
+  local moved = p0 and dist3(p0, pos) or 0
+  if moved > h.JUMP_M + 2 * (routeInfo(veh).speed or 0) * math.max(0, geSimT - (tp or geSimT)) or l.key ~= h.key() then
+    h.last = nil
+    return w
+  end
+  local n = h.near(l, pos)
+  if not n then return w end
+  l.s = n.s
+  if w.src and w.src.fix and w.src.fix.fixed then return w end
+  local hl = sqrt(cd[1] * cd[1] + cd[2] * cd[2])
+  if hl < 1e-6 then return w end
+  local ux, uy = cd[1] / hl, cd[2] / hl
+  local why, d = h.bad(w, pos, ux, uy)
+  if not why then return w end
+  if n.d > math.max(n.hw or 0, h.HW_MIN) + h.GAP or n.ux * ux + n.uy * uy < 0.5
+    or n.left < (t0 and h.MIN_LEFT or h.START_LEFT) or (t0 and geSimT - t0 > h.SECS) then return w end
+  -- (a width filled in from a neighbour is filled in again)
+  local route = {{x = n.x, y = n.y, z = n.z}}
+  for i = n.i, #l.pts do
+    local p = l.pts[i]
+    local hw = p.hwGiven ~= false and p.hw or nil
+    if i == n.i then
+      route[1].hw, route[1].hwNone, route[1].lf, route[1].lb, route[1].laneNone = hw, p.hwNone, p.lf, p.lb, p.laneNone
+    else
+      route[#route + 1] = {x = p.x, y = p.y, z = p.z, hw = hw, hwNone = p.hwNone, lf = p.lf, lb = p.lb, laneNone = p.laneNone,
+        junction = p.junction, jlegs = p.jlegs}
+    end
+  end
+  local held = WIN.cut(route, WIN.MAX_LEN, {open = not l.goal})
+  if not held then return w end
+  h.t0 = t0 or geSimT
+  held.held, held.src = true, {}
+  for k, v in pairs(l.src or {}) do held.src[k] = v end
+  held.src.route_ms, held.src.fix = w.src and w.src.route_ms, nil
+  held.src.route_hold = {why = why, d = round1(d), t = round1(geSimT - h.t0)}
+  return held
 end
 
 -- The GPS route from the car's place on it (path[1]) as {x, y, z, hw} (hw =
@@ -957,6 +1200,8 @@ end
 -- from the car to that point instead of along the next road (a leg at 90
 -- degrees to the car clamped it to s = 0, heading lost); the
 -- distance to that first point (m), nil when the route started at the car.
+-- A repaired route (q110, M.fix.route; route_kind "fixed") is not snapped:
+-- the graph there is what led off the road. src.fix: repair's info.
 local function windowRoute(len, veh)
   local path, u = routePath(), U()
   if not (path and u) then return nil end
@@ -967,7 +1212,7 @@ local function windowRoute(len, veh)
   local rhd = rightHandDrive()
   src.rhd = rhd
   local t0 = (os.clockhp or os.clock)()
-  local wps, full, kind, nWp, snapWhy, head = {}, false, nil, 0, nil, nil
+  local wps, full, kind, nWp, snapWhy, head, fix = {}, false, nil, 0, nil, nil, nil
   local function counts(s)
     local nHw, nNear = 0, 0
     for _, q in ipairs(out) do
@@ -978,7 +1223,7 @@ local function windowRoute(len, veh)
     s.hw_near = nNear > 0 and nNear or nil
     s.edge_lanes, s.edge_one_way = firstEdge(nodes, out)
     s.route_ms = ((os.clockhp or os.clock)() - t0) * 1000
-    s.route_head = head
+    s.route_head, s.fix = head, fix
     return s
   end
   -- PE fix 1 (Codex): whether the straight head car -> p1 (map node wp, the
@@ -1085,14 +1330,24 @@ local function windowRoute(len, veh)
       local jn = e.wp ~= nil and type(nodes) == "table" and isJunction(nodes, e.wp) or nil
       out[#out + 1] = {x = p[1], y = p[2], z = p[3], hw = hw, lf = lf, lb = lb, edgeA = ea, edgeB = eb,
         junction = jn, jlegs = jn and WIN.junctionLegs(nodes, e.wp, {[path[i - 1] and path[i - 1].wp or 0] = true,
-          [path[i + 1] and path[i + 1].wp or 0] = true}) or nil}
+          [path[i + 1] and path[i + 1].wp or 0] = true}, M.mapLinks(nodes, e.wp)) or nil}
       wps[#out] = e.wp
       prev = p
       if acc > len then full = true break end
     end
   end
   local nearMap
-  out, kind, nWp, snapWhy, nearMap = snapRoute(out, wps, nodes, rhd, veh)
+  out, wps, fix = M.fix.route(out, wps, len, veh)
+  if fix.fixed then
+    kind = "fixed"
+    for i = 1, #out do if wps[i] ~= nil then nWp = nWp + 1 end end
+    local m = 0
+    for i = 2, #out do m = m + dist3({out[i - 1].x, out[i - 1].y, out[i - 1].z}, {out[i].x, out[i].y, out[i].z}) end
+    full = m > len
+  else
+    M.headLanes(nodes, out, wps, rhd)
+    out, kind, nWp, snapWhy, nearMap = snapRoute(out, wps, nodes, rhd, veh)
+  end
   if kind == "line" then
     -- a line's own points (no map node): SNAP.heights as beyond a chain, no rate
     -- clamp (a real hump may be steeper than SNAP.GRADE_MAX). The first point
@@ -1118,6 +1373,7 @@ local function windowRoute(len, veh)
   end
   if full then return out, counts(src) end
   local last = path[#path].distToTarget
+  if fix.fixed and not fix.rejoin then last = 1e9 end -- (the local end was left out: not the goal)
   local localGoal = not isFinite(last) or last <= GOAL_TOL_M
   local ok, ext, info = pcall(FAR.extend, out, len, G("beamngEarth_api"),
     {localGoal = isFinite(last) and last <= GOAL_TOL_M})
@@ -1144,18 +1400,20 @@ end
 -- The window for the car's speed now, or nil (no GPS route ahead). minLen
 -- (m): a floor of its own (the shadow log's) instead of the run's want state.
 local function buildWindow(veh, minLen)
-  local len = WIN.length(routeInfo(veh).speed)
+  local speed = routeInfo(veh).speed
+  local len = WIN.length(speed)
   local want = minLen
   if want == nil and win.want and win.wantT and geSimT - win.wantT <= win.wantHold then want = win.want end
   if want then len = math.min(math.max(len, want), WIN.MAX_LEN) end
   local ok, w = pcall(function()
     local route, src = windowRoute(len, veh)
-    local cut = WIN.cut(route, len, src and {open = src.open})
+    local cut = WIN.cut(WIN.bridgeNarrow(route, {at = M.hold.edge(veh)}), len, src and {open = src.open}) -- (q128)
     if cut and src then
       cut.src = src
       logRouteSource(src)
     end
-    return cut
+    if cut then cut.speed = speed end -- (the material extents' range, M.materialExtents)
+    return cut and minLen == nil and M.routeHold(cut, veh) or cut
   end)
   if ok then return w end
   logMsg("W", "route window failed: " .. errText(w))
@@ -1179,6 +1437,7 @@ end
 -- edge_lanes, edge_one_way: the first map edge's raw lanes and oneWay.
 local function windowFields(w, seq)
   local src = w.src or {}
+  local fix = src.fix and src.fix.fixed and src.fix or nil -- (q110)
   local lanesN = 0
   for _, p in ipairs(w.pts) do if type(p.lf) == "number" then lanesN = lanesN + 1 end end
   return {seq = seq, lanes_n = lanesN, edge_lanes = src.edge_lanes, edge_one_way = src.edge_one_way,
@@ -1186,7 +1445,11 @@ local function windowFields(w, seq)
     route_source = src.source, far_m = src.source == "earth" and src.far_m and round1(src.far_m) or nil,
     route_n = src.route_n, wp_n = src.wp_n, hw_n = src.hw_n, route_kind = src.route_kind,
     snap_why = src.snap_why, hw_near = src.hw_near, route_ms = src.route_ms and round2(src.route_ms) or nil,
-    route_head = src.route_head}
+    route_head = src.route_head, route_hold = src.route_hold,
+    -- (q113: the points with a one-way carriageway's paved room, the m beyond hw at the first)
+    way_n = w.way and w.way.way, way_l = w.way and round1(w.way.wayL), way_r = w.way and round1(w.way.wayR),
+    route_fix = fix and fix.n, fix_at = fix and round1(fix.at), fix_w = fix and fix.centred, fix_why = fix and fix.why,
+    fix_shift = fix and fix.shift and fix.shift > 0 and round1(fix.shift) or nil, fix_look = fix and fix.lookups}
 end
 
 -- The window's points as one flat Lua array for the car, {x1, y1, z1, hw1,
@@ -1221,40 +1484,47 @@ end
 -- load and end), so a window resent every 0.5 s / 50 m measures only its
 -- new segments.
 -- (M.MX, M.matsLiteral, M.matCache: the main chunk's locals are full)
+-- (q113) A known one-way road's extents never reach past half way to another
+-- road's centre line (fearless/matext carriageway): map.findClosestRoad,
+-- M.roadCache keeps its results while the graph (a new one per map load:
+-- Earth's grows, the opposite carriageway may load later) and M.matCache are
+-- the same.
 M.MX = require("fearless/matext")
-function M.materialExtents(pts)
+function M.materialExtents(pts, rhd, speed)
   local MX = M.MX
   local t0 = os.clock()
   local okCall, n, st = pcall(function()
     local sc, v3, be_, ct = G("scenetree"), G("vec3"), G("be"), G("core_terrain")
     if not (sc and v3 and be_ and ct and ct.getTerrainHeight and type(pts) == "table") then return 0, nil end
-    local names = sc.findClassObjects("TerrainBlock")
-    local tb = type(names) == "table" and names[1] and sc.findObject(names[1]) or nil
+    local tb = M.terrainBlock()
     if not tb then return 0, nil end
-    local gms = {}
-    local function materialAt(x, y, z)
-      local idx = tb:getMaterialIdxWs(v3(x, y, z))
-      if type(idx) ~= "number" or idx < 0 then return nil end
-      local gm = gms[idx]
-      if gm == nil then
-        local mtl = tb:getMaterial(idx)
-        gm = mtl and mtl.getGroundmodelName and mtl:getGroundmodelName() or nil
-        if type(gm) ~= "string" or gm == "" then gm = mtl and mtl.getInternalName and mtl:getInternalName() or nil end
-        if type(gm) ~= "string" or gm == "" then gm = tb:getMaterialName(idx) end
-        if type(gm) ~= "string" or gm == "" then gm = false end
-        gms[idx] = gm
-      end
-      return gm
-    end
+    local materialAt = MX.materialWith(tb, v3)
     local onTerrain = MX.onTerrainWith(function(x, y) return ct.getTerrainHeight(v3(x, y, 0)) end,
       function(x, y, z) return be_:getSurfaceHeightBelow(v3(x, y, z)) end)
     M.matCache = M.matCache or MX.newCache()
-    local cnt, s, err = MX.safeExtents(pts, materialAt, onTerrain, {cache = M.matCache})
+    local mp, nodes, gp = G("map"), nil, nil
+    pcall(function() nodes, gp = mp.getMap().nodes, mp.getGraphpath() end)
+    local rc = M.roadCache
+    if not rc or rc.gp ~= gp or rc.mat ~= M.matCache then M.roadCache = {gp = gp, mat = M.matCache, seg = {}, n = 0} end
+    -- (its search radius starts at the map's widest road and doubles up to the limit: 2 r covers r)
+    local closest = nodes and gp and type(mp.findClosestRoad) == "function" and function(x, y, z, r)
+      local n1, n2 = mp.findClosestRoad(v3(x, y, z), 2 * r)
+      local p, q = nodes[n1 or 0], nodes[n2 or 0]
+      if not (p and q) then return nil end
+      -- (in plan: the route's height may be off the map's)
+      p, q = p.pos, q.pos
+      local dx, dy = q.x - p.x, q.y - p.y
+      local l2 = dx * dx + dy * dy
+      local t = l2 > 1e-9 and math.max(0, math.min(1, ((x - p.x) * dx + (y - p.y) * dy) / l2)) or 0
+      return sqrt((p.x + t * dx - x) ^ 2 + (p.y + t * dy - y) ^ 2)
+    end or nil
+    local cnt, s, err = MX.safeExtents(pts, materialAt, onTerrain,
+      {cache = M.matCache, closest = closest, rhd = rhd, roads = M.roadCache, range = MX.rangeAt(speed), rangeWay = MX.wayRange(speed)})
     if err then logMsg("W", "fearless: material extents failed: " .. tostring(err)) end
     return cnt, s
   end)
   if not okCall then
-    if type(pts) == "table" then for _, p in ipairs(pts) do p.mxL, p.mxR = nil, nil end end
+    if type(pts) == "table" then for _, p in ipairs(pts) do p.mxL, p.mxR, p.way = nil, nil, nil end end
     st = {err = tostring(n)}
     n = 0
   end
@@ -1264,7 +1534,8 @@ end
 
 -- The literal and the stats (nil: no terrain)
 function M.matsLiteral(w)
-  local _, st = M.materialExtents(w.pts)
+  local _, st = M.materialExtents(w.pts, w.src and w.src.rhd == true, w.speed)
+  w.way = st and (st.way or 0) > 0 and st or nil
   return M.MX.literal(w.pts), st
 end
 
@@ -1275,7 +1546,7 @@ function M.logMats(st, seq, dropped)
   local gms = type(st.gms) == "table" and table.concat(st.gms, "|") or nil
   logEvent("mats", {seq = seq, pts = st.pts, given = st.given, on = st.on, mesh = st.mesh,
     gms = gms ~= "" and gms or nil, sides = st.sides, beyond = st.beyond, lookups = st.lookups,
-    cached = st.cached, cut = st.cut and st.cut > 0 and st.cut or nil,
+    cached = st.cached, cut = st.cut and st.cut > 0 and st.cut or nil, roads = st.roads,
     ms = st.ms and round2(st.ms) or nil, dropped = dropped or nil, err = st.err})
 end
 
@@ -1436,6 +1707,7 @@ local function sendWindow(why, wveh)
   end
   local full, jCut, dropped = M.fitCall(w, matsL, call)
   command(veh, full)
+  if not wveh then M.hold.sent(w) end
   local fields = windowFields(w, seq)
   fields.why = why
   if jCut > 0 then fields.j_cut = jCut end
@@ -1447,6 +1719,10 @@ local function sendWindow(why, wveh)
   local extra = nil
   if win.sent > 1 and kind ~= win.kind then extra = "kind" elseif zStep(w.pts) > WIN_DUMP_DZ then extra = "z_step" end
   win.kind = kind
+  -- (q110) a repair or a hold that appears or goes is always dumped
+  local mark = fields.route_hold and "hold" or fields.route_fix and "fix" or nil
+  if win.sent > 1 and mark ~= win.mark then extra, win.dumpT = mark or "fix_end", nil end
+  win.mark = mark
   if win.sent % WIN_DUMP_EVERY == 1 then
     logEvent("win_dump", dumpFields(w, seq), true)
   elseif extra and (win.dumpT == nil or geT - win.dumpT >= WIN_DUMP_EXTRA_S) then
@@ -1818,6 +2094,7 @@ local function startRun()
     -- the start window snaps without the previous run's kind (hysteresis)
     local kindBefore = win.kind
     win.kind = nil
+    M.hold.last, M.hold.t0, M.fix.cache = nil, nil, nil -- (q110: a start takes the route as it is)
     w = M.cost:measure("window", buildWindow, veh)
     if not w then
       win.kind = kindBefore
@@ -1861,7 +2138,9 @@ local function startRun()
     end
     local full, jCut, dropped = M.fitCall(w, matsL, call)
     command(veh, full)
+    M.hold.sent(w)
     local f = windowFields(w, seq)
+    win.mark = f.route_fix and "fix" or nil
     if jCut > 0 then f.j_cut = jCut end
     win.kind = f.route_kind -- the first update's hysteresis starts from the start window
     f.cap, f.obstacles, f.evasion, f.line = cap, obstacles, evasion, line
@@ -2016,21 +2295,30 @@ function M.trafficState() return trafficActive() end
 M.dm = {on = false, inst = nil, DEST_MIN_M = 400, DEST_FALLBACK_M = 150, DEST_MAX_M = 4000, DEST_CONE = 0.5,
   EXPLORE_P = 0.2,
   BACK_AT_M = 25,
+  FORWARD_STEP_M = 50, FORWARD_MAX_M = 400,
+  FORWARD_GROUND_TOL = 1.5, FORWARD_LANE_M = 1.6, -- (q87 review) ground within this of the route point; lane offset without a road width
   END_STOPPED = {driver_error = true, stop_stalled = true, reversing = true}}
 
 -- A random drivable map node DEST_MIN_M..DEST_MAX_M from the car (else any beyond
 -- DEST_FALLBACK_M), set as the GPS destination like the big map's click does
 -- (core_groundMarkers.setPath, docs/api-notes.md 4b). The route appears when the
--- game has planned it (datamode waits for it). Returns whether a node was set.
+-- game has planned it (datamode waits for it). Returns whether a node was set and
+-- its name; `keep` (a node name) is set instead of a random one (a forward recovery
+-- goes on to the same destination).
 -- (0.4.19 game test: a node behind the car made the run start with a U-turn
 -- right after a recovery, and the car stopped turning round.) Nodes within
 -- DEST_CONE of the car's heading come first, so the car drives on forward.
-function M.dm.setDestination()
+function M.dm.setDestination(keep)
   local dm = M.dm
+  M.hold.last = nil -- (q110: the new route is taken at once)
   local ok, res = pcall(function()
     local m, gm = G("map"), G("core_groundMarkers")
     local veh = vehicleById(runVehId) or playerVehicle()
     if not (m and gm and veh) then return nil end
+    if type(keep) == "string" and m.getMap().nodes[keep] then
+      gm.setPath(keep, {clearPathOnReachingTarget = false})
+      return keep
+    end
     local p, f = veh:getPosition(), veh:getDirectionVector()
     local fl = sqrt(f.x * f.x + f.y * f.y)
     local ahead, near, far = {}, {}, {}
@@ -2053,7 +2341,96 @@ function M.dm.setDestination()
     return name
   end)
   if not ok then logMsg("E", "data mode destination failed: " .. errText(res)) end
-  return ok and res ~= nil
+  return ok and res ~= nil, ok and res or nil
+end
+
+-- A free pose on the planned GPS route at least forwardM along it beyond the route
+-- point nearest to pos ({x, y, z}), else forwardM + FORWARD_STEP_M ... up to
+-- FORWARD_MAX_M: on a route point with ground below it, facing along the route, not
+-- occupied by another car. Second result: the route's goal node (the last point's
+-- waypoint). nil without a route or when the route ends sooner (a recovery from
+-- a repeated problem goes forward past it instead of back to the same road).
+function M.dm.routeAhead(pos, forwardM)
+  local dm = M.dm
+  local ok, pose, goal = pcall(function()
+    local path = routePath()
+    if not (path and type(pos) == "table" and type(forwardM) == "number") then return nil end
+    local near, best = nil, math.huge
+    for i, q in ipairs(path) do
+      local qp = q.pos
+      if qp then
+        local dx, dy, dz = qp.x - pos[1], qp.y - pos[2], qp.z - (pos[3] or 0)
+        local d = dx * dx + dy * dy + dz * dz
+        if d < best then near, best = i, d end
+      end
+    end
+    if not near then return nil end
+    local v3, be_ = G("vec3"), G("be")
+    -- (q87 review) the surface height below (x, y) within FORWARD_GROUND_TOL of the
+    -- route point's z (a broken bridge has terrain far below: not ground), else nil
+    local function ground(x, y, z)
+      if not (v3 and be_ and be_.getSurfaceHeightBelow) then return z end
+      local h = be_:getSurfaceHeightBelow(v3(x, y, z + 1.5))
+      if type(h) == "number" and h > -1e5 and math.abs(h - z) <= dm.FORWARD_GROUND_TOL then return h end
+      return nil
+    end
+    -- a quarter of the road's width (half the point's or its map node's radius), else FORWARD_LANE_M
+    local function laneOffset(q)
+      local r = q.radius
+      if not (type(r) == "number" and r > 0) and q.wp then
+        local okN, nr = pcall(function() return G("map").getMap().nodes[q.wp].radius end)
+        r = okN and nr or nil
+      end
+      if type(r) == "number" and r > 0 and r < 1e5 then return r * 0.5 end
+      return dm.FORWARD_LANE_M
+    end
+    -- the pose on the driving lane (left of the heading in left-hand traffic, else right),
+    -- its own ground checked; the centerline point when the lane point has no ground
+    local function lanePose(b, q, fx, fy, fz, fl)
+      local px, py = b.x, b.y
+      local off = laneOffset(q)
+      local hl = sqrt(fx * fx + fy * fy)
+      if hl > 1e-6 then
+        local side = rightHandDrive() and 1 or -1 -- +1 = left of the heading
+        px, py = b.x + side * (-fy / hl) * off, b.y + side * (fx / hl) * off
+      end
+      local h = ground(px, py, b.z)
+      if not h then px, py, h = b.x, b.y, ground(b.x, b.y, b.z) end
+      if not h then return nil end
+      return {pos = {px, py, h}, dir = {fx / fl, fy / fl, fz / fl}}
+    end
+    local acc, target = 0, forwardM
+    for j = near + 1, #path do
+      local a, b = path[j - 1].pos, path[j].pos
+      if not (a and b) then break end
+      local sx, sy, sz = b.x - a.x, b.y - a.y, b.z - a.z
+      acc = acc + sqrt(sx * sx + sy * sy + sz * sz)
+      while acc >= target and target <= dm.FORWARD_MAX_M do
+        local nx = path[j + 1] and path[j + 1].pos
+        local fx, fy, fz = sx, sy, sz
+        if nx then fx, fy, fz = nx.x - b.x, nx.y - b.y, nx.z - b.z end
+        local fl = sqrt(fx * fx + fy * fy + fz * fz)
+        if fl < 1e-6 then break end
+        local cand = lanePose(b, path[j], fx, fy, fz, fl)
+        if cand and not dm.occupied(cand) then return cand, path[#path].wp end
+        target = target + dm.FORWARD_STEP_M
+      end
+      if target > dm.FORWARD_MAX_M then break end
+    end
+    return nil
+  end)
+  if not ok then logMsg("E", "data mode forward pose failed: " .. errText(pose)) return nil end
+  return pose, goal
+end
+
+-- Identifies the planned GPS route by its end point (a new destination changes it);
+-- nil without a route. datamode waits for it to change after a new destination.
+function M.dm.routeStamp()
+  local path = routePath()
+  local q = path and path[#path]
+  local p = q and q.pos
+  if not p then return nil end
+  return string.format("%s|%.1f|%.1f|%.1f", tostring(q.wp), p.x, p.y, p.z)
 end
 
 -- Whether the planned GPS route leaves backwards: its first point at least
@@ -2142,6 +2519,8 @@ function M.dm.instance()
       setDestination = dm.setDestination,
       hasRoute = function() return routePath() ~= nil end,
       routeBack = dm.routeBack,
+      routeAhead = dm.routeAhead,
+      routeStamp = dm.routeStamp,
       event = function(name, fields) logEvent(name == "data_mode" and name or "data_recover", fields) end,
       notice = function(msg) notice(msg) end,
     })
@@ -2820,6 +3199,7 @@ local function isLogVehicle(vehId)
 end
 
 M.onVehicleResetted = guardedHook("onVehicleResetted", function(vehId)
+  if vehId == runVehId then M.hold.last = nil end -- (q110)
   -- Owned runs and active watches log their stop before opening the next lap.
   if vehId == nil or vehId ~= idOf(playerVehicle()) or state ~= MANUAL then return end
   if win.watch.id and win.watch.veh == vehId then return end
@@ -2884,6 +3264,7 @@ end)
 -- goes at once instead of up to WINDOW_PERIOD_S later.
 M.onBeamNGEarthRebased = guardedHook("onBeamNGEarthRebased", function(info)
   FAR.invalidate()
+  M.hold.last = nil -- (q110: the sent route is in the old frame)
   if M.dm.inst then M.dm.inst:clearPositions() end
   M.matCache = nil -- the material extents' cache is keyed by world coordinates
   local own = runDriver == "own" and (state == STARTING or state == DRIVING)

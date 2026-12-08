@@ -26,11 +26,13 @@ local function route(game, reverse)
   return pts
 end
 
-local function start(game, p, parameterDraw)
+local function start(game, p, parameterDraw, flexDraw)
   local calls = 0
   rawset(game.venv, "exploreTestRng", function()
     calls = calls + 1
-    return calls % 2 == 1 and 0.25 or parameterDraw
+    if calls == 1 then return 0.25 end
+    if calls == 2 and p and p > 0.25 then return parameterDraw end
+    return flexDraw or 0.9
   end)
   local queue = game.gveh.queueLuaCommand
   game.gveh.queueLuaCommand = function(self, code)
@@ -47,14 +49,14 @@ local function record(game, event, predicate)
   end
 end
 
-local function passFixture(p, conflict, ray)
+local function passFixture(p, conflict, ray, flexDraw, setup)
   local game = straight(3.5, 20, "-+")
   local cars = {{id = 601, path = route(game), s0 = 80, speed = 15, offset = 1.75, len = 4.5, wid = 1.9}}
   if conflict then
     cars[2] = {id = 602, path = route(game, true), s0 = 1150, speed = 18, offset = 1.75, len = 4.5, wid = 1.9}
   end
   FT.install(game, cars)
-  local calls = start(game, p, 0)
+  local calls = start(game, p, 0, flexDraw)
   local V = H.vown(game).debugVeh()
   V.STYLE.fearless.sightTrust = false
   if ray then
@@ -65,6 +67,7 @@ local function passFixture(p, conflict, ray)
   else
     V.sightScan = function() return 260 end
   end
+  if setup then setup(V, H.vown(game).debugState()) end
   local started, refused
   while game.t < 14 do
     H.step(game)
@@ -76,7 +79,7 @@ local function passFixture(p, conflict, ray)
 end
 
 T.test("vown explore: a sight-refused pass starts with one stable draw only when exploring", function()
-  for _, setting in ipairs({{false, nil, 0}, {0, false, 1}, {1, 0.5, 2}}) do
+  for _, setting in ipairs({{false, nil, 0}, {0, false, 2}, {1, 0.5, 3}}) do
     local p, expected, draws = setting[1], setting[2], setting[3]
     local game, started, _, calls = passFixture(p)
     T.eq(calls, draws, "draw count across observations and probe retries")
@@ -97,6 +100,128 @@ T.test("vown explore: a sight-refused pass starts with one stable draw only when
   end
 end)
 
+T.test("vown explore (q109): fixed pass length shares and one draw per lead generation", function()
+  local game = straight(3.5, 20, "-+")
+  start(game, 1, 0.4)
+  local st, V = H.vown(game).debugState(), H.vown(game).debugVeh()
+  local calls = 0
+  st.explore.rng = function()
+    calls = calls + 1
+    if calls == 1 then return 0.25 end
+    if calls == 2 then return 0.4 end
+    return ((calls - 3) % 60 + 0.5) / 60
+  end
+  local pass = V.passExplore(601)
+  T.eq(pass.u, 0.25)
+  T.near(pass.k, 0.64, 1e-12)
+  st.traffic = {tracks = {[601] = {gen = 1}}}
+  local counts = {}
+  for i = 601, 660 do
+    local draw = V.passFlexDraw(i)
+    local key = draw.want or "rule"
+    counts[key] = (counts[key] or 0) + 1
+    T.eq(draw.p, draw.want and 1 / 6 or 0.5)
+  end
+  T.deepEq(counts, {[10] = 10, [35] = 10, [60] = 10, rule = 30})
+  V.passFlexDraw(601)
+  T.eq(calls, 62, "returning to the same lead does not draw again")
+  st.traffic.tracks[601].gen = 2
+  V.passFlexDraw(601)
+  T.eq(calls, 63, "a new generation draws again")
+end)
+
+T.test("vown explore (q109): 60 m survives the acceptance rebuild and reaches the outcome", function()
+  local rebuilt
+  local game, started = passFixture(1, false, false, 0.4, function(V, st)
+    V.sightScan = function() return 500 end
+    V.STYLE.fearless.sightTrust = true
+    local accept = V.passAccept
+    V.passAccept = function(...)
+      local old = st.passPlan
+      local ok, why = accept(...)
+      if ok and old ~= st.passPlan then rebuilt = st.passPlan end
+      return ok, why
+    end
+  end)
+  local flex = {want = 60, p = 1 / 6, fit = {10, 35, 60}, got = 60}
+  T.ok(started, "the pass started")
+  local decisions = {}
+  for _, e in ipairs(H.events(game, "dec")) do
+    local r = e.rec
+    if r.kind == "pass" then decisions[#decisions + 1] = tostring(r.why) .. "=" .. tostring(r.flex and r.flex.got) end
+  end
+  T.eq(started.spare, 60, table.concat(decisions, ", "))
+  T.ok(rebuilt, "acceptance rebuilt the plan")
+  T.eq(rebuilt.long, true)
+  T.eq(rebuilt.spare, 60)
+  T.deepEq(rebuilt.flex, flex)
+  local dec = record(game, "dec", function(r) return r.kind == "pass" and r.act == "start" end)
+  T.deepEq(dec.flex, flex)
+  local out
+  while game.t < 25 and not out do
+    H.step(game)
+    out = record(game, "dec_out", function(r) return r.did == dec.did end)
+  end
+  T.ok(out, "the pass has an outcome")
+  T.deepEq(out.flex, flex)
+end)
+
+T.test("vown explore (q109): a 60 m draw falls back at the window limit and after a refusal", function()
+  local game = straight(3.5, 20, "-+")
+  H.startOwn(game)
+  local st, V = H.vown(game).debugState(), H.vown(game).debugVeh()
+  local plan = {id = 601, vL = 15, sRet = 100, ids = {601}}
+  local draw = {want = 60, p = 1 / 6}
+  local function choose(length)
+    st.win = {length = length}
+    plan.long = V.passLong(plan, 5, 35) or nil
+    V.passFlexPlan(plan, 5, true, draw)
+  end
+  choose(164.99)
+  local fallback = {want = 60, p = 1 / 6, fit = {10, 35}, got = 35}
+  T.deepEq(plan.flex, fallback)
+  local events = {}
+  local c = {send = function(name, _, row) events[name] = row end}
+  V.passDecision(c, {phase = "skip", why = "window", id = 601}, plan, 20)
+  T.deepEq(events.dec.flex, fallback, "the wait row logs the rule fallback")
+  choose(165)
+  T.eq(plan.flex.got, 60, "the exact window limit fits")
+  T.eq(V.passLongNo(plan), "pass_long")
+  choose(165)
+  T.eq(plan.long, nil, "the refusal prevents another long line")
+  T.deepEq(plan.flex, {want = 60, p = 1 / 6, fit = {10}, got = 10})
+  V.passDecision(c, {phase = "skip", why = "window", id = 601}, plan, 20)
+  T.deepEq(events.dec.flex, plan.flex, "a changed fit is logged with the same wait reason")
+  V.passDecisionRunEnd(c)
+  T.deepEq(events.dec_out.flex, plan.flex, "a never-started pass also logs the draw in its outcome")
+  st.t = st.t + V.PASS_LONG_OFF_T
+  local retry = {reason = "sight", attempt = 1}
+  st.ev.retries = {[V.PS.id(plan.id)] = retry}
+  choose(165)
+  T.eq(plan.long, nil, "the odd retry still uses the usual line")
+  retry.attempt = 2
+  choose(165)
+  T.eq(plan.flex.got, 60, "the even retry can use the long line again")
+end)
+
+T.test("vown explore (q109): without data mode the pass keeps the rule plan and omits flex", function()
+  local function openSight(V)
+    V.sightScan = function() return 500 end
+    V.STYLE.fearless.sightTrust = true
+  end
+  local plain, plainPass = passFixture(false, false, false, nil, openSight)
+  local rule, rulePass = passFixture(0, false, false, 0.9, openSight)
+  T.ok(plainPass, "the rule started a pass")
+  T.eq(plainPass.spare, 35)
+  T.ok(rulePass, "the data mode rule draw also started")
+  for _, key in ipairs({"spare", "s", "sIn", "sEnd", "sRet", "dPass"}) do
+    T.eq(plainPass[key], rulePass[key], key)
+  end
+  local function isStart(r) return r.kind == "pass" and r.act == "start" end
+  T.eq(record(plain, "dec", isStart).flex, nil)
+  T.deepEq(record(rule, "dec", isStart).flex, {p = 0.5, fit = {10, 35, 60}, got = 35})
+end)
+
 T.test("vown explore: a tracked conflicting oncoming car still vetoes acceptance", function()
   local _, started, refused = passFixture(1, true)
   T.eq(started, nil, "no pass into tracked traffic")
@@ -109,31 +234,79 @@ T.test("vown explore: a static ray hit before the divider still vetoes the pass"
   T.ok(record(game, "pass", function(r) return r.why == "sight" and r.blk == "ray" end), "ray block logged")
 end)
 
-T.test("vown explore: a marginal narrow meeting drives past slowly with the same draw on each log", function()
-  local game = straight(2.3, 22)
+-- (q109) The meeting draw: u under 1/3 "slow", 1/3..2/3 "go", else the rule's own driving ("off": no data mode).
+local ACT_U = {slow = 0.1, go = 0.5, rule = 0.9}
+
+-- One narrow meeting with a car coming at 3 m/s on a road hw wide (narrowSpare spare, the bodies 2.13 and 2.04
+-- wide): the own speed where the cars are level, and the first of the narrow_stop "made", meet_sample and meet dec
+-- records after it has passed.
+local function meeting(act, hw, spare)
+  local game = straight(hw, 22)
   game.venv.obj.getInitialWidth = function() return 2.13 end
   local car = {id = 603, path = route(game, true), s0 = 1300, speed = 3, offset = -1.3, len = 4.6, wid = 2.04}
   local traffic = FT.install(game, {car}, {rhd = true})
-  local calls = start(game, 1, 0.9)
-  local V = H.vown(game).debugVeh()
-  V.STYLE.fearless.narrowSpare = 0.425
+  if ACT_U[act] then
+    rawset(game.venv, "exploreTestRng", function() return ACT_U[act] end)
+    local queue = game.gveh.queueLuaCommand
+    game.gveh.queueLuaCommand = function(self, code)
+      return queue(self, (code:gsub('{driver = "own", ', '{driver = "own", rng = exploreTestRng, explore = {p = 0}, ')))
+    end
+  end
+  H.startOwn(game)
+  H.vown(game).debugVeh().STYLE.fearless.narrowSpare = spare
   local met
-  while game.t < 26 do
+  while game.t < 40 and not met do
     H.step(game)
     local other = FT.boxes(traffic)[car.id]
-    if other and game.car.y >= other.y then met = FC.speed(game.car); break end
+    if other and game.car.y >= other.y then met = FC.speed(game.car) end
   end
-  local slow = record(game, "narrow_stop", function(r) return r.phase == "slow" end)
-  T.ok(slow, "a narrow slow pass was logged")
-  T.ok(met and met > 0.3 and met <= 13, "drove past at the slow cap")
-  T.ok(math.abs(slow.explore.m - 0.36) < 1e-6, "width reduction logged")
-  local shortfall = slow.need + slow.explore.m - V.NARROW_SLOW_TOL - slow.room
-  T.ok(math.abs(shortfall - 0.3) < 0.04, string.format("baseline slow-band shortfall: %.2f m", shortfall))
-  T.eq(calls(), 2, "one meeting draw and one reduction draw")
-  local dec = record(game, "dec", function(r) return r.kind == "meet" and r.act == "slow" end)
-  local cap = record(game, "meet_cap", function(r) return r.cap and r.cap == 11.6 end)
-  T.ok(dec and dec.explore.m == slow.explore.m, "meeting decision carries the same draw")
-  T.ok(cap and cap.explore.m == slow.explore.m, "meeting cap carries the same draw and speed increase")
+  local out = {met = met, game = game}
+  out.made = record(game, "narrow_stop", function(r) return r.phase == "made" end)
+  local stop = game.t + 12
+  while game.t < stop and not record(game, "meet_sample", function() return true end) do H.step(game) end
+  out.sample = record(game, "meet_sample", function() return true end)
+  out.dec = record(game, "dec", function(r) return r.kind == "meet" end)
+  return out
+end
+
+T.test("vown explore q109: the bodies fit but the rules stop: slow drives through under the cap, go faster", function()
+  local rule, slow, go = meeting("rule", 2.3, 0.8), meeting("slow", 2.3, 0.8), meeting("go", 2.3, 0.8)
+  T.ok(rule.made and rule.made.room >= 2.13, "the rules make a narrow stop although the bodies fit")
+  T.ok(rule.met < 1, "rule stops as before")
+  T.ok(not slow.made and not go.made, "no narrow stop under a drawn act")
+  T.ok(slow.met > 5 and slow.met <= 13, "slow drives through under the meeting cap: " .. tostring(slow.met))
+  T.ok(go.met > slow.met + 3, string.format("go passes faster than slow: %.1f > %.1f", go.met, slow.met))
+  T.eq(slow.dec.explore.act, "slow", "the draw is logged with its act")
+  T.eq(go.dec.explore.p, 1 / 3, "and its probability")
+  T.eq(rule.dec.explore, false, "a rule draw logs false")
+  for _, o in ipairs({rule, slow, go}) do
+    T.eq(o.dec.rule, "stop", "the rule's act in the dec row")
+    T.eq(o.sample.rule, "stop", "and the meeting's most cautious one in the meet_sample")
+    T.ok(o.sample.act1 == "go" or o.sample.act1 == "slow" or o.sample.act1 == "stop", "first act")
+    T.ok(o.sample.hit ~= true, "no hit (the fake car has no damage reading)")
+  end
+  T.ok(go.sample.lost < 1, "driven at v0: about no time lost: " .. tostring(go.sample.lost))
+  T.ok(slow.sample.lost > go.sample.lost + 0.5, "slowed: more lost: " .. tostring(slow.sample.lost))
+  T.ok(rule.sample.lost > slow.sample.lost + 2, "stopped: more still: " .. tostring(rule.sample.lost))
+end)
+
+T.test("vown explore q109: the bodies do not fit: every draw stops", function()
+  for _, act in ipairs({"rule", "slow", "go"}) do
+    local o = meeting(act, 1.9, 0.8)
+    T.ok(o.made, act .. " makes a narrow stop")
+    T.ok(o.met < 1, act .. " stands: " .. tostring(o.met))
+  end
+end)
+
+T.test("vown explore q109: outside data mode the driving is the rule's and the explore fields are absent", function()
+  local off, rule = meeting("off", 2.3, 0.8), meeting("rule", 2.3, 0.8)
+  T.ok(off.made, "stop as the rule")
+  T.eq(off.met, rule.met, "the rule draw drives exactly as without data mode")
+  T.eq(off.sample.v_min, rule.sample.v_min, "same least speed")
+  T.eq(off.sample.explore, nil, "no draw logged")
+  T.eq(off.sample.rule, nil, "no rule act logged")
+  T.eq(off.dec.rule, nil, "none on the dec row")
+  T.ok(off.sample.lost ~= nil, "lost is logged always")
 end)
 
 T.test("vown explore q86: a stale meeting opens no record for the respawned car", function()
@@ -154,4 +327,39 @@ T.test("vown explore q86: a stale meeting opens no record for the respawned car"
   local fresh = T.ok(st.meetRecs[id], "the refreshed meeting opened a record")
   T.eq(fresh.gen, 2, "record belongs to the new generation")
   T.ok(fresh.did ~= old.did, "the refreshed meeting has its own decision")
+end)
+
+-- (q109) hit: the own damage rose by MEET_DMG while the bodies were within MEET_HIT_GAP of THAT car.
+T.test("vown explore q109: meet_sample's hit needs the damage rise and the body gap to that car", function()
+  local game = straight(2.3, 10)
+  H.startOwn(game)
+  local st, V = H.vown(game).debugState(), H.vown(game).debugVeh()
+  for _, case in ipairs({{y = -1.15, hit = true}, {y = -2.6, hit = false},
+    {y = 1.2, x = 5, byaw = math.pi, hit = true}, -- nose to nose: never side by side
+    {y = -1.15, early = true, hit = false}}) do
+    local sent = {}
+    local c = {send = function(name, _, rec) if name == "meet_sample" then sent[#sent + 1] = rec end end}
+    local dn, dmg = V.damageNow, 10
+    V.damageNow = function() return dmg end
+    st.dims, st.path, st.edgeRun, st.meetLane = {front = 3.7, rear = 0.9, halfWidth = 1.065}, nil, nil, nil
+    st.meetRecs, st.meetDone, st.sampleT, st.bo, st.narrowSqueeze, st.narrowStop = {}, {}, nil, nil, nil, nil
+    st.plan, st.vehBrake, st.meetCap, st.laneSlow, st.t = {lim = "none"}, nil, nil, nil, 300
+    local tr = {id = 81, gen = 1, x = 30, y = case.y, byaw = case.byaw, wid = 2.0, len = 5.1, speed = 8, stillFor = 0}
+    st.traffic = {tracks = {[81] = tr}}
+    st.laneMeet = {id = 81, narrow = true, class = "oncoming", gap = 30}
+    local k = {speed = 10, x = 0, y = 1.2, rx = case.byaw and -1.4, ry = case.byaw and 1.2, fx = 1, fy = 0}
+    V.meetSampleStep(c, k, {s = 0, hw = 2.6})
+    dmg = 10 + 2 * V.MEET_DMG
+    if case.early then -- the damage came from something else before the car was near
+      st.t = st.t + 0.1
+      V.meetSampleStep(c, k, {s = 0, hw = 2.6})
+    end
+    st.t = st.t + 0.1
+    tr.x = case.x or 2
+    V.meetSampleStep(c, k, {s = 0, hw = 2.6})
+    V.meetSampleFlush(c)
+    V.damageNow = dn
+    T.eq(sent[1].hit, case.hit, "hit with the car at y " .. case.y)
+    T.ok(sent[1].lost >= 0, "lost is never negative")
+  end
 end)

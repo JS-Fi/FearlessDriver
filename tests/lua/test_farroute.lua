@@ -516,3 +516,374 @@ T.test("farroute GE: FC.FAST on a 1 km trimmed path reaches >= 95 % of its top o
   T.ok(top0 < 0.95 * REF_TOP, "without: " .. top0)
   T.ok(state0 == "parked", "the local run parks too: " .. state0)
 end)
+
+-- repair (q110) ------------------------------------------------------------------------
+
+local CAR = {x = 0, y = 0, ux = 0, uy = 1}
+
+-- Is every point of out (from, to) on the polyline xy within tol m?
+local function onLine(xy, p, tol)
+  local best = math.huge
+  for i = 1, #xy - 1 do
+    local ax, ay, bx, by = xy[i][1], xy[i][2], xy[i + 1][1], xy[i + 1][2]
+    local sx, sy = bx - ax, by - ay
+    local t = max(0, math.min(1, ((p.x - ax) * sx + (p.y - ay) * sy) / (sx * sx + sy * sy)))
+    best = math.min(best, math.sqrt((ax + sx * t - p.x) ^ 2 + (ay + sy * t - p.y) ^ 2))
+  end
+  return best <= tol, best
+end
+
+local function maxStep(out, i0, i1)
+  local m = 0
+  for i = i0 + 1, i1 do m = max(m, math.sqrt((out[i].x - out[i - 1].x) ^ 2 + (out[i].y - out[i - 1].y) ^ 2)) end
+  return m
+end
+
+T.test("repair: a 534 m straight leg beside a curving polyline is replaced by Earth's line and rejoined", function()
+  FAR.reset()
+  local pl = poly({{len = 100, step = 5}, {r = 600, deg = 52, right = true, step = 5}}, 0, -100)
+  local e = earth(pl)
+  local far = pl[#pl]
+  local route = {{x = 0, y = 0, z = 10, hw = 3}, {x = far[1], y = far[2], z = 20, hw = 3}}
+  local out, info = FAR.repair(route, e.api, CAR)
+  T.eq(info.fixed, true, "fixed: " .. tostring(info.reason))
+  T.eq(info.why, "leg", "why")
+  T.near(info.at, 0, 1e-6, "at: the bad leg starts at the car")
+  T.eq(info.rejoin, 2, "rejoined at the local end")
+  T.ok(out ~= route and #out == info.n + 2, "a new list: " .. #out .. " vs " .. info.n)
+  T.eq(info.loc[1], 1, "the start point is the local point 1")
+  T.ok(out[1] == route[1] and out[#out] == route[2], "the local tables are kept")
+  T.eq(info.loc[#out], 2, "the end point is the local point 2")
+  T.eq(info.first, 2, "first")
+  T.eq(info.last, #out - 1, "last")
+  T.ok(info.n > 45, "Earth points: " .. info.n)
+  T.ok(maxStep(out, 1, #out) <= 10.01, "<= 10 m apart: " .. maxStep(out, 1, #out))
+  for i = info.first, info.last do
+    T.ok(onLine(pl, out[i], 0.05), "on Earth's line")
+    T.eq(info.loc[i], nil, "no original point")
+    T.ok(info.s[i] and info.s[i] > 100 and info.s[i] < 700, "place s")
+    T.ok(out[i].z > 10 and out[i].z < 20, "z between the ends")
+    T.eq(out[i].hw, nil, "no hw")
+  end
+  T.ok(info.s[info.last] > info.s[info.first], "s grows")
+  T.eq(info.version, e.routeVersion, "version")
+end)
+
+T.test("repair: a straight 1800 m motorway leg, a good local path, no route -> the same table", function()
+  FAR.reset()
+  local e = earth(poly({{len = 6000, step = 500}}, 0, -300))
+  local route = {{x = 0, y = 0, z = 0}, {x = 0, y = 1800, z = 0}}
+  local out, info = FAR.repair(route, e.api, CAR)
+  T.ok(out == route, "the same table")
+  T.eq(info.fixed, false, "not fixed")
+  T.eq(info.n, 0, "n")
+  T.eq(info.reason, "no_bad", "reason")
+  T.near(info.carS, 300, 1e-6, "the car's place")
+  local dense = straight(0, 0, 600)
+  local out2, info2 = FAR.repair(dense, e.api, CAR)
+  T.ok(out2 == dense and info2.reason == "no_bad", "a dense local path along the line")
+  local e2 = earth(nil)
+  local out3, info3 = FAR.repair(route, e2.api, CAR)
+  T.ok(out3 == route and info3.reason == "no_route", "no route: " .. tostring(info3.reason))
+end)
+
+T.test("repair: the first point 140 m away on another road -> Earth's line from the car, no rejoin", function()
+  FAR.reset()
+  local pl = poly({{len = 1500, step = 5}}, 0, -50)
+  local e = earth(pl)
+  local route = {{x = 130, y = 60, z = 0, hw = 2}, {x = 130, y = 400, z = 0, hw = 2}}
+  local out, info = FAR.repair(route, e.api, CAR, {len = 300})
+  T.eq(info.fixed, true, "fixed: " .. tostring(info.reason))
+  T.eq(info.why, "aside", "why: all of it is on another road")
+  T.near(info.at, 0, 1e-6, "at")
+  T.eq(info.rejoin, nil, "no rejoin")
+  T.eq(info.dropped, 2, "both local points replaced")
+  T.eq(info.first, 1, "the run starts the list")
+  T.near(out[1].x, 0, 1e-6, "the first point is the car's place on the line")
+  T.near(out[1].y, 0, 1e-6, "y")
+  T.near(info.s[1], 50, 1e-6, "s")
+  T.near(out[#out].y, 300, 1e-6, "Earth's line runs 300 m")
+  T.ok(maxStep(out, 1, #out) <= 10.01, "<= 10 m apart")
+  for i = 1, #out do T.eq(info.loc[i], nil, "no local point kept") end
+  T.eq(info.n, #out, "n")
+end)
+
+T.test("repair: the car 30 m off the polyline, no api, an old api -> untouched", function()
+  FAR.reset()
+  local pl = poly({{len = 1500, step = 5}}, 0, -50)
+  local e = earth(pl)
+  local route = {{x = 130, y = 60, z = 0}, {x = 130, y = 400, z = 0}}
+  local out, info = FAR.repair(route, e.api, {x = 30, y = 0, ux = 0, uy = 1})
+  T.ok(out == route and info.reason == "off_route" and info.fixed == false and info.n == 0, "off route: " .. tostring(info.reason))
+  local out2, info2 = FAR.repair(route, nil, CAR)
+  T.ok(out2 == route and info2.reason == "no_api", "no api")
+  local old = earth(pl, {major = 2})
+  local out3, info3 = FAR.repair(route, old.api, CAR)
+  T.ok(out3 == route and info3.reason == "old_api", "old api")
+  local out4, info4 = FAR.repair(route, e.api, {x = 0, y = 0, ux = 1, uy = 0})
+  T.ok(out4 == route and info4.reason == "off_route", "the car across the line (direction): " .. tostring(info4.reason))
+  e.fail.toGame = true
+  FAR.reset()
+  local out5, info5 = FAR.repair(route, e.api, CAR)
+  T.ok(out5 == route and info5.reason == "error" and info5.err, "an error leaves the route")
+end)
+
+-- a route that passes the same place twice, in the same direction
+local function loopLine()
+  local pl = {}
+  local function run(x0, y0, x1, y1)
+    local n = math.ceil(math.sqrt((x1 - x0) ^ 2 + (y1 - y0) ^ 2) / 5)
+    for i = (#pl == 0) and 0 or 1, n do pl[#pl + 1] = {x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n} end
+  end
+  run(0, -100, 0, 500)
+  run(0, 500, 400, 500)
+  run(400, 500, 400, -300)
+  run(400, -300, 4, -300)
+  run(4, -300, 4, 500)
+  return pl
+end
+
+T.test("repair: a route passing near itself keeps its own progress; M.extend's joinS is not disturbed", function()
+  FAR.reset()
+  local pl = loopLine()
+  local e = earth(pl)
+  local _, i1 = FAR.repair({{x = 0, y = 0, z = 0}, {x = 0, y = 30, z = 0}}, e.api, {x = 0, y = 100, ux = 0, uy = 1})
+  T.near(i1.carS, 200, 1, "first pass")
+  local _, i2 = FAR.repair({{x = 400, y = 100, z = 0}}, e.api, {x = 400, y = 100, ux = 0, uy = -1})
+  T.near(i2.carS, 600 + 400 + 400, 1, "the far side of the loop")
+  local bad = {{x = 4, y = 100, z = 0}, {x = 90, y = 140, z = 0}}
+  local out, info = FAR.repair(bad, e.api, {x = 4, y = 100, ux = 0, uy = 1})
+  T.ok(info.carS > 2500, "the second pass, not the driven first: " .. tostring(info.carS))
+  T.eq(info.fixed, true, "fixed: " .. tostring(info.reason))
+  -- extend after repair: the same result as extend alone (joinS untouched)
+  FAR.reset()
+  local e2 = earth(pl)
+  local r = {{x = 0, y = 400, z = 0}, {x = 0, y = 460, z = 0}}
+  local alone, ia = FAR.extend(r, 600, e2.api)
+  FAR.reset()
+  FAR.repair({{x = 4, y = 100, z = 0}}, e2.api, {x = 4, y = 100, ux = 0, uy = 1})
+  local after, ib = FAR.extend(r, 600, e2.api)
+  T.eq(#after, #alone, "extend unchanged by a repair before it")
+  T.near(ib.join_d, ia.join_d, 1e-9, "join_d")
+end)
+
+T.test("repair: a rebase (new frame) repairs the same way; the frame counter moves", function()
+  FAR.reset()
+  local pl = poly({{len = 100, step = 5}, {r = 600, deg = 52, right = true, step = 5}}, 0, -100)
+  local e = earth(pl)
+  local far = pl[#pl]
+  local route = {{x = 0, y = 0, z = 0}, {x = far[1], y = far[2], z = 0}}
+  local _, a = FAR.repair(route, e.api, CAR)
+  F.rebase(e, 500, -200)
+  local gx, gy = F.game(e, 0, 0)
+  local route2 = {{x = gx, y = gy, z = 0}, {x = far[1] + gx, y = far[2] + gy, z = 0}}
+  local out, b = FAR.repair(route2, e.api, {x = gx, y = gy, ux = 0, uy = 1})
+  T.eq(b.fixed, true, "fixed after the rebase: " .. tostring(b.reason))
+  T.eq(b.n, a.n, "the same number of points")
+  T.ok(b.frame > a.frame, "frame moved: " .. a.frame .. " -> " .. b.frame)
+  T.near(out[b.first].x, F.game(e, pl[2][1], pl[2][2]), 0.5, "in the new frame")
+end)
+
+T.test("repair: a hop to a parallel road 10 m aside is bad from its first point (short legs); 3 m aside is not", function()
+  FAR.reset()
+  local pl = poly({{len = 1500, step = 5}}, 0, -50)
+  local e = earth(pl)
+  local route = {}
+  for i = 0, 20 do route[#route + 1] = {x = 10, y = i * 15, z = 0, hw = 2} end
+  local out, info = FAR.repair(route, e.api, CAR, {len = 250})
+  T.eq(info.fixed, true, "fixed: " .. tostring(info.reason))
+  T.eq(info.why, "aside", "why")
+  T.near(info.at, 0, 1e-6, "at")
+  T.eq(info.rejoin, nil, "the parallel road never comes back")
+  T.near(out[1].x, 0, 1e-6, "Earth's line from the car")
+  T.near(out[#out].y, 250, 1e-6, "for the given length")
+  T.ok(maxStep(out, 1, #out) <= 10.01, "<= 10 m apart")
+  -- 3 m aside: the same road
+  local near = {}
+  for i = 0, 20 do near[#near + 1] = {x = 3, y = i * 15, z = 0} end
+  local out2, info2 = FAR.repair(near, e.api, CAR)
+  T.ok(out2 == near and info2.reason == "no_bad", "3 m aside is left: " .. tostring(info2.reason))
+  -- a path starting at the car and drifting aside later: not the aside rule
+  local drift = {{x = 0, y = 0, z = 0}}
+  for i = 1, 10 do drift[#drift + 1] = {x = i * 1.5, y = i * 15, z = 0} end
+  local out3, info3 = FAR.repair(drift, e.api, CAR)
+  T.ok(out3 == drift, "a path from the car's own place is not another road: " .. tostring(info3.reason))
+  -- no Earth route: the module does nothing (the GE holds the last route instead)
+  local out4, info4 = FAR.repair(route, nil, CAR)
+  T.ok(out4 == route and info4.reason == "no_api", "no api")
+end)
+
+T.test("repair: a hop aside for 150 m that comes back to the line is rejoined", function()
+  FAR.reset()
+  local pl = poly({{len = 1500, step = 5}}, 0, -50)
+  local e = earth(pl)
+  local route = {}
+  for i = 0, 10 do route[#route + 1] = {x = 10, y = i * 15, z = 0, hw = 2} end
+  for i = 11, 20 do route[#route + 1] = {x = 0, y = i * 15, z = 0, hw = 3} end
+  local out, info = FAR.repair(route, e.api, CAR)
+  T.eq(info.fixed, true, "fixed: " .. tostring(info.reason))
+  T.eq(info.why, "aside", "why")
+  T.eq(info.rejoin, 12, "the first point within 6 m: " .. tostring(info.rejoin))
+  T.eq(info.dropped, 11, "the aside points replaced")
+  T.ok(out[#out] == route[#route], "the local tail is kept")
+  T.eq(info.loc[#out], #route, "its index")
+  T.eq(info.loc[info.last + 1], 12, "the tail starts at the rejoin point")
+  for i = info.first, info.last do T.ok(onLine(pl, out[i], 0.05), "on the line") end
+  T.ok(maxStep(out, 1, info.last + 1) <= 10.01, "<= 10 m apart: " .. maxStep(out, 1, info.last + 1))
+end)
+
+T.test("repair: a bad leg in the middle: the local points before it are kept, the stretch rejoined, the tail kept", function()
+  FAR.reset()
+  local pl = poly({{len = 100, step = 5}, {r = 600, deg = 52, right = true, step = 5}, {len = 300, step = 5}}, 0, -100)
+  local e = earth(pl)
+  local route = {{x = 0, y = 0, z = 0, hw = 3}, {x = 0, y = 15, z = 0, hw = 3}, {x = 0, y = 30, z = 0, hw = 3}}
+  local a, b = pl[#pl - 60], pl[#pl - 30]
+  route[#route + 1] = {x = pl[#pl - 62][1], y = pl[#pl - 62][2], z = 0, hw = 3} -- on the line far on: the leg 30 -> here is bad
+  route[#route + 1] = {x = a[1], y = a[2], z = 0, hw = 3}
+  route[#route + 1] = {x = b[1], y = b[2], z = 0, hw = 3}
+  local out, info = FAR.repair(route, e.api, CAR)
+  T.eq(info.fixed, true, "fixed: " .. tostring(info.reason))
+  T.eq(info.why, "leg", "why")
+  T.near(info.at, 30, 1e-6, "30 m from the car to the leg's start")
+  T.eq(info.loc[1], 1, "kept")
+  T.eq(info.loc[3], 3, "kept up to the leg's start")
+  T.eq(info.first, 4, "the run follows it")
+  T.ok(info.rejoin == 4, "rejoined at the local point 4: " .. tostring(info.rejoin))
+  T.eq(info.loc[#out], 6, "the tail is kept")
+end)
+
+T.test("repair: the first local point on the line but 150 m ahead across a bend -> first_leg, rejoined at once", function()
+  FAR.reset()
+  local pl = poly({{len = 100, step = 5}, {r = 150, deg = 60, right = true, step = 5}}, 0, -100)
+  local e = earth(pl)
+  local far = pl[#pl]
+  local route = {{x = far[1], y = far[2], z = 5, hw = 3}, {x = far[1] + 20, y = far[2] - 35, z = 5, hw = 3}}
+  local out, info = FAR.repair(route, e.api, CAR)
+  T.eq(info.fixed, true, "fixed: " .. tostring(info.reason))
+  T.eq(info.why, "first_leg", "why")
+  T.eq(info.rejoin, 1, "rejoined at point 1")
+  T.eq(info.dropped, 0, "no local point replaced")
+  T.eq(info.first, 1, "the run leads")
+  T.ok(out[#out] == route[2] and info.loc[#out] == 2 and info.loc[info.last + 1] == 1, "the local points follow")
+  T.ok(info.n > 14, "points: " .. info.n)
+end)
+
+T.test("repair: cost: a 6000-point polyline, a good local path, the car on and off the line", function()
+  FAR.reset()
+  local pl = poly({{len = 24000, step = 4}}, 0, -300)
+  local e = earth(pl)
+  local route = straight(0, 0, 1000)
+  local routes = {}
+  for k = 1, 200 do routes[k] = straight(0, k * 10, 1000) end
+  local t0 = os.clock()
+  local out
+  for k = 1, 200 do out = FAR.repair(routes[k], e.api, {x = 0, y = k * 10, ux = 0, uy = 1}) end
+  local dOn = (os.clock() - t0) / 200 * 1000
+  t0 = os.clock()
+  for _ = 1, 20 do FAR.repair(route, e.api, {x = 60, y = 0, ux = 0, uy = 1}) end
+  local dOff = (os.clock() - t0) / 20 * 1000
+  print(string.format("farroute repair: %.3f ms a call on the line, %.3f ms with the car off it (6000 points)", dOn, dOff))
+  T.ok(out == routes[200], "untouched")
+  T.ok(dOn < 2, "on the line: " .. dOn .. " ms")
+  T.ok(dOff < 5, "off the line, the full scan: " .. dOff .. " ms")
+end)
+
+T.test("repair: the log's four hops on the I-90 (20261207_143727, ge_t 1264-1312) -> repaired from the car, whichever side "
+  .. "of the lane Earth's line lies", function()
+  -- the windows' first points from the car: {ahead, right} m
+  local hops = {
+    {{-0.1, 6.9}, {20.8, 9.3}, {55, 13.1}, {89.1, 16.9}, {123.2, 20.7}, {157.3, 24.6}, {191.4, 28.4}},
+    {{-0.8, -23.4}, {13.3, -24.9}, {28.2, -26.5}, {43.1, -28.1}, {58, -29.7}, {72.9, -31.3}, {87.8, -32.9}, {102.8, -34.5}},
+    {{-12.1, -0.3}, {-11.9, -29}, {-10.8, -62.6}, {-9.6, -96.2}, {-7, -129.4}, {18.7, -126.7}, {35.4, -124.3}},
+    {{2.6, -14.7}, {8, -14}, {22.9, -12.2}, {37.8, -10.4}, {52.7, -8.5}, {67.6, -6.7}, {82.5, -4.9}, {97.4, -3.1}, {112.3, -1.2}},
+  }
+  for h, pts in ipairs(hops) do
+    for _, off in ipairs({-3, 0, 3}) do
+      FAR.reset()
+      local e = earth(poly({{len = 1500, step = 50}}, off, -50))
+      local route = {}
+      for i, q in ipairs(pts) do route[i] = {x = q[2], y = q[1], z = 0, hw = 2.4} end
+      local out, info = FAR.repair(route, e.api, CAR, {len = 300, headDrop = 10})
+      T.ok(info.fixed, string.format("hop %d, line %d m right: %s", h, off, tostring(info.reason)))
+      T.ok(info.first == 1 and abs(out[1].x - off) < 0.01 and abs(out[5].x - off) < 0.01, "Earth's line from the car")
+    end
+  end
+end)
+
+T.test("repair: headDrop: the planner's first point, the car projected onto the bad leg, goes too; the points lie on a "
+  .. "fixed grid", function()
+  FAR.reset()
+  local pl = poly({{len = 100, step = 5}, {r = 600, deg = 52, right = true, step = 5}}, 0, -100)
+  local e = earth(pl)
+  local far = pl[#pl]
+  local function at(y, opts)
+    local t = y / 600
+    return FAR.repair({{x = far[1] * t, y = far[2] * t, z = 0}, {x = far[1], y = far[2], z = 0}}, e.api,
+      {x = 0.1, y = y, ux = 0, uy = 1}, opts)
+  end
+  local out, a = at(7, {headDrop = 10})
+  T.eq(a.first, 1, "the run starts at the car")
+  T.near(out[1].x, 0, 0.1, "on Earth's line")
+  T.eq(a.rejoin, 2, "rejoined")
+  T.eq(a.dropped, 1, "the first point dropped")
+  local _, b = at(7)
+  T.eq(b.first, 2, "kept without the option")
+  local out3, c = at(12, {headDrop = 10})
+  T.near(a.s[3], c.s[2], 1e-9, "the same place in the next window")
+  T.ok(abs(out[3].x - out3[2].x) < 1e-9 and abs(out[3].y - out3[2].y) < 1e-9, "the same point")
+  T.near(a.s[3] % FAR.FILL_STEP, 0, 1e-9, "on the grid")
+  local x, y = FAR.at(a.s[3])
+  T.ok(abs(x - out[3].x) < 1e-9 and abs(y - out[3].y) < 1e-9 and FAR.at(1e6) == nil, "FAR.at")
+end)
+
+T.test("repair: a good straight leg whose end the route passes again after a loop -> the first pass, untouched", function()
+  FAR.reset()
+  local e = earth({{3, -100}, {3, 350}, {100, 350}, {100, 250}, {0, 250}, {0, 600}})
+  local route = {{x = 0, y = 0, z = 0}, {x = 0, y = 300, z = 0}}
+  local out, info = FAR.repair(route, e.api, CAR)
+  T.ok(out == route and info.reason == "no_bad", "the later pass is nearer, the first is meant: " .. tostring(info.why))
+end)
+
+T.test("repair: the rejoin: not the other carriageway 7 m aside, not a road leaving the line; the road's own known "
+  .. "offset is taken", function()
+  local pl = poly({{len = 100, step = 5}, {r = 600, deg = 52, right = true, step = 5}, {len = 600, step = 5}}, 0, -100)
+  local ux, uy = math.sin(rad(52)), cos(rad(52))
+  local b = pl[#pl - 100]
+  -- the car and three nodes x0 m beside the line, the bad leg, then nodes every 15 m `off` m left of it, `grow` m more at each
+  local function run(x0, off, grow)
+    FAR.reset()
+    local route = {}
+    for i = 0, 2 do route[#route + 1] = {x = x0, y = 15 * i, z = 0} end
+    for i = 0, 12 do
+      local o = off + grow * i
+      route[#route + 1] = {x = b[1] + ux * 15 * i - uy * o, y = b[2] + uy * 15 * i + ux * o, z = 0}
+    end
+    local _, info = FAR.repair(route, earth(pl).api, {x = x0, y = 0, ux = 0, uy = 1})
+    T.eq(info.why, "leg", "the leg is bad: " .. tostring(info.reason))
+    return info.rejoin
+  end
+  T.eq(run(0, 2, 0), 4, "2 m beside the line: rejoined at once")
+  T.eq(run(0, 7, 0), nil, "7 m beside it, the car's road on the line: the other carriageway")
+  T.eq(run(-7, 7, 0), 4, "the local road lay 7 m left before the bad leg too: its own offset")
+  T.eq(run(-7, -7, 0), nil, "the other side")
+  T.eq(run(0, 0.5, 3), nil, "a road leaving the line")
+end)
+
+T.test("repair: a sharp corner of the polyline is a point of the run, the same in every window", function()
+  for _, c in ipairs({150, 151, 155, 159}) do
+    FAR.reset()
+    local e = earth({{0, -100}, {0, c - 100}, {400, c - 100}})
+    local seen = {}
+    for w = 0, 1 do
+      local y = 7 * w
+      local out, info = FAR.repair({{x = 12, y = y, z = 0}, {x = 12, y = y + 300, z = 0}}, e.api,
+        {x = 0, y = y, ux = 0, uy = 1}, {len = 200})
+      T.ok(info.fixed, "fixed")
+      for i = info.first, info.last do
+        if abs(info.s[i] - c) < 1e-6 then seen[w] = out[i] elseif i > 1 then T.ok(abs(info.s[i] - c) >= 3, "nothing close") end
+      end
+      T.ok(seen[w] and abs(seen[w].x) < 1e-6 and abs(seen[w].y - c + 100) < 1e-6, "the corner at s " .. c)
+      T.ok(maxStep(out, 1, #out) <= 13.01, "spacing")
+    end
+  end
+end)
