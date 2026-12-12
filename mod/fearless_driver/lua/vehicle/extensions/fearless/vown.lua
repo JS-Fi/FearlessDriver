@@ -7937,6 +7937,8 @@ local function consWindow(pts, c)
   local s = P.project(path, k.rx, k.ry, nil, k.z).s
   for _, cn in ipairs(rec.list) do
     if cn.queueSqueeze and VEH.resInterval(path, s, cn) then return nil, "divider" end
+    -- (q134b re-review) a flipped old constraint's line stays on the own half on every later window too
+    if cn.flipped and VEH.resInterval(path, s, cn, true) then return nil, "flip_divider" end
   end
   local po, v, stopA = evadePopts(rec.shoulder), max(k.u, 0), stopCap()
   po.caps = CN.caps(path, rec.list, st.dims) -- a squeeze's speed cap (0.4.3)
@@ -8031,6 +8033,7 @@ local function evasionStep(c, k, pr)
     local sty = VEH.style()
     ctx.sideGap = sty.sideGap or 0.5
     if num(sty.squeezeGap) and num(sty.squeezeV) then ctx.squeeze = {gap = sty.squeezeGap, v = sty.squeezeV} end
+    ctx.escalate = VEH.escalate(c, k, st.obstacle)
   elseif st.obstacle and st.obstacle.src == "pass" then
     -- an overtake: the reservation, sight and the moving footprints (10.5)
     local obs, cur = st.obstacle, ev.cur
@@ -8072,6 +8075,9 @@ local function evasionStep(c, k, pr)
   local accept = ctx.accept
   ctx.accept = function(cons, sol, po)
     if not VEH.planPic() then return false, "picture" end
+    -- (q134b re-review) any decision whose solution passes a flipped old constraint (also a new static
+    -- obstacle's, decided while an escalated flip is active) keeps its line on the own half of the road
+    if VEH.flipCrosses(cons, sol) then return false, "flip_divider" end
     if accept then return accept(cons, sol, po) end
     return true
   end
@@ -11736,14 +11742,15 @@ end
 -- constraint cn: the stretch over the divider that reaches the car's front
 -- face - the full road's line may cross it before, no part of the pass -
 -- ending the corridor's reach beyond its back face, the way back into the
--- lane): s0, s1, iv or nil.
-function VEH.resInterval(path, s, cn)
+-- lane): s0, s1, iv or nil. anywhere (q134b review): any stretch over the divider from s to the path's end, not only one
+-- reaching the car's front face nor only up to its back face's reach.
+function VEH.resInterval(path, s, cn, anywhere)
   local d = st.dims
   local to, at = nil, nil
-  if cn and cn.back then
+  if cn and cn.back and not anywhere then
     to = P.project(path, cn.back.x, cn.back.y, nil, nil).s + d.rear + (num(cn.reach) and cn.reach or 30)
   end
-  if cn and cn.front and not cn.queueSqueeze then at = P.project(path, cn.front.x, cn.front.y, nil, nil).s end
+  if cn and cn.front and not cn.queueSqueeze and not anywhere then at = P.project(path, cn.front.x, cn.front.y, nil, nil).s end
   return VEH.RS.interval(path, {halfWidth = d.halfWidth}, {rhd = st.rhd == true, from = s, to = to, at = at})
 end
 
@@ -11881,6 +11888,10 @@ function VEH.accept(c, cons, sol)
   local d, style = st.dims, VEH.style()
   local s0, s1, iv = VEH.resInterval(sol.path, sol.s, cons)
   local obs = st.obstacle
+  -- (q134b review) an escalated flip's line (the old obstacle passed on its other side) may not leave the own half
+  -- of the road anywhere: the reservation above ignores a crossing that ends before the blocker's front (its
+  -- `at`), and a flip has no such reservation to rely on
+  if VEH.flipCrosses(cons, sol) then return false, "flip_divider" end
   if cons.queueSqueeze then
     if not (obs and obs.queueSqueeze) then return false, "queue_changed" end
     if not VEH.standStill(st.traffic.tracks[obs.track]) then return false, "queue_moving" end
@@ -12551,6 +12562,66 @@ function VEH.parkProbe(k)
     obs.fx, obs.fy, obs.win = q.x, q.y, st.win
   end
   return obs
+end
+
+-- (q134b, docs/briefs/q134_standing_car.md) The standstill escalation of a standing car's
+-- probe: the own car stood still (below STILL_V) behind a standing blocker
+-- for stuckWait + ESCALATE_S[n] s, measured from the moment stuckWait was
+-- reached, in both the car's own standstill and the blocker's. Level 1:
+-- the active old static constraints' margin drops to the squeeze gap and
+-- their passing side may flip; 2: the shoulder allowance grows by
+-- cons EDGE_EXTRA; 3: reserved (a crawl over a low obstacle). It resets as
+-- soon as the own car moves, the blocker moves or changes, or the probe
+-- no longer reports it (a gap of ESCALATE_GAP s between calls).
+VEH.ESCALATE_S = {8, 15, 30}
+VEH.ESCALATE_GAP = 1.5
+-- Whether active constraint cn is a static obstacle the escalation may change
+-- (never a car: a parked car's or an overtake's, fearless/parked, fearless/pass).
+function VEH.escalateMovable(cn)
+  local id = type(cn) == "table" and cn.id or nil
+  return id ~= nil and VEH.PK.trackOf(id) == nil and VEH.PS.trackOf(id) == nil
+end
+
+-- The ctx.escalate of obstacle obs (the standing car's probe) at the own car k,
+-- or nil below level 1. Logs "evade_escalate" when the level rises.
+function VEH.escalate(c, k, obs)
+  local e = st.esc
+  local tr = obs and obs.track and st.traffic and st.traffic.tracks and st.traffic.tracks[obs.track]
+  local wait = VEH.style().stuckWait
+  local still = abs(k.u) < STILL_V and not (num(k.speed) and k.speed >= STILL_V) and tr ~= nil and (tr.speed or 0) < VEH.TR.STILL_V
+  if not (e and e.id == obs.id and st.t - e.last <= VEH.ESCALATE_GAP) then
+    e = {id = obs.id, level = 0}
+    st.esc = e
+  end
+  e.last = st.t
+  if not still then
+    e.since, e.level = nil, 0
+    return nil
+  end
+  e.since = e.since or st.t
+  local held = num(wait) and min(st.t - e.since, num(tr.stillFor) and tr.stillFor or 0) - wait or -1
+  local level = 0
+  for i, t in ipairs(VEH.ESCALATE_S) do
+    if held >= t then level = i end
+  end
+  if level > e.level then
+    c.send("evade_escalate", st.runId, {level = level, id = obs.id, t = round2(held), wait = wait,
+      still = round2(st.t - e.since), d = num(obs.d) and round2(obs.d) or nil, lat = num(obs.lat) and round2(obs.lat) or nil})
+  end
+  e.level = level
+  if level < 1 then return nil end
+  return {level = level, movable = VEH.escalateMovable}
+end
+
+-- (q134b review) Whether solution sol passes an escalated flip (its candidate's flip, or a
+-- flipped old constraint in its list) on a line that leaves the own half anywhere from the car.
+function VEH.flipCrosses(cons, sol)
+  if type(sol) ~= "table" or not sol.path then return false end
+  local flip = sol.c and sol.c.flip
+  for _, x in ipairs(sol.list or {}) do
+    if type(x) == "table" and x.flipped then flip = true end
+  end
+  return flip == true and VEH.resInterval(sol.path, sol.s, cons, true) ~= nil
 end
 
 -- (q134 review) Whether the crossing plan yields to track tid now: a car

@@ -30,6 +30,8 @@
 --    returning = nil | true, retEnd = nil | {x, y} (a passed constraint
 --    while the driving path comes back: no cut, its corridor from the
 --    window's start to retEnd, M.returnEnd; fearless/evader prune),
+--    edgeExtra = nil | m (q134b: a shoulder candidate's corners may exceed its
+--    allowance by this much, at most M.EDGE_EXTRA; validate only),
 --    margin = nil | m (0.4.3: the side margin to the footprint in place of
 --    EV.MARGIN, apply's cut and validate's clearance; a squeeze past a
 --    standing car, fearless/evader ctx.squeeze), vCap = nil | m/s (the
@@ -132,6 +134,9 @@ M.REACT = 0.25
 -- corners beyond the road edge (hw + EDGE_TOL)
 M.CLEAR_TOL = 0.1
 M.EDGE_TOL = 0.1
+-- m: the most a standstill's escalation (q134b, fearless/evader ctx.escalate level 2) lets a
+-- shoulder candidate's corners exceed the shoulder allowance (c.edgeExtra)
+M.EDGE_EXTRA = 0.4
 -- m between validate's car rectangles
 M.VALIDATE_STEP = 1
 -- m/s: passTime's speed floor (a profile that stops costs time, not infinity)
@@ -830,7 +835,7 @@ local function allowance(regions, side, s, hw, cap, half, room)
     elseif r.c.shoulder == true and not r.strip and r.side == side then
       local sh = finite(r.c.shoulderMax) and r.c.shoulderMax or hw + PR.P_MAX - half - EV.MARGIN
       local drop = LN.BOUND_SLOPE * max(s0 - s, s - s1, 0)
-      allow = max(allow, (r.c.shoulderEdge or sh + half) - drop + M.EDGE_TOL)
+      allow = max(allow, (r.c.shoulderEdge or sh + half) - drop + M.EDGE_TOL + (r.c.edgeExtra or 0))
     end
     -- (0.4.7 S) an overtake's shoulder edge (c.edge < 0) on its passing
     -- side: the corners up to the shoulder's cap SHOULDER_MAX beyond hw (the

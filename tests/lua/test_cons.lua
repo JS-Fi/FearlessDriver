@@ -423,6 +423,28 @@ T.test("cons: validate finds a hit, a corner off the road and an unprojected foo
   T.eq((C.validate(path, {}, CAR)), true, "no constraints")
 end)
 
+-- q134b: a standstill's escalation (fearless/evader ctx.escalate level 2) lets a shoulder candidate's
+-- corners exceed the shoulder allowance by edgeExtra (at most EDGE_EXTRA); a constraint without it,
+-- or a corner beyond it, still fails "edge".
+T.test("cons: validate's shoulder allowance grows by edgeExtra only (q134b)", function()
+  local nodes = straight(0, 600, 4)
+  local rp = ref(nodes)
+  local function check(dev, extra)
+    local c = box(rp, "right", 200, 201, -2, -1.5, {shoulder = true, shoulderMax = 2.45, edgeExtra = extra})
+    local path = P.build(nodes, BUILD)
+    for _, p in ipairs(path.pts) do p.hw, p.dev = 3, dev end
+    return C.validate(path, {c}, CAR)
+  end
+  -- the right corner at dev + halfWidth: 3.65 against 2.45 + 0.95 + EDGE_TOL = 3.5
+  local ok, why = check(2.7, nil)
+  T.eq(ok, false) T.eq(why, "edge", "0.15 m over the shoulder allowance: refused")
+  local ok2, why2, info2 = check(2.7, C.EDGE_EXTRA)
+  T.ok(ok2, "with the escalation's extra: accepted: " .. tostring(why2) .. " " .. tostring(info2 and info2.lat) .. " "
+    .. tostring(info2 and info2.allow))
+  T.eq(check(3.1, C.EDGE_EXTRA), false, "a corner 0.55 m over is still refused")
+  T.near(C.EDGE_EXTRA, 0.4, 1e-9, "the extra is 0.4 m")
+end)
+
 -- Speed ----------------------------------------------------------------------
 
 local A_LAT = 8

@@ -65,3 +65,51 @@ Needs the owner's decision on the escalation timings and on driving over a 0.5 m
 Recovery teleport (item 3): after `data_recover` the `lane_entry` maneuver (aim_jump 2.59, v 2.8, full lock) was
 seen to spin the car 3x (`lost_control`) and `ai_refused off_route` 2x. Not changed here; a start along the
 route heading would need the GE's recover to reset the line entry, which is not a small change.
+
+## q134b escalation (implemented)
+
+Owner decision 12.12.: all three steps approved. Steps 1 and 2 are implemented; step 3 is NOT (see below).
+
+**Level.** `VEH.escalate(c, k, obs)` (vown.lua, called from `evasionStep` for a standing car's probe, `obs.src == "traffic"`) derives the level
+from `held = min(own standstill, blocker.stillFor) - stuckWait`: the own car below `STILL_V` (0.3 m/s) and the blocker track below `TR.STILL_V`.
+Level n holds from `held >= VEH.ESCALATE_S[n]` = {8, 15, 30} s. It resets when the own car moves, the blocker moves, the blocker changes or the probe
+does not call for `VEH.ESCALATE_GAP` (1.5 s). The result goes to the evader as `ctx.escalate = {level, movable}`; `movable` is `VEH.escalateMovable`
+(a constraint whose id is neither a parked car's nor an overtake's, i.e. a static obstacle). Nothing changes for moving traffic, an overtake or a decision
+without `ctx.escalate`.
+
+**Step 1 (+8 s, case A)**, `fearless/evader`: while level >= 1 and `ctx.squeeze` exists, every solve sees the movable active constraints (`ctx.list`)
+as copies whose margin is at most the squeeze gap (`escalated`; the originals are untouched). A candidate whose solve failed `empty`/`anchor` also
+gets a flip twin (`c.flip`, log suffix "f" in the reasons, e.g. `Rf:`): the movable constraints without far runs, shoulder or strip are copied with
+the passing side mirrored, so the new solve may pass the old obstacle on its other side. The committed `rec.list` holds the changed copies.
+
+**Step 2 (+15 s, case B)**: at level >= 2 the shoulder candidate's constraint gets `edgeExtra = CN.EDGE_EXTRA` (0.4 m, cons.lua); `allowance` adds it
+to the shoulder allowance (validate "edge" only). The solve's bounds are unchanged and the swept ground probe (step, ditch, blocked) still decides, so
+a shoulder with a step is still refused.
+
+**Step 3 (+30 s): not implemented, needs a decision.** The evader does not know an obstacle's height: the radar (`vobstacle` HEIGHTS {0.5, 1.0}) sees
+an obstacle from 0.5 m up, so "id 8, h 0.5" means at least 0.5 m, the top unknown (up to 1.0 m); the ground probe's heights are {0.15, 0.35, 0.7, 1.2}
+(crawl {0.35, 0.7, 1.2}). "Height <= 0.5 m, never a vehicle" cannot be proven from these. Needed: a measured top (e.g. a ray tier at 0.5 m or a
+downward top scan in the probe, plus a class flag from the tracker so a vehicle is never crossed), a `over` constraint (no cut, speed cap `squeezeV`) and
+the ground probe accepting a hit inside that footprint. Level 3 is computed and logged, and behaves as level 2.
+
+**Log.** `evade_escalate` {level, id, t (held s), wait (stuckWait), still (own standstill s), d, lat}, once per rise; the following `evade` events
+show the new reasons (`Rf`, `Rsqf`) and `edge_allow`.
+
+**Tests.** tests/lua/test_evader_escalate.lua (levels 0/1/2, flip, unmovable, non-traffic obstacle, ground probe still refuses), test_cons.lua (allowance
++ edgeExtra), test_vown_escalate.lua (timing, resets, log events, movable predicate).
+
+**q134b review fixes (Codex review).**
+1. A candidate planned under an escalation records the level it needs (`sol.escNeed`: 1 = a narrowed or flipped old constraint, 2 = `cons.edgeExtra`).
+   `commitOrReplan` refuses it with reason `esc_reset` when `M.escLevel(ctx)` has fallen below that (the own car or the blocker moved while its ground
+   probe ran); `ctx.escalate` is rebuilt every `evasionStep` call, so the reset is seen on the commit frame.
+2. A flip is allowed only for an old constraint that carries `flipOk`, set by `constraintFor` at its creation: no run of its footprint was unbounded on
+   the other side and no other occupied run of the probe lies on that side. A constraint without it (made elsewhere, older, or measured unbounded) keeps
+   its side. validate's clearance already tests every footprint and far quad of the constraint, whichever side it is passed on, so no face data of the
+   old side is reused.
+3. `VEH.accept` refuses a flip candidate (`sol.c.flip`) whose line leaves the own half of the road anywhere (`VEH.resInterval(..., anywhere)`, no `at`
+   cut), reason `flip_divider`. Simplest correct option: the reservation ignores a crossing that ends before the blocker's front face, and a flip has
+   no reservation of its own to rely on. A flip pass that really needs the oncoming lane is therefore not escalated; the plain candidates keep their reservation.
+4. `VEH.escalate` counts the own car as standing only when `abs(k.u) < STILL_V` and the body speed `k.speed` is below it too (rolling back or sliding resets).
+5. The narrowed copy of an old constraint gets `vCap = min(old vCap, squeeze.v)`, as a squeeze constraint has.
+
+Tests: test_evader_escalate.lua ("escalate review: ..." cases 1, 2, 5), test_vown_escalate.lua (cases 3, 4).

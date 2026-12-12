@@ -2,10 +2,14 @@
 
 Semantic versioning; newest first. Development versions are marked with their in-game test status.
 
+## 0.4.29 — 2026-12-12 (alpha, not yet tested in game)
+
+- Standstill escalation behind a standing car (q134b). When the car has waited behind a standing car for the usual wait plus 8 s, it may pass an obstacle it was already avoiding with the tighter squeeze margin and squeeze speed, or on that obstacle's other side if that side was measured clear and the line stays on the own half of the road. After the wait plus 15 s a shoulder pass may use up to 0.4 m more of the shoulder, where the ground probe still finds level ground. Everything resets as soon as either car moves. A log event `evade_escalate` marks each step.
+- Not yet: crawling over a low obstacle after a longer wait. The sensors cannot yet tell an obstacle's height, so this waits for a height measurement.
+
 ## 0.4.28 — 2026-12-12 (alpha, not yet tested in game)
 
 - A car standing across the lane (q134), e.g. after a crash and turned sideways, is now passed like a parked car once it has stood still for the usual wait. Before, it fit neither the "same way" nor the "facing" rule, and the own car waited behind it for good. A car the crossing logic is yielding to at a junction is left to the crossing wait.
-- Known open: on narrow gravel roads a parked car beside another obstacle, or a jam that fills both lanes, can still leave the car waiting (no corridor wide enough); a standstill escalation is under consideration.
 
 ## 0.4.27 — 2026-12-12 (alpha, not yet tested in game)
 

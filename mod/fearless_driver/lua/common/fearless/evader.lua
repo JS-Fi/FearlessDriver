@@ -56,6 +56,17 @@
 -- the gap's outer edge); the swept ground probe still decides the shoulder.
 -- A quiet retry's rejection is logged again when its reasons change and at
 -- least every REJECT_LOG_S while it keeps failing.
+-- Optional (q134b, docs/briefs/q134_standing_car.md): ctx.escalate = {level
+-- (1..3), movable (cn) -> bool} (fearless_vown for a standing car the own
+-- car has waited behind for stuckWait + N s, VEH.escalate) widens the
+-- decision only for that standstill: level >= 1 with ctx.squeeze lowers
+-- the default margin of the movable active constraints (ctx.list) to the
+-- squeeze gap and tries each failed candidate again with the movable
+-- constraints' passing sides flipped (c.flip: the car passes the old
+-- obstacle on its other side); level >= 2 lets a shoulder candidate's
+-- corners exceed the shoulder allowance by CN.EDGE_EXTRA (cons.edgeExtra;
+-- the swept ground probe still decides the ground); level >= 3 reserved
+-- (VEH.escalate's crawl over a low obstacle).
 -- io: probe(key, line, opts) -> bool (opts.swept, opts.kerb, opts.refStep: probe.newGround's),
 -- result(key) -> nil | {state, ok, reason}, cancel(key), send(fields) (the
 -- "evade" log message).
@@ -291,6 +302,14 @@ local function devOn(path, s)
   return da + (db - da) * t
 end
 
+-- (q134b) The standstill escalation level of the decision (ctx.escalate.level,
+-- 0 = none): only for a standing car's probe (obs.src "traffic").
+function M.escLevel(ctx)
+  local e = ctx.escalate
+  local l = type(e) == "table" and type(ctx.obs) == "table" and ctx.obs.src == "traffic" and e.level
+  return finite(l) and l >= 1 and l or 0
+end
+
 -- The constraint (fearless/cons make) of passing the confirmed obstacle
 -- through gap candidate c (evade.candidates, offsets on ctx.win): the car
 -- passes on the gap's side of the obstacle's own run; the footprint is the
@@ -344,6 +363,23 @@ local function constraintFor(ctx, probe, c)
     cons.from = {x = ctx.pose.x, y = ctx.pose.y}
   end
   if cons and ctx.obs.queueSqueeze then cons.queueSqueeze, cons.wideRight = true, c.wideRight end
+  -- (q134b review) whether this constraint's passing side may be flipped later (escalated): the
+  -- other side of the run was mapped (no unbounded run on it) and no other occupied run lies on it
+  -- (the constraint keeps neither, so a flip without this would pass an unmeasured or crowded side)
+  if cons then
+    local ok = true
+    for _, r in ipairs(runs) do
+      if (passLeft and r.unboundedR) or (not passLeft and r.unboundedL) then ok = false end
+    end
+    for _, r in ipairs(probe.runs or {}) do
+      if r ~= own and ((passLeft and r.lo >= own.hi - 1e-6) or (not passLeft and r.hi <= own.lo + 1e-6)) then ok = false end
+      -- (re-review) any run's unmeasured edge toward the new side, swept by the line or not
+      if (passLeft and r.unboundedR) or (not passLeft and r.unboundedL) then ok = false end
+    end
+    cons.flipOk = ok or nil
+  end
+  -- (q134b) a standstill's shoulder candidate: corners a little beyond the allowance
+  if cons and c.shoulder and M.escLevel(ctx) >= 2 then cons.edgeExtra = CN.EDGE_EXTRA end
   if cons and crawl then
     cons.crawl, cons.kerbProbe = true, c.shoulder
     -- Reserve the centre margin in the solve. The yawed body's corners
@@ -759,7 +795,7 @@ end
 local function why(cur, c, reason)
   local w = cur.why
   if not w then return end
-  w[#w + 1] = (c.side or "?") .. (c.shoulder and "s" or "") .. (c.squeeze and "q" or "") .. ":" .. tostring(reason)
+  w[#w + 1] = (c.side or "?") .. (c.shoulder and "s" or "") .. (c.squeeze and "q" or "") .. (c.flip and "f" or "") .. ":" .. tostring(reason)
 end
 
 local function reasons(cur)
@@ -840,10 +876,53 @@ local function squeezeOf(ctx)
   return nil
 end
 
+-- (q134b) Whether active constraint x may be changed by the escalation: the
+-- caller's movable(x) (a static obstacle's or a standing car's, never a
+-- moving car's or a passed one's).
+local function movable(ctx, x)
+  local e = ctx.escalate
+  return type(x) == "table" and not x.returning and not x.lastResort and type(e) == "table"
+    and type(e.movable) == "function" and e.movable(x) == true
+end
+
+-- (q134b) Constraint x's copy as the escalation sees it: its default margin
+-- at most the squeeze gap, with flip its passing side the other one (only a
+-- plain constraint: no far runs, no shoulder or strip, whose sides the
+-- footprint alone cannot mirror; and x.flipOk: constraintFor measured its other side).
+local function escalated(ctx, x, flip)
+  if not movable(ctx, x) then return x end
+  local sq = squeezeOf(ctx)
+  local t = x
+  if sq and (x.margin or EV.MARGIN) > sq.gap then
+    t = {}
+    for k, v in pairs(x) do t[k] = v end
+    t.margin = sq.gap
+    -- (q134b review) the narrowed pass is a squeeze: its speed cap too, as constraintFor's squeeze
+    t.vCap = min(x.vCap or huge, sq.v)
+  end
+  if flip and x.flipOk and not x.far and not x.shoulder and not x.strip then
+    if t == x then
+      t = {}
+      for k, v in pairs(x) do t[k] = v end
+    end
+    t.side = x.side == "left" and "right" or "left"
+    t.flipped = true
+  end
+  return t
+end
+
+-- (q134b) Whether any active constraint can be flipped (a candidate's flip twin).
+local function flippable(ctx)
+  for _, x in ipairs(ctx.list or {}) do
+    if movable(ctx, x) and x.flipOk and not x.far and not x.shoulder and not x.strip then return true end
+  end
+  return false
+end
+
 -- A gap candidate's gap; with kinds also its kind (squeeze, shoulder).
 local function gapKey(c, kinds)
   local k = string.format("%.3f:%.3f", c.lo, c.hi)
-  if kinds then k = k .. (c.squeeze and "q" or "") .. (c.shoulder and "s" or "") end
+  if kinds then k = k .. (c.squeeze and "q" or "") .. (c.shoulder and "s" or "") .. (c.flip and "f" or "") end
   return k
 end
 
@@ -866,7 +945,7 @@ end
 local function twin(c, kind)
   local t = {}
   for k, x in pairs(c) do t[k] = x end
-  if kind == "squeeze" then t.squeeze = true else t.shoulder = true end
+  if kind == "squeeze" then t.squeeze = true elseif kind == "flip" then t.flip = true else t.shoulder = true end
   return t
 end
 
@@ -877,6 +956,8 @@ local function addTwins(cur, ctx, probe, work, c, reason)
   if ctx.obs.queueSqueeze then return end
   if not M.TWIN_FAIL[reason] then return end
   if not c.squeeze and squeezeOf(ctx) then addCand(cur, ctx, probe, work, twin(c, "squeeze")) end
+  -- (q134b) a standstill's escalation: the old obstacle passed on its other side
+  if not c.flip and M.escLevel(ctx) >= 1 and flippable(ctx) then addCand(cur, ctx, probe, work, twin(c, "flip")) end
   if not c.shoulder then
     local own = ownRun(probe)
     local passLeft = (own.lo + own.hi) / 2 >= (c.lo + c.hi) / 2
@@ -934,7 +1015,15 @@ local function planSolve(cur, ctx, work, probe)
     if not cd then return end
     local c, cons = cd.c, cd.cons
     local list = {}
-    for _, x in ipairs(ctx.list or {}) do list[#list + 1] = x end
+    local esc = M.escLevel(ctx) >= 1
+    -- (q134b review) the escalation level this solution needs (commitOrReplan drops it once the level is lower):
+    -- 1 = a narrowed or flipped old constraint, 2 = the shoulder's edge extra
+    local need = cons.edgeExtra and 2 or 0
+    for _, x in ipairs(ctx.list or {}) do
+      local t = esc and escalated(ctx, x, c.flip) or x
+      if t ~= x then need = max(need, 1) end
+      list[#list + 1] = t
+    end
     list[#list + 1] = cons
     local path, failed, sinfo = ctx.solve(work.pts, list)
     if path then
@@ -955,7 +1044,7 @@ local function planSolve(cur, ctx, work, probe)
           popts = po
         end
         work.sols[#work.sols + 1] = {c = c, cons = cons, list = list, path = path, line = line, sF = sF, sB = sB,
-          popts = popts}
+          popts = popts, escNeed = need > 0 and need or nil}
       else
         work.reason = "line"
         why(cur, c, "line")
@@ -976,7 +1065,7 @@ local function planSolve(cur, ctx, work, probe)
           if pr and finite(pr.s) then dev = devOn(ctx.win, pr.s) end
         end
         local o = type(ctx.obs) == "table" and ctx.obs or {}
-        cur.emptyInfo = {cand = (c.side or "?") .. (c.shoulder and "s" or "") .. (c.squeeze and "q" or ""),
+        cur.emptyInfo = {cand = (c.side or "?") .. (c.shoulder and "s" or "") .. (c.squeeze and "q" or "") .. (c.flip and "f" or ""),
           i = sinfo.i, s = sinfo.s, lo = sinfo.lo, hi = sinfo.hi, hw = sinfo.hw, bad = sinfo.bad,
           badS = sinfo.badS, hwL = work.hwL, hwR = work.hwR, faceLo = sinfo.faceLo, gapLo = sinfo.gapLo,
           faceHi = sinfo.faceHi, gapHi = sinfo.gapHi, dev = dev, leadD = o.leadD, devIn = o.devIn}
@@ -1233,6 +1322,9 @@ end
 -- the entry braking holds for the farther obstacle not yet reached.
 local function commitOrReplan(ev, ctx, io, probe, sl)
   local cur, t0 = ev.cur, os.clock()
+  -- (q134b review) the escalation that made this candidate possible has ended meanwhile (the own car or the
+  -- blocker moved while the ground probe ran): the old limits hold again, the next decision plans from them
+  if sl.escNeed and M.escLevel(ctx) < sl.escNeed then return false, "esc_reset" end
   local _, s = checkOpts(ctx, sl.path, sl.popts, M.REACT)
   local ok, fi = CN.feasible(sl.path, sl.popts, s, ctx.close and ctx.v - M.SPEED_SLACK_PASS or ctx.v, ctx.aBrake, M.REACT)
   local lastResort = not ok and sl.lastResort == true and cannotStop(ctx)

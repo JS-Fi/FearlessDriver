@@ -2658,7 +2658,11 @@ T.test("vown lane face standoff: a back-off ended by other_moves, both standing 
   T.eq(#starts, 4, "the first back-off and BO.RETRY_MAX retries, no more: " .. bl)
   T.eq(starts[1] and starts[1].retry, nil, "the first back-off has no retry field")
   for i = 2, 4 do T.eq(starts[i] and starts[i].retry, i - 1, "back-off " .. i .. " is retry " .. (i - 1)) end
-  T.ok(bl:match("skip%(used%)$") ~= nil, "after the last retry the lock holds (skip used): " .. bl)
+  -- (q134b: after stuckWait + 15 s the escalation lets the shoulder candidate past validate "edge", so the evader's
+  -- last reject may become "moved" and a later skip "no_way:moved" may follow; the lock holds all the same)
+  local lastStart = bl:match(".*()start%(faceoff%)")
+  T.ok(lastStart and bl:find("skip(used)", lastStart, true) ~= nil,
+    "after the last retry the lock holds (skip used): " .. bl)
   T.eq(stops[1] and stops[1].why, "other_moves", "the first back-off ended by other_moves")
 end)
 

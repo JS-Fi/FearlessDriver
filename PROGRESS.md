@@ -551,6 +551,22 @@
 
 ## Loki
 
+### 2026-12-12 myöhäisilta (ohjattu ajo "jarrut" s14: q134b, versio 0.4.29)
+**Tehty:** q134b seisontaeskalaatio tasot 1–2 (Sonnet, merge 8be90e0). Codex 3 kierrosta: esc_reset commitissa, flipOk
+(mitattu toinen puoli), flip ei ylitä keskiviivaa missään päätöksessä (VEH.flipCrosses accept-kääreessä), abs-nopeus,
+vCap kavennetulle. Versio 0.4.29, koko Lua 2768/0.
+**Jäi:** taso 3 (ryömintä ≤ 0,5 m esteen yli) → q134c: tutka ei mittaa korkeutta.
+**Opit:** älä muokkaa tiedostoja kun koko sarja ajaa samassa työpuussa (pysäytä ensin); flip-tyyppinen muutos vaatii
+tarkistuksen yhteiseen accept-kääreeseen, ei vain yhteen polkuun.
+
+### 2026-12-12 ilta (ohjattu ajo "jarrut" s12–13: q134, versio 0.4.28)
+**Tehty:** q134 Sonnet-diagnoosi (docs/briefs/q134_standing_car.md): poikittain seisova auto ei ollut kenenkään (parked.lua
+blocks() "same" vain 35° kartiossa) → korjattu (merge 32ba192). Codex: Serious 1 risteyksen väistettävä → VEH.crossYields
+(f5d3eea); re-review Serious 2 pysäköity jäi ikuisesti → crossYields ohittaa class "parked"; closed. Versio 0.4.28 e0e65b2, koko Lua 2748/0.
+**Jäi:** q134 A (hiekkatie, parkki + este rinnakkain, käytävä liian kapea) ja B (jono molemmilla kaistoilla, piennar 0,33 m
+liian kapea) eivät gate-bugeja → seisontaeskalaatio-ehdotus asiakkaalle. Teleportin jälkeinen lane_entry ennallaan.
+**Opit:** run_lua_tests.sh -j N > moduulimäärä → tyhjä worker antaa exit 1 vaikka 0 failia.
+
 ### 2026-12-12 (ohjattu ajo "jarrut": q133a, q103 vaiheet 1–2, q136, versio 0.4.25)
 **Tehty:** q133a lead flicker (fe4a52c, LEAD_CONFIRM_S); q133b ei koodia (analyysi §6), q133c kirjattu (§7); q103 vaihe 1 taso
 30–150 % (099575e + 4282028); q103 vaihe 2 mutkan yli-pito (f684859 + korjaukset 80605f4/f7d720c/1832fde/c180413/2e37d9e);

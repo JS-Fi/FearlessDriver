@@ -2,6 +2,11 @@
 
 Step-by-step checks per version, run in BeamNG.drive; newest first.
 
+## 0.4.29
+
+1. A narrow gravel road where a parked car and another object leave a tight gap, or traffic stands still in both lanes with a level shoulder beside it. Expected: after waiting about 10–20 s the car squeezes past slowly or uses the shoulder, instead of waiting about a minute for the stuck recovery. Log: `evade_escalate` level 1 and 2, then an `evade` start.
+2. Moving traffic and normal passes. Expected: as 0.4.28 (no `evade_escalate` events while either car moves).
+
 ## 0.4.28
 
 1. A two-lane road with traffic, own AI, level 100 %. When a traffic car crashes and stops turned across the own lane, expected: after a few seconds of standing still the car goes round it (log: `evade` events for that car, no endless `pass skip standing` with `veh_guard wait`).

@@ -1,47 +1,42 @@
 # Handoff
-Päivitetty: 2026-12-12 · Claude · main = 0.4.27 (815d406) · PC = 0.4.25 (synkattu 12.12.)
-GitHub: JS-Fi/FearlessDriver (JULKINEN, GPL-3.0). origin/main = 0.4.27-snapshot 3731863 (haara public); pre-releaset v0.4.26-dev ja v0.4.27-dev (testaamattomia dev buildeja). Push ja koodin PC-synkka vain pyynnöstä.
-Ohjattu ajo: jarrut s12
+Päivitetty: 2026-12-12 · Claude · main = 0.4.29 (0497f5e, paikallinen) · PC = 0.4.25 (synkattu 12.12.)
+GitHub: JS-Fi/FearlessDriver (JULKINEN, GPL-3.0). origin/main = 0.4.27-snapshot 3731863 (haara public); pre-releaset v0.4.26-dev ja v0.4.27-dev (testaamattomia dev buildeja). 0.4.28 ja 0.4.29 EI pushattu. Push ja koodin PC-synkka vain pyynnöstä.
+Ohjattu ajo: jarrut s14
 
 ## Työn alla
-OHJATTU AJO "jarrut" (briiffi ~/.claude/state/ohjaa-jarrut.md). Jono 1–5 VALMIS: q133a lead flicker, q133b/c analyysi,
-q103 vaiheet 1–2 (taso 30–150 %, mutkan yli-pito), q136 nurmi/sora-piennar, versio 0.4.25 + dokut.
-Asiakas vastasi "Synkkaa PC:lle" → 0.4.25 synkattu PC:lle 12.12. Seuraavaksi asiakkaan ajo + hyväksymistestit.
+OHJATTU AJO "jarrut" (briiffi ~/.claude/state/ohjaa-jarrut.md). q134 → 0.4.28, q134b → 0.4.29 VALMIS (paikallinen).
+Odottaa asiakasta: push/release 0.4.28+0.4.29 ja PC-synkka (ei vielä vastattu).
 
 ## Tarkka jatkokohta
-1. 0.4.26 VALMIS mainissa: q139 opetusportti (ed6de9e) + q138 hiekkapito/ABS-näyttö (merge acb6f47; Codex-katselmointi
-   4 Serious korjattu 7ddd5e8/823bd65; koko Lua 2743/0, Python OK). Synkka odottaa: asiakas ei kotona 12.12. iltapäivä (PC ei saavutettavissa); synkka kun palaa ja lupaa
-   (`bash tools/sync_mod.sh --checksum --exclude=.DS_Store`). Sitten asiakkaan ajo: hyväksymistestit 0.4.25 + 0.4.26
-   (docs/acceptance-tests.md), sen jälkeen opeta (championi vaihtuu vasta kun crash-positiivisia ≥ 20).
-   Worktree .claude/worktrees/agent-a5a3bbc82276af731 (haara q138-gravel-grip, mergetty) jää; poisto vain luvalla.
-2. Asiakas 12.12.: pushattu + release ("testaamaton dev buildi"), ja "Ainakin q135 ja q133c voisi ottaa saman tien työn
-   alle" → q135 (Codex, seniori katselmoi, 7720c33/cd67c4e) MERGATTU 9d56a82. q133c (bcf203f/a06e21c) mergattiin ja
-   PERUTTIIN 29ec25c: Codex-katselmointi 3 Serious (etäisyyspito voi lykätä todellista jarrua), hyöty 8/85 lyhyttä jarrua;
-   kirjattu q133-analyysin §7 loppuun. 0.4.27 VALMIS 815d406 (koko Lua 2746/0), pushattu + v0.4.27-dev
-   (asiakas "Pushaa ja julkaise"). Asiakas: "Aloita q134" → KÄYNNISSÄ Sonnet High
-   isolation-worktreessa (haara q134-standing-car, 4078e6e:stä): diagnoosi etki 002243 (25395 vl 0, evade reject empty/edge,
-   71+61 s, teleportin jälkeen lost_control ×3) + 11.12. 24567 pass skip standing; korjaus jos selvä gate/bugi, muuten STOP +
-   ehdotus. Raportin jälkeen: lue diffi, Codex-katselmointi (KELTAINEN: vain katselmointi), koko Lua, merge, 0.4.28. Muu jono: q132b, q134 (seisovan/kolaroituneen auton ohitus), q135 (line.HW_MAX kaistamäärän mukaan), q137 (kolarinupit opittaviksi,
-   ensin loki), q103 vaihe 3 (alle 100 % rauhallinen puoli, docs/briefs/q103_level.md), q133c vahdin turhat (analyysi §7).
-3. Seuraavan ajon lokista tarkista: `bend_over`-tapahtumat (tasolla > 100), `learn_obs skip=bend_over`, near-skipien mitat
-   (e, need, wide, sx) nurmipientareilla, GE `mats`-eventin `cut`/`ms`/`sx` (pientareen hakubudjetti BUDGET_SHOULDER 3000).
+1. 0.4.29 VALMIS: q134b seisontaeskalaatio (asiakas "Yes, all 3"), merge 8be90e0 + 25bad90 + korjaukset 0c6f01f/0497f5e,
+   versio 8e1e38b. Taso 1 (+8 s yli stuckWaitin): vanhan staattisen esteen marginaali squeeze-gapiin + squeezeV, flip
+   (toinen puoli) vain jos mitattu (flipOk) ja linja pysyy omalla puoliskolla (VEH.flipCrosses kaikissa päätöksissä);
+   taso 2 (+15 s): piennarvara +0,4 m (CN.EDGE_EXTRA), maaluotain päättää. Loki `evade_escalate`. Commitissa esc_reset.
+   Codex: 3 kierrosta, kaikki Serious suljettu. Koko Lua 2768/0, Python OK.
+   Taso 3 (ryömi ≤ 0,5 m esteen yli) EI tehty: tutka ei mittaa esteen korkeutta (säteet 0,5/1,0 m) → jonoon q134c.
+2. 0.4.28: q134 poikittainen seisova auto = "same"-este (32ba192) + crossYields (risteyksen väistettävä/pysäköity).
+3. Push + release (v0.4.28-dev/v0.4.29-dev, snapshot `git commit-tree main^{tree} -p origin/main` + Co-authored-by
+   Claude, haara public, `git push origin public:main`, `gh release create … --target main --prerelease`) vain luvalla.
+   Synkka PC:lle kun asiakas kotona ja lupaa (`bash tools/sync_mod.sh --checksum --exclude=.DS_Store`), sitten ajo:
+   hyväksymistestit 0.4.25–0.4.29 (docs/acceptance-tests.md), sen jälkeen opeta.
+4. Muu jono: q134c (esteen korkeusmittaus → ryömintä), q132b, q137 (kolarinupit opittaviksi, ensin loki), q103 vaihe 3
+   (docs/briefs/q103_level.md), q133c vahdin turhat (analyysi §7), teleportin jälkeinen lane_entry (lost_control ×3, GE recover).
+   Seuraavan ajon lokista: evade_escalate, flip_divider/esc_reset, bend_over, near-skipien mitat, GE mats cut/ms/sx.
+   Worktreet agent-a5a3bbc…, agent-a261615…, agent-a73f433…, agent-a314765… (mergetty) jäävät; poisto vain luvalla.
 
-## Hyväksymistestiohje 0.4.25 + 0.4.26 (englanniksi docs/acceptance-tests.md)
-0.4.25: taso 100 % ajaa kuten ennen ilman kaukaisia äkkijarruja; 150 % osa mutkista kovempaa, ei hidastu jälkeen;
-takaisin 100 % sama vauhti; nurmi/sorapientareen ohitus tasaisella, ei ojan/reunakiven/tolppien kohdalla.
-0.4.26: hiekkatie 15 min ABS-autolla: muutaman selvitetyn liukuman jälkeen mutkanopeudet nousevat (loki slide_evidence),
-jarrutus ei heikkene ajon mittaan (abs_evidence); asfaltti kuten 0.4.25; opeta-raportissa uusi taulukko.
+## Hyväksymistestiohje (englanniksi docs/acceptance-tests.md)
+0.4.25: taso 100 % kuten ennen, 150 % mutkat kovempaa; nurmi/sorapientareen ohitus tasaisella.
+0.4.26: hiekkatie ABS-autolla mutkanopeudet nousevat liukumien jälkeen; opeta-raportissa uusi taulukko.
+0.4.27: 2+2-tiellä koko oma puoli käytössä mutkissa. 0.4.28: poikittain kolaroitunut auto ohitetaan muutaman s seisonnan
+jälkeen; risteyksessä pysähtynyttä poikittaista odotetaan kuten ennen. 0.4.29: kapealla hiekkatiellä seisovan auton
+takana ~10–20 s jälkeen tiukempi ohitus tai leveämpi piennar (loki evade_escalate); liikkuvassa liikenteessä ei muutosta.
 
 ## Laatuportit
-Koko Lua 0.4.27-pohja 29ec25c: 2746/0 (q133c peruttu). Python 308 OK. Versiotestit 30/0.
-Ei luajit-jäämiä.
+Koko Lua 0.4.29 0497f5e: 2768/0. Python 308 OK. Ei luajit-jäämiä.
 
 ## Tiedä tämä nyt
-- Codex 12.12.: KELTAINEN (viikko 48 %, nollaus 14.12. 12:00). q103/q136 katselmoitu 2 kierrosta; hyväksytyt pienet jäännökset
-  PROGRESS.md 12.12.
-- Asiakas 12.12.: kolarit hyväksytään aluksi, malli oppii väistämään pikkuhiljaa (q137); 150 % = rohkeus josta opitaan rajat.
-- Eka opetus 11.12. (data/learn/reports/20261211_235110.md): ei haastajaa, championi 77033289de4b jäi.
+- Codex 12.12. ilta: VIHREÄ (viikko 11 %, nollaus 19.12.). Asiakas: kolarit hyväksytään aluksi (q137); 150 % = rohkeus.
 - Agenttien worktreet `isolation: worktree` leikataan origin/mainista → briiffiin `git checkout -B <haara> <main sha>`.
 - Vasemmanpuoleinen liikenne: vownissa st.rhd == true. vown.lua/GE main.lua 200-local-raja → VEH.*/M.*.
-- Testit: `tools/run_lua_tests.sh -j 6 [moduulit]` (moduuli = tiedostonimi test_*); Python `python3 -m unittest discover -s tests`.
-  Ei `pkill -f`, ei paljasta luajitia. Worktreet: poisto vain luvalla. 11.12. illan ajon havainnot: PROGRESS.md 12.12.
+- Testit: `tools/run_lua_tests.sh -j N [moduulit]` (N ≤ moduulien määrä, muuten tyhjä worker → exit 1);
+  Python `python3 -m unittest discover -s tests`. Ei `pkill -f`, ei paljasta luajitia.
