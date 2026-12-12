@@ -905,7 +905,7 @@ function M.heartbeat(runId, geFrame)
 end
 
 -- Driver-specific commands (vgame: setStopPoint, routeDone, reroute,
--- setAggression; vown: setPath, setCap) go to the run's back-end; a driver without
+-- setAggression; vown: setPath, setCap, setLevel) go to the run's back-end; a driver without
 -- the command ignores it.
 local function forward(name)
   return function(runId, ...)
@@ -914,7 +914,7 @@ local function forward(name)
     if fn then act(r, fn(r, ctx, ...)) end
   end
 end
-for _, name in ipairs({"setStopPoint", "routeDone", "reroute", "setAggression", "setPath", "setCap"}) do
+for _, name in ipairs({"setStopPoint", "routeDone", "reroute", "setAggression", "setPath", "setCap", "setLevel"}) do
   M[name] = forward(name)
 end
 

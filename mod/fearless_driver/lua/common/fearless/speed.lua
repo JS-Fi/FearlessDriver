@@ -132,6 +132,13 @@ function M.profile(path, opts)
     local a = pos(aLat0(v))
     return max(a, min(M.CHANGE_SHARE * a, M.CHANGE_LAT))
   end
+  -- (q103) the lateral limit the friction ellipse's longitudinal share is measured against (opts.aLatEllipse; default
+  -- aLat): a bend overshoot scales the bend speed's aLat only, the braking and acceleration keep the real limit
+  local aLatE0 = opts.aLatEllipse or aLat0
+  local function aChangeE(v)
+    local a = pos(aLatE0(v))
+    return max(a, min(M.CHANGE_SHARE * a, M.CHANGE_LAT))
+  end
   local aBrakeF = opts.aBrake or M.const(DEFAULT_ACCEL)
   local aAccelF = opts.aAccel or M.const(DEFAULT_ACCEL)
   local stopBrakeF = opts.stopBrake or aBrakeF
@@ -248,7 +255,7 @@ function M.profile(path, opts)
   -- with the braking function bf
   local function brakeAt(vsq, p, bf)
     local v = sqrt(vsq)
-    local ax = pos(bf(v)) * ellipse(vsq, abs(p.k), pos((p.chg and aChange or aLat0)(v))) + g * p.grade
+    local ax = pos(bf(v)) * ellipse(vsq, abs(p.k), pos((p.chg and aChangeE or aLatE0)(v))) + g * p.grade
     return max(ax, minDecel)
   end
 
@@ -301,7 +308,7 @@ function M.profile(path, opts)
   if type(opts.v0) == "number" and opts.v0 == opts.v0 and last >= 1 then
     local function accelAt(vs, p)
       local v = sqrt(vs)
-      local ax = pos(aAccelF(v)) * ellipse(vs, abs(p.k), pos((p.chg and aChange or aLat0)(v))) - g * p.grade
+      local ax = pos(aAccelF(v)) * ellipse(vs, abs(p.k), pos((p.chg and aChangeE or aLatE0)(v))) - g * p.grade
       return max(ax, 0)
     end
     local sStart = opts.sStart or 0

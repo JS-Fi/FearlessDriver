@@ -21,7 +21,7 @@
 local M = {}
 M.dependencies = {"fearless_util", "fearless_net"}
 
-local MOD_VERSION = "0.4.21"
+local MOD_VERSION = "0.4.26"
 local LOG_TAG = "fearless"
 local CONFIG_PATH = "/fearless/config.json"
 local OLD_CONFIG_PATH = "/rajalla/config.json"  -- pre-0.3.0 location, read as a fallback

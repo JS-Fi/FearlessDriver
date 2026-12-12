@@ -277,7 +277,7 @@ M.JOIN_KEEP_MIN = 0.3 -- m
 local function copyBackPoint(p)
   local o = {}
   for k, v in pairs(p) do o[k] = v end
-  o.mxL, o.mxR = nil, nil
+  o.mxL, o.mxR, o.sxL, o.sxR = nil, nil, nil, nil
   return o
 end
 

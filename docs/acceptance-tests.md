@@ -2,6 +2,40 @@
 
 Step-by-step checks per version, run in BeamNG.drive; newest first.
 
+## 0.4.26
+
+1. Gravel or dirt road with bends, own AI, level 100 %, a car with ABS, 15 min. Expected: early on the bends are as cautious as in 0.4.25; after a few slides the car recovers from, the bend speeds on that surface rise noticeably (log: `learn_obs` rows with why `slide_evidence`, the lateral est above 0.57). A slide the car loses still slows the next bends.
+2. Same road, hard braking before bends. Expected: the braking does not get weaker over the drive (log: `abs_evidence` rows on loose ground instead of `brake loss why=abs`).
+3. Asphalt, 10 min. Expected: drives as 0.4.25 (the ABS change is for loose ground only).
+4. After the drive, run the learning (`tools/learn_after_drive.sh`). Expected: the report shows the new held-out table (metric, scored positives, comparison) and the mean waits in seconds; the current model is recognised by id on the second run.
+
+## 0.4.25
+
+1. Before: sync to the PC (only with the owner's go-ahead), restart BeamNG. Level 100 %, Earth, 10 min. **Expected:** drives as 0.4.24; no `bend_over` events; long straights with traffic: no sudden full brakes for a car appearing far ahead.
+2. Level 150 % (radial menu Level +), winding road, 10 min. **Expected:** some bends taken visibly faster, now and then a slide; `bend_over` start/end events; after a slide, `learn_obs` rows with skip "bend_over" and no drop of the grip estimate in the following `learn` events.
+3. Back to 100 % on the same road. **Expected:** bend speeds as before the 150 % drive (not slower).
+4. Two-lane road with a flat grass or gravel shoulder and slow cars, level 100–130 %. **Expected:** now and then a near-side pass over the shoulder; where it refuses, the `pass` skip row (side near) shows e and need; a ditch, kerb or poles beside the road: no shoulder pass there.
+5. Level change during a pass. **Expected:** the accepted pass finishes as it started.
+
+## 0.4.24
+
+1. Two-way road with traffic and oncoming cars, data mode on, 20–30 min. **Expected:** as the car moves out to pass a car that holds its lane, no short brake (no `veh_guard` `brake` rows naming the passed car during the move out); the pass keeps its speed surplus. Mark with the bad key any pass that slows to a crawl in the oncoming lane (known open case, q132b).
+
+## 0.4.23
+
+1. Before: sync the code to the PC (only with the owner's go-ahead) and restart BeamNG. Data mode on, Earth two-way roads, any car, 20–30 min. **Expected:** now and then the car passes on the shoulder where the oncoming lane would also do, and some starts are bolder. In the log about one lead in four has a `dec` row with `opt.src = "draw"` and `opt.p` set (k 0.8 or 0.6, or a side flip; `opt.void = true` when the flip could not apply). `enc` events appear after encounters.
+2. Same drive: a car that flipped to the shoulder. **Expected:** it keeps the shoulder in its later attempts on the same lead (`opt.side` stays the same).
+3. Blind crest with data mode on. **Expected:** no pass starts into a crest that hides the oncoming lane, whatever k the row shows (the hard minimum is never scaled).
+4. After the drive, on the Mac: `tools/learn_after_drive.sh --dry-run`, then `tools/learn_after_drive.sh`. **Expected:** a report in `data/learn/reports/` with rows, dropped fault windows and counts per open value; at first "not enough data", later "challenger <id> in trial", then "promoted" or "dropped". Only `passnet_weights.lua` changes on the PC.
+5. After a new learned file, reload the vehicle (Ctrl+R) or spawn a new one. **Expected:** the `passnet` event shows `format` and the ids (`id`, and `chall` while a trial runs). With data mode off: no `draw` rows, arm always `champ`.
+6. Data mode off, 10 min. **Expected:** drives as in 0.4.22 (no shoulder passes chosen by experiment, no bolder starts than before), except that the model's bold starts no longer go below the hard minimum sight.
+
+## 0.4.22
+
+1. Motorway or fast main road, AI with traffic, data mode on, 20–30 min. **Expected:** behind a slower car at high speed the AI starts its pass early instead of braking hard first; the log's `evade` rows with `src = "pass"` go from `plan` to `start` within about 0.5 s above 30 m/s. A car the game places just ahead at full speed is passed rather than hit. Mark hard braking behind a car with the bad key.
+2. Watch the frame rate during fast passes. **Expected:** no new stutter (the extra ground check costs at most ~2.5 ms a frame, only while a pass line is being checked).
+3. Ordinary passes at about 0.5 m beside the passed car. **Expected:** no short brake as the car comes alongside (`veh_guard` `brake` rows naming the passed car).
+
 ## 0.4.21
 
 1. Restart BeamNG after the sync, data mode **on**, AI on Earth with traffic for 1–1.5 h, two or three cars. **Expected:** the AI gives up fewer passes when no oncoming car is in sight; now and then it tries a bolder pass. The log's `passnet` event has `on = 1`, `mode = "learning"`.

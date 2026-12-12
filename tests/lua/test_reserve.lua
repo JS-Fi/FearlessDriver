@@ -554,6 +554,25 @@ T.test("reserve: boldFits - the bold need max(floor, hardMin, div) within trackR
   T.eq((RS.boldFits(300, 200, nil, F)), false, "no divider")
 end)
 
+T.test("reserve: the sight scale shortens only the bold floor", function()
+  local F = setmetatable({boldSightShare = 1}, {__index = STY.fearless})
+  local hardMin = F.trackRange + 1
+  local ok, nb = RS.boldFits(250, hardMin, 20, F, false, 0.6)
+  T.eq(ok, false, "the hard minimum still exceeds the tracking range")
+  T.eq(nb, hardMin)
+  T.eq(select(2, RS.boldFits(250, 40, 20, F, false, 0.6)), 54, "the soft floor scales")
+  T.eq(select(2, RS.boldFits(250, 100, 140, F, false, 0.6)), 140, "the divider stays whole")
+
+  local opts = {sightScale = 0.6, picAge = 0, margin = 10, tol = 1, bold = {free = true, min = 100, div = 20}}
+  local why, floor = RS.boldWhy(71, 250, F, opts)
+  T.eq(why, "hardMin")
+  T.eq(floor, 54)
+  T.eq(RS.boldWhy(108.9, 250, F, opts), "hardMin")
+  T.eq(RS.boldWhy(109, 250, F, opts), nil, "the unscaled minimum plus margin minus tolerance")
+  opts.bold.div = 100
+  T.eq(RS.boldWhy(110, 250, F, opts), "div", "sight must reach past the unscaled crossing plus margin")
+end)
+
 -- 0.4.8 N1, replay: the customer's clean sight-held pairings of his drive 30.11. 18:48-19:02 (the last shadow
 -- verdict >= 1 s before his pull-out: speed, sight, needSpawn, the divider's crossing and the logged old hard
 -- minimum, beamng_earth_20261130_184805_2) and of his gravel drive 19:13-19:19 (beamng_earth_20261130_191356,

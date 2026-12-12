@@ -32,7 +32,7 @@ Everything a player needs is in the mod zip. The Python brain, the development t
 4. Bind the actions: *Options → Controls → Bindings*, category *Gameplay*:
    - **Fearless Driver: AI on/off** (required): starts and stops the AI.
    - **Fearless Driver: menu** (recommended): opens the mod's page in the quick menu.
-   - Optional: *Fearless Driver: aggression + / -* (game AI only) and *Fearless Driver: shadow log on/off* (logs what the own AI would decide while you drive).
+   - Optional: *Fearless Driver: level + / -* (the old aggression actions, same bindings) and *Fearless Driver: shadow log on/off* (logs what the own AI would decide while you drive).
 5. Using a PlayStation controller through Steam? Turn Steam Input off for BeamNG (*Steam → Library → BeamNG.drive → Properties → Controller → Disable Steam Input*); otherwise the button presses may not reach the game.
 
 To update, replace the zip with the new one. To uninstall, delete the zip; the folder `fearless/` in the user folder holds the settings, learned car profiles and logs and can be deleted too.
@@ -49,7 +49,7 @@ To update, replace the zip with the new one. To uninstall, delete the zip; the f
 The menu opens the *Fearless Driver* page of the quick menu (also found on its Sandbox page). The most useful items:
 
 - **Driver: own AI / game AI.** The own AI is this mod's driver (default). The game AI is BeamNG's built-in AI with this mod's obstacle stop.
-- **Limit cap − / +.** How close to the learned grip limit the own AI may drive (50–100 %).
+- **Level − / +.** The one driving level, 30–150 % in 10 % steps, default 100 % (the learned Fearless). Above 100 % the own AI tries to exceed its limits on purpose in some passes and learns from it (calmer levels below 100 % follow in a later version; for now they drive as 100 %). The game AI's aggression follows the level (30 % = 0.3, 100 % = 0.6, 150 % = 1.0). The level is changed while driving too.
 - **Driving line: shown / hidden.** Draws the planned line and the point where the AI plans to stop.
 - **Line choice: full road / road centre.** The own AI cuts bends across the full road width when no traffic is in sight, or keeps to the centre line.
 - **Obstacle detection / Obstacle evasion: on / off.** Detection stops for obstacles on the road; evasion drives around them when there is room.
@@ -388,7 +388,13 @@ Coming later: `brain/planner`, `control`, `traffic`, `profiles`, `training/` and
 
 **Version 0.4.15 — fast-car meetings, verge tolerance, junction deadlock and route laps (not yet tested in game).** The speed cap for a fast car's meeting is relaxed between a 0.6 and 0.8 m body gap, and the car no longer brakes needlessly for every oncoming car. The full-road-width line is used only when there is enough clear view to return to its own lane. A brush against the verge during an overtake or an evasion no longer stops the car over a few centimetres. A dead end at a junction retries reversing. A shift of the coordinate system keeps the traffic clock so that overtakes continue. Earth routes get an identifier and a lap report (`brain.acceptance.laps`), and lane changes are logged as `maneuver` rows (`brain.acceptance.maneuvers`).
 
-**Version 0.4.21 (alpha, partly tested in game):** a trained pass model (`brain/learn/`, weights in `lua/common/fearless/passnet_weights.lua`) helps decide when to overtake, inside the rules' hard limits; data mode off = drives as learned, data mode on = also experiments. Delete the weights file to drive by the rules alone. Also new: motorway lane choice, closer following, passing with momentum and passing over the near-side shoulder (the last one in the simulation only so far); the full list is in [`CHANGELOG.md`](CHANGELOG.md).
+**Version 0.4.26 (alpha, not yet tested in game):** on gravel and dirt the grip estimate now rises from slides the car recovers from and from clean ABS braking, instead of staying at a cautious start value; the after-drive learning check no longer rejects a better model on a skewed comparison. 0.4.25 added the driving level above 100 % with bend overshoot experiments, near-side passes on a flat grass, gravel or dirt shoulder, and no phantom full stop for a far car just respawned by traffic.
+
+**Version 0.4.23 (alpha, not yet tested in game):** the pass model now learns which side to pass on (oncoming lane or near-side shoulder) and how boldly to start. Learning runs after a drive with `tools/learn_after_drive.sh`; a new model drives only after it has beaten the current one in data mode (champion and challenger), and only the learned file `passnet_weights.lua` goes to the PC automatically (`tools/deploy_learned.sh`). The full list is in [`CHANGELOG.md`](CHANGELOG.md).
+
+**Version 0.4.22 (alpha, not yet tested in game):** passes at motorway speed start early: a pass line's ground check gets more rays the faster the car goes, so it is ready in ~0.3 s instead of 1.5–2 s; the car being passed no longer causes a short needless brake once the own car is beside it.
+
+**Version 0.4.21 (alpha, partly tested in game):** a trained pass model (`brain/learn/`, weights in `lua/common/fearless/passnet_weights.lua`) helps decide when to overtake, inside the rules' hard limits; data mode off = drives as learned, data mode on = also experiments. Delete the weights file to drive by the rules alone. Since 0.4.23 the weights file is retrained and promoted with `tools/learn_after_drive.sh` (champion/challenger). Also new: motorway lane choice, closer following, passing with momentum and passing over the near-side shoulder (the last one in the simulation only so far); the full list is in [`CHANGELOG.md`](CHANGELOG.md).
 
 **Version 0.4.20 (alpha, not yet tested in game):** bends on cambered roads are read on their real height difference (no false braking on a sloped straight); data mode picks its next target ahead of the car; the overtakes report recognises left-hand traffic; bolder passing (a committed pass's return is not aborted by a freshly seen car); narrow meetings are driven past slowly at the road's edge when the oncoming car fits instead of stopping dead; and data mode explores bolder passes and tighter meetings in about one case in five, logged per decision for the neural-network dataset.
 
@@ -421,7 +427,7 @@ Detailed notes for 0.4.14 and earlier: [docs/release-notes.md](docs/release-note
 **Once:**
 
 1. Preparations as in the investigation: SSH to the PC, `tools/local.env`, the development computer's firewall prompt (see [docs/findings.md](docs/findings.md) → "Once: preparations").
-2. Bind the actions: Options → Controls → Gameplay → *Fearless Driver: AI on/off* and *Fearless Driver: menu* → e.g. PS4 controller buttons. Optionally *Fearless Driver: aggression +* and *Fearless Driver: aggression -* (game AI only). The mod does not provide default bindings.
+2. Bind the actions: Options → Controls → Gameplay → *Fearless Driver: AI on/off* and *Fearless Driver: menu* → e.g. PS4 controller buttons. Optionally *Fearless Driver: level +* and *Fearless Driver: level -* (the actions keep their old ids, so existing bindings survive). The mod does not provide default bindings.
 3. Brain link address (optional): the file `fearless/config.json` in the game's user folder on the PC (the same folder as `BEAMNG_USER_DIR` in `tools/local.env`; logs go to the same `fearless/` folder). Contents `{"host": "192.168.1.10", "port": 47800}` — the brain computer's IP as numbers, `port` is mandatory. Without the file the link is off and AI driving still works. The file can be created from the development computer with one command in the repo root:
 
    ```bash
@@ -445,8 +451,7 @@ Detailed notes for 0.4.14 and earlier: [docs/release-notes.md](docs/release-note
 |---|---|
 | Start AI / Stop AI | Starts or stops the selected driver (same as the AI on/off button) |
 | Driver: own AI / game AI | Changes the driver starting from the next run |
-| Limit cap − / + (own AI) | A cap on how close to the grip limit the own AI drives (50–100 %, step 10 %, default 100 %) |
-| Aggression − / + (game AI) | The game AI's aggressiveness (0.3–1.0, step 0.1, default 0.6) |
+| Level − / + (both drivers) | The driving level (30–150 %, step 10 %, default 100 %): above 100 % the own AI experiments in passes and meetings (share and sight scales by level; 110 % = the old data mode's experiments); the game AI's aggressiveness follows (0.3–1.0) |
 | Driving line: shown / hidden | Draws the route the AI follows and the point where it intends to stop |
 | Line choice: full road / road centre (own AI) | The own AI straightens bends across the full road width (default) or drives the road centre line as in 0.3.5. From the next run |
 | Obstacle detection: on / off | Obstacle detection from the next run (default on) |
@@ -458,7 +463,7 @@ Detailed notes for 0.4.14 and earlier: [docs/release-notes.md](docs/release-note
 Settings persist across game sessions in the file `fearless/settings.json` (the same user folder as `config.json`). Learned profiles are saved in the files `fearless/profiles/<car model>/<hash>.json` in the same user folder (hash = the car's configuration; all part and tuning changes, including tyre pressures, make a new profile).
 
 **Limitations (0.3.6):**
-- **Grip learning:** the limit is first computed from the game's friction estimate (at most 70 %) and rises toward a hundred and beyond only as the car actually holds; the limit cap (menu) is the upper bound. Passive learning needs bends, braking and acceleration where the limit constrains: on a gentle route the limit does not learn and does not rise over time (the log states the reason). The limit search is bold (10 % steps, only in slow bends below about 180 km/h), so several slides may occur; after a slide the limit falls immediately and the search pauses.
+- **Grip learning:** the limit is first computed from the game's friction estimate (at most 70 %) and rises toward a hundred and beyond only as the car actually holds; the driving level (menu) now replaces the old limit cap. Passive learning needs bends, braking and acceleration where the limit constrains: on a gentle route the limit does not learn and does not rise over time (the log states the reason). The limit search is bold (10 % steps, only in slow bends below about 180 km/h), so several slides may occur; after a slide the limit falls immediately and the search pauses.
 - **A wrongly learned limit** can lead to leaving the road. Mitigation: a slide and an early abort cut the estimate immediately, traction control and counter-steering remain, and the cap and *Forget this car's learning* are available. Damage freezes learning: a damaged car is not learned from, and the estimates it lowered are not saved.
 - **Changing surface** (e.g. from asphalt to sand): learning is per surface, and the limit changes only when the wheels are on the new surface. The material is not seen in advance, so when coming onto a slippery surface the speed is at first still according to the previous surface; the stopping guarantee is conditional on the surface as before.
 - Ctrl+R (run reset) loses the latest at most 30 s of learning, because the profile is saved every 30 s and at the end of a run.
@@ -472,7 +477,7 @@ Settings persist across game sessions in the file `fearless/settings.json` (the 
 - **Limit search on the full-road line** narrows the outer edge of the bend by 0.65 m for the duration of the search, so during the search the line is slightly narrower.
 - **Thin margin:** the counter-steer test (the rear steps out in a bend) passes narrowly on the fake car (slip angle about 18°); the behaviour of a rear-wheel-drive car is verified in a game test.
 - The game AI does not avoid other cars but stops for an obstacle. The own AI drives in traffic from 0.4.0 onward (see *Traffic (0.4.0)* below); profiling still refuses if traffic is on (*"traffic is on - profiling not started"*).
-- Changing the driver, obstacle detection, obstacle evasion and the line choice (*Line choice*) takes effect from the next run. The limit cap, aggression and driving line change immediately.
+- Changing the driver, obstacle detection, obstacle evasion and the line choice (*Line choice*) takes effect from the next run. The level and the driving line change immediately. Data mode is now only auto recovery (restart, repair, new destinations); the experiments come from the level.
 - Obstacle detection sees at most 1.5 km ahead. With obstacle detection on, the own AI drives at most at the speed at which it has time to confirm an obstacle and stop with an emergency brake. At most 200 rays are fired per frame, so the reach, and thus the top speed, depends on the frame rate: on asphalt 24 / 50 / 60 fps → about 80 / 118 / 129 m/s (about 290 / 425 / 465 km/h); less on gravel. A sustained fps drop lowers the speed in about a second, a single hitch does not. An obstacle is stopped for calmly when it fits, otherwise braking is as hard as needed (on asphalt at most about 0.8 g). A car without ABS or with weak brakes may brake more weakly than planned (part 3 of profiling measures the real braking). The car knows only the surface under it: if the road becomes more slippery (e.g. from asphalt to gravel) between the car and the obstacle, the hard stop may fall short.
 - The game AI has no speed cap; if it drives faster than the radar reach, it may detect an obstacle too late (if its own stop brakes at about 0.8 g, at lower speeds it has time).
 - If the obstacle scan fails during a run, the own AI stops in a controlled way (*"Fearless Driver: obstacle scan failed, stopping"*), because speed is sized on the radar. The game AI continues.

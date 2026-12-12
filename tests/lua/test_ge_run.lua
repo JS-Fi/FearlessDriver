@@ -692,47 +692,47 @@ end)
 
 -- 10. Aggression ---------------------------------------------------------------
 
-T.test("aggression: default 0.6, steps of 0.1 rounded, limits 0.3 and 1.0", function()
+T.test("level (q103): default 100 % = aggression 0.6, steps of 10 %, limits 30 % and 150 %; the aggression ids change it", function()
   local game = newGame()
   local M = main(game)
+  local function lvl() return M.getSettings().level end
   local function agg() return M.getState().aggression end
-  T.eq(agg(), 0.6, "default")
-  local up = {0.7, 0.8, 0.9, 1.0, 1.0, 1.0}
-  for i, want in ipairs(up) do
+  T.eq(lvl(), 100, "default")
+  T.eq(agg(), 0.6, "aggression 0.6 at 100 %")
+  for i, want in ipairs({110, 120, 130, 140, 150, 150}) do
     M.aggressionUp()
-    T.eq(agg(), want, "after up #" .. i)
+    T.eq(lvl(), want, "after up #" .. i)
   end
-  local down = {0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0.3, 0.3}
-  for i, want in ipairs(down) do
-    M.aggressionDown()
-    T.eq(agg(), want, "after down #" .. i)
-  end
-  for _ = 1, 4 do M.aggressionUp() end
-  T.eq(agg(), 0.7, "0.3 + 4 x 0.1 is exactly 0.7")
+  T.eq(agg(), 1.0, "150 % = aggression 1.0")
+  for i = 1, 12 do M.aggressionDown() end
+  T.eq(lvl(), 30, "down to 30 %")
+  T.eq(agg(), 0.3, "30 % = aggression 0.3")
+  M.levelDown()
+  T.eq(lvl(), 30, "held at 30 %")
+  for _ = 1, 4 do M.levelUp() end
+  T.eq(lvl(), 70, "30 + 4 x 10")
   T.eq(#sentCmds(game, "setAggression"), 0, "no setAggression in manual")
+  T.eq(#sentCmds(game, "setLevel"), 0, "no setLevel in manual")
 end)
 
-T.test("start uses the current aggression; up while driving sends setAggression 0.7, notice 'aggression 0.7'", function()
+T.test("level (q103): the game AI starts with the level's aggression and follows a change while driving", function()
   local game = newGame()
   local M = main(game)
-  M.aggressionUp() M.aggressionDown() -- back to 0.6
-  M.aggressionDown()                  -- 0.5
+  M.setLevel(30, true)
   startDriving(game)
   local dup = game.aiLog.driveUsingPath[#game.aiLog.driveUsingPath]
-  T.eq(dup.arg.aggression, 0.5, "driveUsingPath gets the current aggression")
-  M.aggressionUp() M.aggressionUp() -- 0.7
+  T.eq(dup.arg.aggression, 0.3, "driveUsingPath gets the level's aggression")
   local id = runId(game)
   local n0, s0 = #game.sent, #game.screen
-  M.aggressionDown() M.aggressionUp() -- 0.6 then 0.7
+  M.levelUp() M.levelUp() M.levelUp() -- 60 %
   local sa = sentFor(game, "setAggression", id, n0 + 1)
-  T.eq(#sa, 2, "setAggression sent for each change while driving")
-  T.eq(numArg(sa[2].code, "setAggression"), 0.7, "setAggression value")
-  T.ok(not sa[2].code:find("0.70000", 1, true) and not sa[2].code:find("0.69999", 1, true),
-    "the value is rounded in the command: " .. sa[2].code)
-  T.ok(screenHas(game, "aggression 0.7", s0), "notice 'aggression 0.7'; " .. trail(game))
+  T.eq(#sa, 3, "setAggression sent for each change while driving")
+  T.eq(numArg(sa[3].code, "setAggression"), 0.43, "setAggression value of 60 %")
+  T.ok(screenHas(game, "level 60%", s0), "notice 'level 60%'; " .. trail(game))
   S.steps(game, 2)
   local log = game.aiLog.setAggression or {}
-  T.eq(log[#log] and log[#log].value, 0.7, "the car's AI got exactly 0.7")
+  T.eq(log[#log] and log[#log].value, 0.43, "the car's AI got exactly 0.43")
+  T.eq(#sentCmds(game, "setLevel"), 0, "a game AI run gets no setLevel")
 end)
 
 -- 11. getState -------------------------------------------------------------------

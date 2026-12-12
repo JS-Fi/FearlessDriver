@@ -6,14 +6,14 @@ import hashlib
 import math
 import re
 from collections import Counter
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from itertools import groupby
 from typing import Any
 
 from brain.acceptance.overtakes import DAMAGE_JUMP
 from brain.dataset.schema import PASS_ABILITIES
 
-from .features import MODEL_FEATURES, Scaling, derive, number, raw_input
+from .features import MODEL_FEATURES, Scaling, derive, number, raw_input, row_input
 from .model import HEADS, Example, Head, Model, Verdict, fit_head, log_wait, prediction, sigmoid
 
 Row = dict[str, Any]
@@ -21,6 +21,8 @@ Episode = tuple[Any, Any, Any]
 FAILED = {"abort", "back"}
 FOLDS = 5
 MIN_V2 = 150
+MIN_OPT = 40  # draw encounters per opening-1 value before a candidate becomes mfv 3
+OPENING_1 = ("k 0.8", "k 0.6", "side flip")
 REJOIN_S = 10.0  # s: a new decision about the same lead this soon after the last one is the same wait
 
 
@@ -66,7 +68,8 @@ def wait_ends(rows: list[Row]) -> dict[Episode, float]:
     """When the wait behind each AI episode's lead really ended (GE time).
 
     A pass given up does not end the wait: the episodes about one lead are chained until its pass is done (the
-    wait ends when that pass starts) or the lead is gone. Any other chain's end is unknown.
+    wait ends when that pass starts) or the lead is gone. Any other chain's end is unknown. A chain does not cross
+    a change of the driving level (rows with a ``level``): the wait of one level never ends at another's start.
     """
     starts: dict[Episode, float] = {}
     first: dict[Episode, tuple[float, Row]] = {}
@@ -79,7 +82,9 @@ def wait_ends(rows: list[Row]) -> dict[Episode, float]:
                 first[key] = (t, row)
     leads: dict[tuple, list[tuple[float, float | None, Any, Episode]]] = {}
     for key, (t, row) in first.items():
-        lead = (row.get("file"), row.get("run_id"), row.get("tgt"), row.get("gen"))
+        # (q103) the level is part of the chain: a wait row's end never comes from a start under another level
+        # (rows of an old log have none: one chain as before)
+        lead = (row.get("file"), row.get("run_id"), row.get("tgt"), row.get("gen"), row.get("level"))
         leads.setdefault(lead, []).append((t, number(row.get("t_out")), row.get("res"), key))
     ends: dict[Episode, float] = {}
     for episodes in leads.values():
@@ -158,6 +163,7 @@ class Training:
     stats: dict[str, HeadStats]
     verdicts: dict[int, Verdict]
     targets: list[dict[str, float]]
+    openings: dict[str, int] = field(default_factory=dict)  # draw encounters per opening-1 value (the mfv 3 switch)
 
 
 def _loss(name: str, target: float, raw: float) -> float:
@@ -185,20 +191,50 @@ def _auc(scores: list[tuple[float, float, float]]) -> float | None:
 
 
 def mean_shift(head: Head, examples: list[Example]) -> float:
-    """What to add to a wait head's raw value so that exp(raw) is the mean of 1 + s, not its median.
-
-    The head is fitted on log(1 + s); without this a few long waits would count for nothing (Duan's smearing).
-    """
+    """Duan's smearing adjustment for back-transforming a fitted log(1 + seconds) prediction."""
     total = math.fsum(weight for _, _, weight in examples)
     if not total:
         return 0.0
     return math.log(math.fsum(w * math.exp(y - log_wait(head.raw(z))) for z, y, w in examples) / total)
 
 
+def opening_counts(rows: list[Row]) -> dict[str, int]:
+    """Opening 1's draw encounters per value: k 0.8, k 0.6 and the side flip (near or far), void draws not counted.
+
+    The k values count only on rows of the k knob's draw on the far side (opt.knob "k", opt.side "far"): a k that
+    another knob's row carries along is not an encounter of this opening.
+
+    An encounter is a lead (file, run, target, generation); it counts once for each value its draw rows show.
+    """
+    seen: dict[str, set[tuple]] = {name: set() for name in OPENING_1}
+    for row in rows:
+        opt = row.get("opt")
+        if row.get("source") != "ai_pass" or not isinstance(opt, dict) or opt.get("src") != "draw" \
+                or opt.get("void") is True:
+            continue
+        # (q103) the level is part of the chain: a wait row's end never comes from a start under another level
+        # (rows of an old log have none: one chain as before)
+        lead = (row.get("file"), row.get("run_id"), row.get("tgt"), row.get("gen"), row.get("level"))
+        if opt.get("knob") == "side":
+            seen["side flip"].add(lead)
+        elif opt.get("knob") == "k" and opt.get("side") == "far" and opt.get("k") in (0.8, 0.6) \
+                and not isinstance(opt.get("k"), bool):
+            seen[f"k {opt['k']}"].add(lead)
+    return {name: len(leads) for name, leads in seen.items()}
+
+
 def train(rows: list[Row], mfv: int | None = None) -> Training:
+    """Fit the heads. mfv None picks the version: 3 once every opening-1 value has MIN_OPT draw encounters, else the
+    older choice (2 with MIN_V2 usable v2 starts, else 1)."""
     targets = labels(rows)
-    features = {i: f for i, row in enumerate(rows)
-                if (f := derive(raw_input(row.get("x"), row.get("fv", 1)), 2)) is not None}
+    openings = opening_counts(rows)
+    if mfv is None and all(count >= MIN_OPT for count in openings.values()):
+        mfv = 3
+    if mfv == 3:
+        features = {i: f for i, row in enumerate(rows) if (f := derive(row_input(row, 3), 3)) is not None}
+    else:
+        features = {i: f for i, row in enumerate(rows)
+                    if (f := derive(raw_input(row.get("x"), row.get("fv", 1)), 2)) is not None}
     episodes = {i: episode(rows[i], i) for i in features}
     if mfv is None:
         usable = {episodes[i] for i, f in features.items()
@@ -240,31 +276,47 @@ def train(rows: list[Row], mfv: int | None = None) -> Training:
             return [(scaled[fold][i], y[i], weights[name][i]) for i in indices if folds_by_row[i] != fold]
 
         scores = {kind: {} for kind in kinds}
-        shifts = {kind: {} for kind in kinds}
+        shifted_scores = {kind: {} for kind in kinds} if name == "wait" else {}
         for fold in fold_ids:
             fit = examples(fold)
             held = [i for i in features if folds_by_row[i] == fold]
             for kind in kinds:
                 head = fit_head(name, kind, fit, mfv=mfv)
-                shifts[kind][fold] = mean_shift(head, fit) if name == "wait" else 0.0
                 scores[kind].update((i, head.raw(scaled[fold][i])) for i in held)
+                if name == "wait":
+                    shifted = replace(head, b=head.b + mean_shift(head, fit))
+                    shifted_scores[kind].update((i, shifted.raw(scaled[fold][i])) for i in held)
         denom = sum(weights[name].values())
-        losses = {kind: math.fsum(weights[name][i] * _loss(name, y[i], guesses[i]) for i in indices) / denom
-                  for kind, guesses in scores.items()} if fold_ids and denom else {}
+
+        def cv_loss(guesses: dict[int, float]) -> float:
+            return math.fsum(weights[name][i] * _loss(name, y[i], guesses[i]) for i in indices) / denom
+
+        losses = {kind: cv_loss(guesses) for kind, guesses in scores.items()} if fold_ids and denom else {}
+        # Choose each kind's shift on its out-of-fold predictions before comparing the kinds.
+        keep_shift = set()
+        for kind in losses:
+            if kind not in shifted_scores:
+                continue
+            shifted_loss = cv_loss(shifted_scores[kind])
+            if shifted_loss < losses[kind]:
+                keep_shift.add(kind)
+                scores[kind] = shifted_scores[kind]
+                losses[kind] = shifted_loss
         chosen = "const"
         if "lin" in losses and losses["lin"] < losses["const"] and losses["lin"] <= 0.99 * losses["const"]:
             chosen = "lin"
             if "mlp" in losses and losses["mlp"] < losses["lin"] and losses["mlp"] <= 0.99 * losses["lin"]:
                 chosen = "mlp"
         heads[name] = fit_head(name, chosen, examples(None), mfv=mfv)
-        if name == "wait":
+        if chosen in keep_shift:
             heads[name] = replace(heads[name], b=heads[name].b + mean_shift(heads[name], examples(None)))
         scores_chosen = scores[chosen]
         for i, raw in scores_chosen.items():
-            oof[i][name] = prediction(name, raw + shifts[chosen][folds_by_row[i]])
+            oof[i][name] = prediction(name, raw)
         auc = None
         if positives is not None and fold_ids:
             auc = _auc([(prediction(name, scores_chosen[i]), y[i], weights[name][i]) for i in indices])
         stats[name] = HeadStats(len(indices), positives, len({sessions[i] for i in indices}), chosen,
                                 losses.get(chosen), losses.get("const"), auc)
-    return Training(Model(scalings[None], heads, mfv), stats, {i: Verdict(**values) for i, values in oof.items()}, targets)
+    verdicts = {i: Verdict(**values) for i, values in oof.items()}
+    return Training(Model(scalings[None], heads, mfv), stats, verdicts, targets, openings)

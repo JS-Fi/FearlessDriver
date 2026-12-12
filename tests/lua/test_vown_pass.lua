@@ -601,6 +601,40 @@ local function rebuildBy(D)
   return r, seen
 end
 
+-- (q131 review F1) A fresh plan of another mode (an oncoming plan, a lanes plan at a 2+1 stretch) is never the same
+-- pass, rolled window or not: refused "rebuild".
+T.test("vown pass: the acceptance's fresh plan of another mode -> refused rebuild", function()
+  local seen = 0
+  local r = run({segments = {{len = 1500}}, speed = 20, maxS = 12,
+    cars = function(_, line) return {laneCar(601, line, 80, 15)} end,
+    onFrame = function(game, st, rr)
+      holdPrepWindow(game, st)
+      if rr.wrapped or not st then return end
+      rr.wrapped = true
+      local V = vown(game).debugVeh()
+      local PS, accept0 = V.PS, V.passAccept
+      local plan0, inAcc = PS.plan, false
+      V.passAccept = function(...)
+        inAcc = true
+        local ok, a, b = pcall(accept0, ...)
+        inAcc = false
+        if not ok then error(a) end
+        return a, b
+      end
+      PS.plan = function(...)
+        local p, why, info = plan0(...)
+        if inAcc and p then
+          p.mode = "lanes"
+          seen = seen + 1
+        end
+        return p, why, info
+      end
+    end})
+  T.ok(seen >= 1, "the acceptance re-planned")
+  T.ok(#passes(r.game, r.ev0, "skip", "rebuild") >= 1, "refused rebuild: " .. trail(r.game))
+  T.eq(r.p0, nil, "no pass started on a plan of another mode")
+end)
+
 T.test("vown pass: the acceptance's fresh plan 1 m beyond the probe's back -> accepted", function()
   local r, seen = rebuildBy(1)
   T.ok(r.p0 ~= nil, "a pass started")
@@ -4923,7 +4957,7 @@ end
 -- (it has gone by before the own car arrives). Returns r with the gap and speed where the speed first falls 0.5 m/s below
 -- its peak (the lift), the gap and surplus at the pass's start, the least speed and the seconds from the first frame until
 -- the own rear is past the lead (the lift's cost: the most the speed fell under its peak before that).
-local function runUp(v0, vL, dist, onc)
+local function runUp(v0, vL, dist, onc, lim)
   local r
   r = run({segments = {{len = 6000}}, speed = v0, maxS = 70,
     cars = function(g, line, back, L)
@@ -4950,9 +4984,23 @@ local function runUp(v0, vL, dist, onc)
     l and string.format("at %.0f m, %.1f m/s", l.gap, l.v) or "none", r.gap0 or -1, (r.vStart or -1) - vL, r.drop or -1, r.vPeak,
     r.tPast or -1, #passes(r.game, r.ev0, "abort"), r.metGap and string.format(", met at gap %.0f", r.metGap) or ""))
   T.eq(r.hit, nil, "no contact")
-  T.ok((r.drop or 99) <= 2.3, string.format("the lift costs %.1f m/s", r.drop or -1))
-  T.eq(#guardEvents(r.game, "brake", r.ev0), 0, "no guard braking")
+  T.ok((r.drop or 99) <= (lim and lim.drop or 2.3), string.format("the lift costs %.1f m/s", r.drop or -1))
+  if lim then
+    T.ok((r.gap0 or 0) >= lim.gap0, string.format("the pass started %.1f m behind", r.gap0 or -1))
+  else
+    T.eq(#guardEvents(r.game, "brake", r.ev0), 0, "no guard braking")
+  end
   return r
+end
+
+-- (q129, the 11.12. game crash) A slow car appears 200 m ahead of a car at motorway speed (the game moved it there):
+-- the pass line's ground probe ends in ~0.3 s (vobstacle probeBudget), the pass starts far behind it. Before, the
+-- probe took ~2 s: at 80 m/s the car braked 49 m/s and started 32 m behind; at 60 m/s 24 m/s and 69 m. Now ~23 and
+-- ~13 m/s: the guard still brakes while the own body is not yet beside the passed car (its full envelope then).
+for _, case in ipairs({{80, 21, {drop = 28, gap0 = 120}}, {60, 21, {drop = 18, gap0 = 100}}}) do
+  T.test("vown pass: q129 " .. case[1] .. " m/s onto a " .. case[2] .. " m/s car 200 m ahead -> the pass starts early", function()
+    runUp(case[1], case[2], 200, nil, case[3])
+  end)
 end
 
 for _, case in ipairs({{31, 13, 300, 585}, {25, 17, 300, 755}, {36, 20, 300, 670}}) do

@@ -136,6 +136,20 @@ G.CREDIT_BETA_DEG = 12
 G.CREDIT_LINE = 0.5      -- m
 G.CREDIT_CS = 0.9        -- the countersteer weight (plan.slide)
 G.CREDIT_TCS_MIN = 0.3   -- the traction control coefficient
+-- Evidence above the plan (q138, gravel night 11-12.12.: the lateral est sat at
+-- the 0.57 prior for 15 min while the car held 5.6-9 m/s^2 and slid at 6-12,
+-- the plan using 35-40 % of the grip; and 67 ABS activations in one run each
+-- cut the brake est by 20 % though the tyres gave 5-8 m/s^2 against a plan of
+-- 2-2.8). The plan stays under est, so a steady period never exceeds it: the
+-- sustained acceleration at a controlled slide's onset or the deceleration
+-- from a clean ABS episode on loose ground above est * mu * g is what the tyres
+-- gave, and raises est (never ok: nothing was held steadily) to
+-- EVIDENCE_SHARE of it, at most EVIDENCE_STEP of est per observation, K_MAX
+-- at most. It works on a bin without data (the cold start: a bin at the prior
+-- that no steady period ever reaches), which then holds its own est. Cut as
+-- before by every real loss (slide_lost, cost, yaw, a lock without ABS).
+G.EVIDENCE_SHARE = 0.9
+G.EVIDENCE_STEP = 0.2
 G.DIRS = {"lat", "brake", "accel"}
 G.NBINS = #L.SPEED_BINS + 1
 -- bin fields
@@ -527,6 +541,15 @@ end
 local function timeOf(ctx) return num(ctx.t) and ctx.t or 0 end
 local function clockOf(ctx) return num(ctx.clock) and ctx.clock or timeOf(ctx) end
 
+-- The est the evidence of a measured acceleration a0 (m/s^2) allows over the
+-- current est on a surface of mu * g = g, or nil when it does not exceed est:
+-- max(est, min(est * (1 + EVIDENCE_STEP), EVIDENCE_SHARE * a0 / g, K_MAX)).
+function G.evidenceUp(est, a0, g)
+  if not (num(est) and num(a0) and num(g) and a0 > 0 and g > 0) then return nil end
+  local up = min(G.K_MAX, est * (1 + G.EVIDENCE_STEP), G.EVIDENCE_SHARE * a0 / g)
+  return up > est and up or nil
+end
+
 -- Applies one observation (fearless/learn's steady / loss / probe_abort, or a
 -- profiling move's limit / floor from src "profile" only, v0.3.7 plan 3.5;
 -- `kind` or the learn_obs message's `what`) to the profile in place. ctx =
@@ -682,6 +705,20 @@ function G.apply(profile, o, ctx)
     if dir == "brake" and o.why == "abs" and L.absLow(o.a0, o.aPlan) then
       return out, "abs_low"
     end
+    -- an ABS activation of a car with ABS (learn's sys, q138) is what the
+    -- tyres gave, not a loss: no cut, the measured deceleration raises est
+    -- when it is above it (a damaged car's frozen profile learns nothing)
+    if dir == "brake" and src == "own" and o.why == "abs" and o.sys == true and L.surfaceClass(surf) == "loose" then
+      if ctx.frozen then return out end
+      b = binFor(profile, surf, dir, bin)
+      local up = G.evidenceUp(b[EST], o.a0, g)
+      if not up then return out, "abs_ok" end
+      why = "abs_evidence"
+      set("est", EST, up)
+      bump(b, N_OWN)
+      if #out > 0 then count(profile, src) end
+      return out
+    end
     why = "loss"
     -- a counted lateral loss (not path_low / line_low above): the bin's slide
     -- credit waits CREDIT_QUIET_S from here (0.4.7)
@@ -752,10 +789,28 @@ function G.apply(profile, o, ctx)
     if run and pre then run.pre[key] = false end
   elseif kind == "slide_credit" then
     local block = G.creditBlock(profile, o, ctx, run, key, g)
-    if block then return out, "credit_" .. block end
-    why = "slide_credit"
+    -- sustained acceleration at the onset raises est (q138): also on a bin
+    -- without data or with c at its credit cap, not for a slide born in a bend
+    -- overshoot's window (o.noRaise, fearless_vlearn)
+    local r = type(o.gate) == "table" and o.gate or o
+    local rise
+    if not o.noRaise and num(r.aEvidence) and not G.creditBlock(profile, o, ctx, run, key, g, true) then
+      local gg = num(r.mu) and r.mu > 0 and r.mu * L.GRAVITY or g
+      local bins = dirBins(profile, surf, dir)
+      local b0 = bins and bins[bin]
+      rise = G.evidenceUp(G.hasData(b0) and b0[EST] or effective(bins)[bin], r.aEvidence, gg)
+    end
+    if block and not rise then return out, "credit_" .. block end
     b = binFor(profile, surf, dir, bin)
-    set("c", C, min(G.CREDIT_C_MAX, b[C] + G.C_SLIDE))
+    if not block then
+      why = "slide_credit"
+      set("c", C, min(G.CREDIT_C_MAX, b[C] + G.C_SLIDE))
+    end
+    if rise then
+      why = "slide_evidence"
+      set("est", EST, rise)
+      bump(b, N_OWN)
+    end
     run.creditBend = o.bend
   elseif kind == "probe_abort" then
     -- the early signs of a search going too far (learn): est back to pre, a
@@ -776,7 +831,7 @@ end
 -- Why a slide credit's candidate (fearless/learn's kind "slide_credit") gives
 -- no credit (nil: it does; 0.4.7, the gates above). key: its lateral bin's
 -- probe key, g = mu * g.
-function G.creditBlock(profile, o, ctx, run, key, g)
+function G.creditBlock(profile, o, ctx, run, key, g, forEst)
   if o.src ~= "own" then return "src" end
   if o.dir ~= "lat" or L.surfaceClass(o.surf) ~= "loose" then return "surface" end
   if o.mixed then return "mixed" end
@@ -785,8 +840,9 @@ function G.creditBlock(profile, o, ctx, run, key, g)
   if not run then return "run" end
   -- the raw values (learn's gate; the log's are rounded), else the fields
   local r = type(o.gate) == "table" and o.gate or o
-  if o.ctl ~= "ok" or not num(r.v_loss) or r.v_loss > L.SLIDE_COST then return "cost" end
-  if not num(r.lim_share) or r.lim_share < L.AT_LIMIT_SHARE then return "limit" end
+  if o.ctl ~= "ok" or (num(r.v_loss) and r.v_loss > L.SLIDE_COST)
+    or (not forEst and not num(r.v_loss)) then return "cost" end
+  if not forEst and (not num(r.lim_share) or r.lim_share < L.AT_LIMIT_SHARE) then return "limit" end
   -- the line's demand against the raw friction (the re-review: 1.00049 logged 1.000 let a lower one pass)
   if num(r.mu) and r.mu > 0 then g = r.mu * L.GRAVITY end
   if not num(r.aPath) or r.aPath < G.LINE_MIN_K * g then return "path" end
@@ -797,8 +853,11 @@ function G.creditBlock(profile, o, ctx, run, key, g)
   if o.air then return "air" end
   local bins = dirBins(profile, o.surf, "lat")
   local b = bins and bins[o.bin]
-  if not (G.hasData(b) and (b[N_OWN] > 0 or b[OK] > 0)) then return "empty" end
-  if b[C] >= G.CREDIT_C_MAX - 1e-9 then return "cap" end
+  -- the est's raise (forEst, q138) needs neither the bin's own evidence nor room in c
+  if not forEst then
+    if not (G.hasData(b) and (b[N_OWN] > 0 or b[OK] > 0)) then return "empty" end
+    if b[C] >= G.CREDIT_C_MAX - 1e-9 then return "cap" end
+  end
   if o.bend == nil or run.creditBend == o.bend then return "bend" end
   local bad = G.quiet[quietKey(profile, o.surf, o.bin)]
   if bad and clockOf(ctx) - bad < G.CREDIT_QUIET_S then return "recent" end

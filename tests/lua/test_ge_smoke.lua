@@ -116,7 +116,7 @@ T.test("GE smoke: the log is valid JSONL with a header, samples and events", fun
   for line in game.files[files[1]]:gmatch("[^\n]+") do lines[#lines + 1] = json.decode(line) end
   T.eq(lines[1].type, "header", "header first")
   T.eq(lines[1].schema, 1, "schema")
-  T.eq(lines[1].mod_version, "0.4.21", "mod version")
+  T.eq(lines[1].mod_version, "0.4.26", "mod version")
   T.eq(lines[1].veh_id, W.VEH_ID, "header vehicle")
   for i = 2, #lines do
     local r = lines[i]

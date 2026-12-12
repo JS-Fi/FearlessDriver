@@ -37,6 +37,9 @@ M.SECTION = 2.5
 M.HW_MAX = 6
 -- groundmodel names the stats keep
 M.GM_NAMES = 3
+-- (q136) groundmodels a flat shoulder beside the road may be of: loose ground whose lateral grip the pass planner
+-- takes from the surface (fearless/shoulder kind "level"); never mud, sand, rock, ice or snow, nor an unknown one
+M.SHOULDER_GM = {GRASS = true, GRASS2 = true, DIRT = true, DIRT_DUSTY = true, GRAVEL = true}
 
 local carriageway -- (below)
 
@@ -108,27 +111,77 @@ end
 -- lateral of the unbroken run (lookups every STEP from h0, and at cap).
 -- Also the centre's groundmodel (nil: no terrain or unknown) and whether
 -- the centre is on the terrain, and per side whether the run reached cap
--- (the surface goes on). st.lookups counts the groundmodel lookups.
+-- the surface goes on). st.lookups counts the groundmodel lookups.
+-- (q136) Also per side the last lateral of the shoulder run (sl, sr): the unbroken run outward from h0 where each
+-- lookup is the centre's own groundmodel or a SHOULDER_GM one (>= the own run's), at most to cap. The lookups after
+-- the own run's end are the shoulder's alone (st.slookups, M.BUDGET_SHOULDER): the own run's lookups, and so its
+-- extents, are exactly those of a window without the shoulder; when the shoulder budget is spent the run stops
+-- (st.scut: the section's shoulder is a lower bound; the ninth result says which sides were cut, resumeShoulder
+-- continues them later, the own run's part is cached as measured).
 local function section(x, y, z, rx, ry, h0, cap, materialAt, onTerrain, st)
   local gm = materialAt(x, y, z)
   st.lookups = st.lookups + 1
   if not gm then return -1, -1, nil, false end
   if not onTerrain(x, y, z, true) then return -1, -1, gm, false end
   local out = {}
+  local sh, cut = {}, nil
   for s = -1, 1, 2 do
-    local e, d = -1, h0
+    local e, x2, d, own = -1, -1, h0, true
     while true do
+      if not own and st.slookups >= st.sbudget then
+        st.scut = true
+        cut = cut or {}
+        cut[s] = true
+        break
+      end
       local px, py = x + s * d * rx, y + s * d * ry
       local g = materialAt(px, py, z)
-      st.lookups = st.lookups + 1
-      if not g or g ~= gm or not onTerrain(px, py, z, false) then break end
-      e = d
+      if own then st.lookups = st.lookups + 1 else st.slookups = st.slookups + 1 end
+      if not g or not onTerrain(px, py, z, false) then break end
+      if own and g == gm then e = d else own = false end
+      if not (g == gm or M.SHOULDER_GM[g]) then break end
+      x2 = d
       if d >= cap then break end
       d = min(d + M.STEP, cap)
     end
-    out[s] = e
+    out[s], sh[s] = e, x2
   end
-  return out[-1], out[1], gm, true, out[-1] >= cap, out[1] >= cap
+  return out[-1], out[1], gm, true, out[-1] >= cap, out[1] >= cap, sh[-1], sh[1], cut
+end
+
+-- (q136) The shoulder runs a spent shoulder budget cut (sec: {x, y, z, gm, sl, sr, cutL, cutR}, the section's place,
+-- its centre's groundmodel, the shoulder extents so far and the cut sides) go on from their last lateral, in the same
+-- unbroken-run rule as section's after the own run: only the shoulder's lookups (st.slookups), never the own run's.
+-- Returns whether a side is still cut.
+local function resumeSide(sec, s, rx, ry, cap, materialAt, onTerrain, st)
+  local key = s < 0 and "sl" or "sr"
+  local x2 = sec[key]
+  local d = min(x2 + M.STEP, cap)
+  while x2 < cap do
+    if st.slookups >= st.sbudget then return true end
+    local px, py = sec.x + s * d * rx, sec.y + s * d * ry
+    local g = materialAt(px, py, sec.z)
+    st.slookups = st.slookups + 1
+    if not g or not onTerrain(px, py, sec.z, false) then break end
+    if not (g == sec.gm or M.SHOULDER_GM[g]) then break end
+    x2 = d
+    d = min(d + M.STEP, cap)
+  end
+  sec[key] = x2
+  return false
+end
+
+local function resumeShoulder(res, rx, ry, cap, materialAt, onTerrain, st)
+  local sl, sr, left = huge, huge, false
+  for _, sec in ipairs(res.secs) do
+    if sec.cutL then sec.cutL = resumeSide(sec, -1, rx, ry, cap, materialAt, onTerrain, st) end
+    if sec.cutR then sec.cutR = resumeSide(sec, 1, rx, ry, cap, materialAt, onTerrain, st) end
+    left = left or sec.cutL or sec.cutR
+    sl, sr = min(sl, sec.sl), min(sr, sec.sr)
+  end
+  res.sl, res.sr = sl, sr
+  if not left then res.secs = nil end
+  return left
 end
 
 -- m along the window from its start that gets extents: beyond the car's
@@ -151,6 +204,8 @@ end
 -- groundmodel lookups a window at most (newKeys cost them; the points past
 -- the cut get none this window and are measured in the next ones)
 M.BUDGET = 3000
+-- (q136) the shoulder's own lookups a window at most (beyond the own run's: section); spent, only the shoulder stops
+M.BUDGET_SHOULDER = 3000
 -- the cache's most entries (beyond: dropped whole)
 M.CACHE_MAX = 5000
 
@@ -342,11 +397,12 @@ end
 -- stats {pts, given, on, mesh, gms, sides, beyond, lookups, cached, cut}.
 function M.windowExtents(pts, materialAt, onTerrain, opts)
   opts = opts or {}
-  local st = {pts = 0, given = 0, on = 0, mesh = 0, gms = {}, sides = 0, beyond = 0, lookups = 0, cached = 0, cut = 0}
+  local st = {pts = 0, given = 0, on = 0, mesh = 0, gms = {}, sides = 0, beyond = 0, lookups = 0, cached = 0, cut = 0,
+    slookups = 0, sbudget = opts.budgetShoulder or M.BUDGET_SHOULDER}
   if type(pts) ~= "table" then return 0, st end
   local n = #pts
   st.pts = n
-  for i = 1, n do pts[i].mxL, pts[i].mxR, pts[i].way = nil, nil, nil end
+  for i = 1, n do pts[i].mxL, pts[i].mxR, pts[i].way, pts[i].sxL, pts[i].sxR = nil, nil, nil, nil, nil end
   if type(materialAt) ~= "function" or type(onTerrain) ~= "function" or n < 2 then return 0, st end
   local cache = opts.cache or M.newCache()
   local range, budget = opts.range or M.RANGE, opts.budget or M.BUDGET
@@ -388,6 +444,10 @@ function M.windowExtents(pts, materialAt, onTerrain, opts)
     local c = cache.seg[k]
     if c then
       st.cached = st.cached + 1
+      -- (q136) a section whose shoulder a spent budget cut: the shoulder goes on, the own run's part stands
+      if c.secs then
+        resumeShoulder(c, ty, -tx, max(hw[i] or -huge, hw[i + 1] or -huge) + M.EXT_MAX, materialAt, onTerrain, st)
+      end
       segs[i] = c
       return c
     end
@@ -396,16 +456,24 @@ function M.windowExtents(pts, materialAt, onTerrain, opts)
     local cap = max(hw[i] or -huge, hw[i + 1] or -huge) + M.EXT_MAX
     local m = math.ceil(len / M.SECTION - 1e-9)
     local za, zb = zOf(a), zOf(b)
-    local res = {l = huge, r = huge}
+    local res = {l = huge, r = huge, sl = huge, sr = huge}
+    st.scut = false
+    local secs = {}
     for q = 0, m do
       local f = q / m
-      local l, r, gm, on, fl, fr = section(a.x + f * (b.x - a.x), a.y + f * (b.y - a.y), za + f * (zb - za), ty, -tx, h0, cap,
-        materialAt, onTerrain, st)
+      local sx, sy, sz = a.x + f * (b.x - a.x), a.y + f * (b.y - a.y), za + f * (zb - za)
+      local l, r, gm, on, fl, fr, sl, sr, cut = section(sx, sy, sz, ty, -tx, h0, cap, materialAt, onTerrain, st)
       res.l, res.r = min(res.l, l), min(res.r, r)
+      res.sl, res.sr = min(res.sl, sl or -1), min(res.sr, sr or -1)
+      secs[#secs + 1] = {x = sx, y = sy, z = sz, gm = gm, sl = sl or -1, sr = sr or -1, cutL = cut and cut[-1] or nil,
+        cutR = cut and cut[1] or nil}
       res.fl, res.fr = res.fl or fl, res.fr or fr
       if q == 0 then res.gm0, res.on0 = gm, on end
       if q == m then res.gm1, res.on1 = gm, on end
     end
+    -- (q136) a shoulder cut by its own budget is kept with its cut sections: the own run's part is as measured, the
+    -- next window goes on with the shoulder alone (resumeShoulder)
+    if st.scut then res.secs = secs end
     put(cache, "seg", k, res)
     segs[i] = res
     return res
@@ -421,15 +489,20 @@ function M.windowExtents(pts, materialAt, onTerrain, opts)
     local c = cache.bis[k]
     if c then
       st.cached = st.cached + 1
+      if c.secs then resumeShoulder(c, by / len, -bx / len, hw[i] + M.EXT_MAX, materialAt, onTerrain, st) end
       return c
     end
     if st.lookups >= budget then return false end
     local res = {l = -1, r = -1}
+    st.scut = false
     if len > 1e-6 then
       local p = pts[i]
-      local l, r, _, _, fl, fr = section(p.x, p.y, zOf(p), by / len, -bx / len, hw[i], hw[i] + M.EXT_MAX, materialAt,
-        onTerrain, st)
-      res.l, res.r, res.fl, res.fr = l, r, fl, fr
+      local l, r, gm, _, fl, fr, sl, sr, cut = section(p.x, p.y, zOf(p), by / len, -bx / len, hw[i], hw[i] + M.EXT_MAX,
+        materialAt, onTerrain, st)
+      res.l, res.r, res.fl, res.fr, res.sl, res.sr = l, r, fl, fr, sl or -1, sr or -1
+      if cut then
+        res.secs = {{x = p.x, y = p.y, z = zOf(p), gm = gm, sl = res.sl, sr = res.sr, cutL = cut[-1], cutR = cut[1]}}
+      end
     end
     put(cache, "bis", k, res)
     return res
@@ -457,10 +530,11 @@ function M.windowExtents(pts, materialAt, onTerrain, opts)
       if own then
         if b then note(b.gm0, b.on0) else note(a.gm1, a.on1) end
       end
-      local eL, eR, full = huge, huge, {}
+      local eL, eR, full, sL, sR = huge, huge, {}, huge, huge
       for _, x in ipairs({a or false, b or false, c or false}) do
         if x then
           eL, eR = min(eL, x.l), min(eR, x.r)
+          sL, sR = min(sL, x.sl or x.l), min(sR, x.sr or x.r)
           full[-1], full[1] = full[-1] or x.fl, full[1] or x.fr
         end
       end
@@ -476,10 +550,25 @@ function M.windowExtents(pts, materialAt, onTerrain, opts)
         return h + k * M.STEP
       end
       p.mxL, p.mxR = ext(eL), ext(eR)
+      -- (q136) the shoulder run's extent, at least the own run's (no stats: they are mx's)
+      local function ext2(e, m)
+        if not (finite(e) and e >= h - 1e-9) then return m end
+        local x = h + min(M.N, floor((e - h) / M.STEP + 1e-9)) * M.STEP
+        return m and max(m, x) or x
+      end
+      p.sxL, p.sxR = ext2(sL, p.mxL), ext2(sR, p.mxR)
       if p.mxL or p.mxR then cnt = cnt + 1 end
     end
   end
   if next(way) then carriageway(pts, way, opts, st) end
+  -- (q136) a one-way carriageway's room is its own (carriageway): no shoulder beyond it; st.shoulder: the points
+  -- with a shoulder extent beyond the material's
+  st.shoulder = 0
+  for i = 1, n do
+    local p = pts[i]
+    if p.way then p.sxL, p.sxR = nil, nil end
+    if (p.sxL and p.sxL > (p.mxL or -huge)) or (p.sxR and p.sxR > (p.mxR or -huge)) then st.shoulder = st.shoulder + 1 end
+  end
   return cnt, st
 end
 
@@ -491,7 +580,7 @@ function M.safeExtents(pts, materialAt, onTerrain, opts)
   if okCall then return n, st, nil end
   if type(pts) == "table" then
     for _, p in ipairs(pts) do
-      if type(p) == "table" then p.mxL, p.mxR, p.way = nil, nil, nil end
+      if type(p) == "table" then p.mxL, p.mxR, p.way, p.sxL, p.sxR = nil, nil, nil, nil, nil end
     end
   end
   return 0, {pts = type(pts) == "table" and #pts or 0, err = tostring(n)}, n
@@ -566,6 +655,61 @@ function M.unpack(pts, runs)
         p.mxL = kL >= 0 and p.hw + kL * M.STEP or nil
         p.mxR = kR >= 0 and p.hw + kR * M.STEP or nil
         if way then p.wl, p.wr = p.mxL, p.mxR end
+      end
+      i = i + 1
+    end
+  end
+  return pts
+end
+
+-- (q136) The shoulder extents sxL, sxR as pack's runs (no WAY flag): nil unless some point's shoulder reaches
+-- beyond its material's (smats beside mats: a window without grass or dirt beside the road sends nothing).
+function M.packShoulder(pts)
+  if type(pts) ~= "table" then return nil end
+  local runs, any, lastL, lastR = {}, false, nil, nil
+  for _, p in ipairs(pts) do
+    local kL, kR = stepsOf(p, p.sxL), stepsOf(p, p.sxR)
+    if kL > stepsOf(p, p.mxL) or kR > stepsOf(p, p.mxR) then any = true end
+    if #runs > 0 and kL == lastL and kR == lastR then
+      runs[#runs - 2] = runs[#runs - 2] + 1
+    else
+      runs[#runs + 1], runs[#runs + 2], runs[#runs + 3] = 1, kL, kR
+    end
+    lastL, lastR = kL, kR
+  end
+  return any and runs or nil
+end
+
+-- packShoulder's runs as a Lua literal ("nil" without any)
+function M.literalShoulder(pts)
+  local runs = M.packShoulder(pts)
+  if not runs then return "nil" end
+  local parts = {}
+  for i, v in ipairs(runs) do parts[i] = string.format("%d", v) end
+  return "{" .. table.concat(parts, ",") .. "}"
+end
+
+-- Sets p.sxL, p.sxR on the points pts from packShoulder's runs where the point's width is given (as unpack, no
+-- WAY flag) and returns pts. nil or bad runs set none and return nil (the shoulder is then as today: none).
+function M.unpackShoulder(pts, runs)
+  if type(pts) ~= "table" then return pts end
+  for _, p in ipairs(pts) do if type(p) == "table" then p.sxL, p.sxR = nil, nil end end
+  if type(runs) ~= "table" then return nil end
+  local nr, total = #runs, 0
+  if nr == 0 or nr % 3 ~= 0 then return nil end
+  for r = 1, nr, 3 do
+    if not (int(runs[r], 1, #pts) and int(runs[r + 1], -1, M.N) and int(runs[r + 2], -1, M.N)) then return nil end
+    total = total + runs[r]
+  end
+  if total ~= #pts then return nil end
+  local i = 1
+  for r = 1, nr, 3 do
+    local n, kL, kR = runs[r], runs[r + 1], runs[r + 2]
+    for _ = 1, n do
+      local p = pts[i]
+      if type(p) == "table" and given(p) then
+        p.sxL = kL >= 0 and p.hw + kL * M.STEP or nil
+        p.sxR = kR >= 0 and p.hw + kR * M.STEP or nil
       end
       i = i + 1
     end

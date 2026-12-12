@@ -799,7 +799,7 @@ local function newScan(world)
   function o:getFrontPosition() return vec3(car.x + 2, car.y, 0) end
   function o:getPosition() return vec3(car.x, car.y, 0) end
   function o:getDirectionVector() return vec3(1, 0, 0) end
-  function o:getVelocity() return vec3(0, 0, 0) end
+  function o:getVelocity() return vec3(car.vx or 0, 0, 0) end
   function o:getInitialWidth() return 2 * HALF end
   function o:getInitialLength() return 4.5 end
   function o:castRayStatic(origin, dir, len) return cast(origin, dir, len) end
@@ -970,3 +970,46 @@ T.test("probe: vobstacle ground probe API, budget and statistics", function()
   T.ok(scan.ground_rays_s > 0, "ground rays per second")
   T.eq(scan.probes, 0)
 end)
+
+-- (q129) The ground probe's budget grows with the speed ------------------------
+
+T.test("probe: vobstacle probe budget grows with the speed while a ground probe runs (q129)", function()
+  local M = newScan(R.newWorld())
+  local busy = {evade3 = {state = "probing"}}
+  T.eq(M.probeBudget(nil, busy), 120, "no speed")
+  T.eq(M.probeBudget(10, busy), 120, "slow")
+  T.eq(M.probeBudget(30, busy), 120, "30 m/s")
+  T.eq(M.probeBudget(40, busy), 230, "40 m/s")
+  T.eq(M.probeBudget(60, busy), 450, "60 m/s")
+  T.eq(M.probeBudget(86, busy), 720, "capped")
+  T.eq(M.probeBudget(86, {evade3 = {state = "done"}}), 120, "no ground probe running")
+  T.eq(M.probeBudget(86, {["meet:7:1"] = {state = "probing"}}), 120, "a meeting's probe keeps the base budget")
+  T.eq(M.probeBudget(86, {}), 120, "none at all")
+  T.eq(M.probeBudget(0 / 0, busy), 120, "nan speed")
+end)
+
+T.test("probe: a fast car's ground probe ends in fewer frames within the raised budget (q129)", function()
+  local function run(vx)
+    local M, c, _, car = newScan(R.newWorld())
+    car.vx = vx
+    local path = road(-20, 400)
+    M.begin("r1", path, {rng = fixed(0.5)})
+    T.eq(M.groundProbe("r1", "evade1", candidateLine(path, HW)), true)
+    local frames, worst = 0, 0
+    while M.groundResult("r1", "evade1").state == "probing" and frames < 2000 do
+      local _, p0 = totals(M.debugState().stats)
+      M.tick("r1", c, 5)
+      local _, p1 = totals(M.debugState().stats)
+      worst = max(worst, p1 - p0)
+      frames = frames + 1
+    end
+    T.eq(M.groundResult("r1", "evade1").ok, true, "probed " .. vx)
+    return frames, worst
+  end
+  local slowF, slowW = run(0)
+  local fastF, fastW = run(60)
+  T.ok(slowW <= 120 + 90, "slow within the base budget: " .. slowW)
+  T.ok(fastW <= 450 + 90, "fast within its budget: " .. fastW)
+  T.ok(fastF * 2.5 <= slowF, "fast " .. fastF .. " frames, slow " .. slowF)
+end)
+

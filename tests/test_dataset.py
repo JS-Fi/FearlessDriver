@@ -9,12 +9,13 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 from brain.acceptance.overtakes import analyse, clean_counts
 from brain.dataset.__main__ import main
 from brain.dataset import hand
 from brain.dataset.build import assign_split, build, report
-from brain.dataset.schema import FEATURES
+from brain.dataset.schema import FEATURES, ROW_KEYS
 from tests.test_overtakes import synthetic
 
 CAR = "sbr|vehicles/sbr/Test.pc|abcd1234"
@@ -87,7 +88,7 @@ class DatasetTest(unittest.TestCase):
                                     dec("p3", 1, "wait", {})])
         self.assertEqual([row["explore"] for row in rows], [passing, meeting, False, None])
         self.assertEqual([row["pm"] for row in rows], ["try", None, None, None])
-        self.assertEqual(manifest["builder_version"], 14)
+        self.assertEqual(manifest["builder_version"], 16)
         self.assertEqual([row["t"] for row in rows], [11.0, 11.0, 11.0, 11.0])
         self.assertEqual({row["mod"] for row in rows}, {"0.4.13"})
 
@@ -129,6 +130,49 @@ class DatasetTest(unittest.TestCase):
         self.assertEqual(man["counts"]["by_res"], {"done": 2})
         self.assertNotIn("no_outcome", man["rejects"])
         self.assertEqual(len({r["row_id"] for r in rows}), 2)
+
+    def test_optional_pass_columns_use_the_decision_and_its_outcome(self) -> None:
+        opt = {"side": "left", "k": 1.0, "src": "draw", "p": 0.5}
+        rows, _ = self.rows([header(), dec("p1", 1, "wait", {}, opt=opt, arm="draw", cand=[opt], dvDec=0),
+                             dec("p1", 2, "start", {}), dec("old", 1, "wait", {}),
+                             dec_out("p1", side="left", gapS_min=0.6, tail_pred=3.0, dv0=10, dvDec=99)])
+        columns = ("opt", "arm", "cand", "side", "gapS_min", "tail_pred", "dv0", "dvDec", "fault")
+        self.assertEqual([list(r) for r in rows], [ROW_KEYS] * 3)
+        self.assertEqual([tuple(r[k] for k in columns) for r in rows], [
+            (opt, "draw", [opt], "left", 0.6, 3.0, 10, 0, None),
+            (None, None, None, "left", 0.6, 3.0, 10, None, None),
+            (None,) * len(columns),
+        ])
+
+    def test_level_column_is_the_decisions_level_or_none_for_an_old_log(self) -> None:
+        rows, _ = self.rows([header(), dec("p1", 1, "wait", {}, level=120), dec("p1", 2, "start", {}, level=120),
+                             dec("old", 1, "wait", {}), dec_out("p1")])
+        self.assertEqual([list(r) for r in rows], [ROW_KEYS] * 3)
+        self.assertEqual([r["level"] for r in rows], [120, 120, None])
+
+    def test_a_0_4_23_log_gives_one_encounter_row_and_the_outcome_columns(self) -> None:
+        # the shape the mod writes: dec rows with arm / mid / opt / cand, dec_out with the new measurements, then enc
+        opt = {"side": "far", "k": 0.8, "tail": 0.5, "gapS": 0, "runT": 1.5, "src": "champ", "p": 1}
+        x = {"v": 20, "vL": 15, "mode": "oncoming"}
+        recs = [dict(header(), mod_version="0.4.23"), profile(),
+                dec("p1", 1, "wait", x, arm="champ", mid="m7", opt=opt, cand=["far"], dvDec=4.0),
+                dec("p1", 2, "start", x, arm="champ", mid="m7", opt=opt, cand=["far"], dvDec=5.0),
+                dec_out("p1", side="far", gapS_min=0.9, tail_pred=2.5, dv0=6.5, dvDec=5.0),
+                {"event": "enc", "run_id": "r1", "ge_t": 31.0, "arm": "champ", "mid": "m7", "opt": opt, "t0": 10.0,
+                 "t1": 30.0, "end": "passed", "behind": 4.5, "starts": 1, "aborts": 0, "crash": False, "near": False}]
+        encs: list[dict[str, Any]] = []
+        with tempfile.TemporaryDirectory() as d:
+            rows, man = build([write(d, recs)], encounters=encs)
+        self.assertEqual((man["enc_rows"], man["enc_rejected"]), (1, 0))
+        self.assertEqual(len(encs), 1)
+        e = encs[0]
+        self.assertEqual((e["run_id"], e["car"], e["mod"], e["arm"], e["mid"], e["opt"], e["end"]),
+                         ("r1", CAR, "0.4.23", "champ", "m7", opt, "passed"))
+        self.assertEqual((e["t0"], e["t1"], e["behind"], e["starts"], e["aborts"], e["crash"], e["near"]),
+                         (10.0, 30.0, 4.5, 1, 0, False, False))
+        self.assertEqual([(r["arm"], r["opt"], r["cand"], r["side"], r["gapS_min"], r["tail_pred"], r["dv0"], r["dvDec"])
+                          for r in rows],
+                         [("champ", opt, ["far"], "far", 0.9, 2.5, 6.5, dv) for dv in (4.0, 5.0)])
 
     def test_missing_feature_is_none_zero_stays_zero(self) -> None:
         rows, _ = self.rows([header(), dec("p1", 1, "start", {"v": 0, "gapMode": 0, "okB": 1})])
@@ -234,9 +278,81 @@ class DatasetTest(unittest.TestCase):
             for out in (o1, o2):
                 with contextlib.redirect_stdout(io.StringIO()):
                     self.assertEqual(main([str(p), "--out", out]), 0)
-            for name in ("rows.jsonl", "manifest.json"):
+            for name in ("rows.jsonl", "enc.jsonl", "manifest.json"):
                 self.assertEqual((Path(o1) / name).read_bytes(), (Path(o2) / name).read_bytes())
             self.assertTrue((Path(o1) / "rows.jsonl").read_text().strip())
+            self.assertEqual((Path(o1) / "enc.jsonl").read_bytes(), b"")
+
+    def test_encounters_validate_and_sort_into_the_contract_file(self) -> None:
+        enc = {"event": "enc", "run_id": "r1", "t0": 400, "t1": 420, "arm": "rule", "mid": None, "opt": None,
+               "end": "gone", "behind": 0, "starts": 0, "aborts": 0, "crash": False, "near": True}
+        opt = {"side": "left", "src": "champ"}
+        champ = dict(enc, arm="champ", mid="model", opt=opt, end="passed", starts=1, behind=10)
+        invalid = [dict(enc, run_id={}), dict(enc, t1=399), dict(enc, starts=True), dict(enc, aborts=1.5),
+                   dict(enc, opt=[]), dict(enc, opt={"p": float("nan")}), dict(enc, arm="other"),
+                   dict(enc, crash=1), dict(enc, end="other"), dict(enc, behind=-1), dict(enc, mid=1)]
+        fault_window = dict(enc, t0=370, t1=403)
+        with tempfile.TemporaryDirectory() as d:
+            late = write(d, [header(), dict(enc, t0=405)], name="beamng_earth_20261208_120000.jsonl")
+            early = write(d, [header(), profile("r2", "other"), dict(champ, run_id="r2"), profile(),
+                              dict(enc, t0=412), enc, fault_window, *invalid],
+                          name="beamng_earth_20261207_170111.jsonl")
+            out = Path(d) / "learn"
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(main([str(late), str(early), "--out", str(out), "--keep-faults"]), 0)
+            rows = [json.loads(line) for line in (out / "enc.jsonl").read_text().splitlines()]
+            man = json.loads((out / "manifest.json").read_text())
+
+        self.assertEqual((man["enc_rows"], man["enc_rejected"]), (4, len(invalid) + 1))
+        keys = "enc_id session file mod run_id car t0 t1 arm mid opt end behind starts aborts crash near".split()
+        self.assertEqual([list(r) for r in rows], [keys] * 4)
+        self.assertEqual([(r["session"], r["run_id"], r["t0"]) for r in rows], [
+            ("20261207_170111", "r1", 400), ("20261207_170111", "r1", 412),
+            ("20261207_170111", "r2", 400), ("20261208_120000", "r1", 405),
+        ])
+        self.assertEqual(len({r["enc_id"] for r in rows}), 4)
+        self.assertEqual((rows[0]["car"], rows[0]["mod"], rows[0]["file"]), (CAR, "0.4.13", early.name))
+        self.assertEqual((rows[2]["car"], rows[2]["mid"], rows[2]["opt"]), ("other", "model", opt))
+
+    def test_encounter_fault_window_uses_ge_time_from_ge_t_and_ts(self) -> None:
+        # t0 / t1 are the vehicle clock; the 20261207_170111 window 375..399 is GE time
+        enc = {"event": "enc", "run_id": "r1", "arm": "rule", "mid": None, "opt": None, "end": "gone", "behind": 0,
+               "starts": 0, "aborts": 0, "crash": False, "near": False}
+        vehicle_clock_in_window = dict(enc, t0=380, t1=390, ts=390, ge_t=500)  # GE 490..500: kept
+        ge_clock_in_window = dict(enc, t0=10, t1=20, ts=20, ge_t=395)  # GE 385..395: left out
+        no_ts_defaults_to_t1 = dict(enc, t0=10, t1=20, ge_t=395)  # the same without ts
+        no_ge_t_keeps_raw = dict(enc, t0=380, t1=390)  # raw 380..390: left out
+        no_ge_t_raw_clear = dict(enc, t0=10, t1=20, ts=20)  # raw 10..20: kept
+        encs: list[dict[str, Any]] = []
+        with tempfile.TemporaryDirectory() as d:
+            p = write(d, [header(), vehicle_clock_in_window, ge_clock_in_window, no_ts_defaults_to_t1,
+                          no_ge_t_keeps_raw, no_ge_t_raw_clear], name="beamng_earth_20261207_170111.jsonl")
+            _, man = build([p], encounters=encs)
+        self.assertEqual((man["enc_rows"], man["enc_rejected"]), (2, 3))
+        self.assertEqual([(e["t0"], e["t1"]) for e in encs], [(380, 390), (10, 20)])
+
+    def test_fast_ambiguous_decisions_and_steep_gap_returns_stay(self) -> None:
+        rows, man = self.rows([header(), dec("p", 1, "wait", {"v": 45}, why="horizon"),
+                               dec("p", 2, "wait", {"v": 44}, why="rebuild"), dec("p", 3, "start", {"v": 47}),
+                               dec_out("p", res="back", why="gap", dmg=500)])
+        self.assertEqual(len(rows), 3)
+        self.assertEqual([r["fault"] for r in rows], [None] * 3)
+        self.assertEqual(man["faults"], {})
+
+    def test_direct_diagnostic_requires_speed_and_a_pre_fix_version(self) -> None:
+        recs = [dec("slow", 1, "wait", {"v": 30}, why="probe_budget"),
+                dec("fast", 1, "wait", {"v": 20}, why="prep"),
+                dec("fast", 2, "wait", {"v": 30.01}, why="probe_budget"), dec_out("fast"),
+                dec("out", 1, "start", {"v": 45}), dec_out("out", v=45, why="probe_budget")]
+        with patch("brain.dataset.faults.Q129_REASONS", {"probe_budget": "q129"}):
+            rows, man = self.rows([header(), *recs])
+            fixed, fixed_man = self.rows([dict(header(), mod_version="0.4.22"), *recs])
+        self.assertEqual([r["did"] for r in rows], ["slow"])
+        self.assertEqual(man["faults"], {"q129": 3})
+        self.assertNotIn("orphan_outcome", man["rejects"])
+        self.assertEqual(len(fixed), 4)
+        self.assertEqual(fixed_man["faults"], {})
+
 
     def test_split_never_puts_a_group_in_both(self) -> None:
         rows = [{"source": "a", "session": f"s{i % 7}", "car": f"c{i % 2}"} for i in range(60)]
@@ -589,6 +705,26 @@ class TurnerTest(unittest.TestCase):
         self.assertEqual([r["did"] for r in other], ["in", "edge", "out"])
         self.assertNotIn("left_out:owner handed over at 273 km/h", other_man["rejects"])
         self.assertIn("turner hits (not punished): none", report(man))
+
+    def test_whole_fault_episode_drops_or_is_marked_by_the_cli(self) -> None:
+        name = "beamng_earth_20261207_170111.jsonl"
+        recs = [header(), dec("p", 1, "wait", {}, ge_t=370), dec("p", 2, "wait", {}, ge_t=383),
+                dec("p", 3, "start", {}, ge_t=405), dec_out("p", ge_t=410),
+                dec("p", 1, "start", {}, ge_t=405, run="r2"), dec_out("p", run="r2", ge_t=410)]
+        reason = "owner handed over at 273 km/h"
+        with tempfile.TemporaryDirectory() as d:
+            p = write(d, recs, name=name)
+            rows, man = build([p])
+            out = Path(d) / "learn"
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(main([str(p), "--out", str(out), "--keep-faults"]), 0)
+            kept = [json.loads(line) for line in (out / "rows.jsonl").read_text().splitlines()]
+            kept_man = json.loads((out / "manifest.json").read_text())
+        self.assertEqual([r["run_id"] for r in rows], ["r2"])
+        self.assertEqual(man["faults"], {reason: 3})
+        self.assertIn(f"faults: {reason} 3", report(man))
+        self.assertEqual([r["fault"] for r in kept], [reason, reason, reason, None])
+        self.assertEqual(kept_man["faults"], {})
 
 
 if __name__ == "__main__":

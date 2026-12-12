@@ -188,7 +188,7 @@ T.test("profile e2e: status line; the next own run keeps the stamp and drives at
   H.startOwn(game)
   local vp = H.vown(game).debugState().profile
   T.ok(vp and type(vp.profiled) == "table" and vp.profiled.at == p.profiled.at, "the car got the stamp")
-  local cap = H.main(game).getSettings().cap
+  local cap = 1.0 -- the limit share is always full since q103 (no menu cap)
   local fMax = 0
   for v = 2, 30, 0.02 do fMax = math.max(fMax, GRIP.limit(vp, p.profiled.surf, "lat", v, cap).f) end
   T.ok(math.abs(fMax - cap) < 1e-3, "f at the cap: " .. fMax .. " vs " .. cap)

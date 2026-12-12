@@ -19,14 +19,15 @@ from brain.acceptance.log import _opt_num, stamp
 from brain.acceptance.meets import FITS_PAD_S, _fits_times, needless_reason
 from brain.acceptance.overtakes import DAMAGE_JUMP, analyse
 
-from . import hand, marks as marks_mod, recover as recover_mod
+from . import faults, hand, marks as marks_mod, recover as recover_mod
 from .reader import RawLog, RunEvents, read_log
-from .schema import BUILDER_VERSION, DV_SUPPORTED, FEATURES, ROW_KEYS
+from .schema import BUILDER_VERSION, DV_SUPPORTED, ENC_KEYS, FEATURES, ROW_KEYS
 from .turner import is_turner
 
 HIT_PAD_S = 2.0  # s after a pass's end in which a hit is still the pass's
 PASS_OUT_KEYS = (("res", "res"), ("t_wait", "t_wait"), ("t_man", "t_man"), ("gap", "gap"), ("onc_t", "onc_t"),
-                 ("dmg", "dmg"), ("out_why", "why"), ("t_out", "ge_t"))
+                 ("dmg", "dmg"), ("out_why", "why"), ("t_out", "ge_t"), ("side", "side"),
+                 ("gapS_min", "gapS_min"), ("tail_pred", "tail_pred"), ("dv0", "dv0"))
 
 
 def _sha(text: str) -> str:
@@ -126,7 +127,7 @@ def _meet_outcome(s: dict[str, Any], fits: dict[str, list[float]]) -> dict[str, 
 
 
 def ai_rows(log: RawLog, session: str, rej: Counter, marks: list[dict[str, Any]] | None = None,
-            skip: list[tuple[float, float]] | None = None) -> list[dict[str, Any]]:
+            skip: list[tuple[float, float]] | None = None, *, keep_faults: bool = False) -> list[dict[str, Any]]:
     """``ai_pass`` / ``ai_meet`` rows of one log (dec lines in file order); ``marks`` label the ones they cover,
     ``skip`` (recover.recover_windows) drops rows whose decision-to-outcome span overlaps a recovery window."""
     outs: dict[tuple[Any, Any], dict[str, Any]] = {}
@@ -136,6 +137,7 @@ def ai_rows(log: RawLog, session: str, rej: Counter, marks: list[dict[str, Any]]
             rej["dup_outcome"] += 1
         else:
             outs[key] = o
+    pass_faults = faults.pass_faults(log, outs)
     samples: dict[tuple[Any, Any], dict[str, Any]] = {}
     for s in log.samples:
         key = (s.get("run_id"), s["did"])
@@ -155,9 +157,9 @@ def ai_rows(log: RawLog, session: str, rej: Counter, marks: list[dict[str, Any]]
         kind, fv, dv = dec.get("kind"), dec.get("fv"), dec.get("dv")
         out = (outs if kind == "pass" else samples).get(key)
         span = (dec.get("ge_t"), out.get("ge_t") if out else None)
-        why_out = recover_mod.left_out(log.name, *span)
-        if why_out:
-            rej[f"left_out:{why_out}"] += 1
+        fault = pass_faults.get(key) if kind == "pass" else faults.window_fault(log.name, *span)
+        if fault is not None and not keep_faults:
+            rej[f"left_out:{fault}"] += 1
             refused.add(key)
             continue
         drop = recover_mod.excluded(skip, *span)
@@ -183,7 +185,8 @@ def ai_rows(log: RawLog, session: str, rej: Counter, marks: list[dict[str, Any]]
         base = dict(file=log.name, session=session, mod=log.mod_version, run_id=rid, car=car or log.fallback_car, did=did,
                     seq=dec.get("seq"), t=dec.get("ge_t"), tgt=dec.get("tgt"), gen=dec.get("gen"), kind=kind, fv=fv, fsrc="dec",
                     act=dec.get("act"), why=dec.get("why"), x=x, explore=dec.get("explore"), pm=dec.get("pm"),
-                    flex=dec.get("flex"),
+                    flex=dec.get("flex"), opt=dec.get("opt"), arm=dec.get("arm"), cand=dec.get("cand"),
+                    dvDec=dec.get("dvDec"), level=dec.get("level"), fault=fault,
                     mark=marks_mod.mark_at(marks, dec.get("ge_t")),
                     **_wx_cols(wx))
         first = key not in seen  # the outcome is counted once per did, however many dec lines it has
@@ -220,7 +223,8 @@ def ai_rows(log: RawLog, session: str, rej: Counter, marks: list[dict[str, Any]]
 def hand_meet_rows(path: Path, session: str, car: str | None, meets: list[dict[str, Any]],
                    wxs: list[dict[str, Any]], rej: Counter,
                    marks: list[dict[str, Any]] | None = None,
-                   skip: list[tuple[float, float]] | None = None, mod: str | None = None) -> list[dict[str, Any]]:
+                   skip: list[tuple[float, float]] | None = None, mod: str | None = None, *,
+                   keep_faults: bool = False) -> list[dict[str, Any]]:
     """``hand_meet`` rows: the finished (``passed``) ``w_meet`` records; the labels as a ``meet_sample``'s."""
     rows: list[dict[str, Any]] = []
     seen: set[tuple[Any, Any]] = set()
@@ -233,8 +237,9 @@ def hand_meet_rows(path: Path, session: str, car: str | None, meets: list[dict[s
             rej["w_meet_no_did" if m.get("did") is None else "dup_outcome"] += 1
             continue
         seen.add(key)
-        if why_out := recover_mod.left_out(path.name, m.get("ge_t")):
-            rej[f"left_out:{why_out}"] += 1
+        fault = faults.window_fault(path.name, m.get("ge_t"))
+        if fault is not None and not keep_faults:
+            rej[f"left_out:{fault}"] += 1
             continue
         if recover_mod.excluded(skip, m.get("ge_t")):
             rej["data_recover_window"] += 1
@@ -242,14 +247,16 @@ def hand_meet_rows(path: Path, session: str, car: str | None, meets: list[dict[s
         f = hand.meet_row(m)
         rid = _sha(f"{path.name}|{f['watch']}|{f['did']}|{f['t']}")[:16]
         rows.append(_row(source="hand_meet", row_id=rid, file=path.name, session=session, mod=mod, car=car, kind="meet",
-                         fv=1, fsrc="w_meet", mark=marks_mod.mark_at(marks, m.get("ge_t")), **f, **_meet_outcome(m, {}), **_wx_cols(_wx_at(wxs, m.get("ge_t")))))
+                         fv=1, fsrc="w_meet", fault=fault, mark=marks_mod.mark_at(marks, m.get("ge_t")),
+                         **f, **_meet_outcome(m, {}), **_wx_cols(_wx_at(wxs, m.get("ge_t")))))
     return rows
 
 
 def hand_rows(path: Path, session: str, car: str | None, wxs: list[dict[str, Any]] | None = None,
               marks: list[dict[str, Any]] | None = None,
               skip: list[tuple[float, float]] | None = None, mod: str | None = None,
-              rej: Counter | None = None, powers: list[Any] | None = None) -> list[dict[str, Any]]:
+              rej: Counter | None = None, powers: list[Any] | None = None, *,
+              keep_faults: bool = False) -> list[dict[str, Any]]:
     """``hand_pass`` and ``hand_skip`` rows of one log (the shadow analysis the reports use)."""
     res = analyse(path)
     env = hand.envelopes(powers or [])
@@ -259,16 +266,50 @@ def hand_rows(path: Path, session: str, car: str | None, wxs: list[dict[str, Any
         for it in items:
             f = fn(it, env)
             ge_t = (it.pair if source == "hand_pass" else it.rec).get("ge_t")
-            if why_out := recover_mod.left_out(path.name, ge_t):
+            fault = faults.window_fault(path.name, ge_t)
+            if fault is not None and not keep_faults:
                 if rej is not None:
-                    rej[f"left_out:{why_out}"] += 1
+                    rej[f"left_out:{fault}"] += 1
                 continue
             if recover_mod.excluded(skip, ge_t):
                 continue
             rid = _sha(f"{path.name}|{f['watch']}|{f['tgt']}|{f['t']}")[:16]
             rows.append(_row(source=source, row_id=rid, file=path.name, session=session, mod=mod, car=car, kind="pass",
                              fv=2 if len(f["x"]) == len(FEATURES[("pass", 2)]) else 1, fsrc="w_pass", mark=marks_mod.mark_at(marks, ge_t), **f,
-                             **_wx_cols(_wx_at(wxs or [], ge_t))))
+                             fault=fault, **_wx_cols(_wx_at(wxs or [], ge_t))))
+    return rows
+
+
+def encounter_rows(log: RawLog, session: str) -> list[dict[str, Any]]:
+    """Valid encounter summaries outside the confirmed fault windows."""
+    rows = []
+    for i, (rec, car) in enumerate(log.encs):
+        rid, mid, opt = rec.get("run_id"), rec.get("mid"), rec.get("opt")
+        t0, t1, behind = (_opt_num(rec.get(k)) for k in ("t0", "t1", "behind"))
+        # t0 / t1 are the vehicle clock; the fault windows are GE time. The record's ``ge_t`` (the GE stamp of its
+        # arrival) less its ``ts`` (the vehicle clock it was sent at, default t1) places them on the GE clock.
+        w0, w1, ge_t = t0, t1, _opt_num(rec.get("ge_t"))
+        if ge_t is not None and t0 is not None and t1 is not None:
+            ts = _opt_num(rec.get("ts"))
+            ts = t1 if ts is None else ts
+            w0, w1 = ge_t - (ts - t0), ge_t - (ts - t1)
+        if (not isinstance(rid, str) or not rid
+                or t0 is None or t1 is None or not 0 <= t0 <= t1 or behind is None or behind < 0
+                or rec.get("arm") not in ("champ", "chall", "rule", "draw")
+                or rec.get("end") not in ("passed", "dropped", "gone", "run_end", "level")
+                or (mid is not None and not isinstance(mid, str))
+                or (opt is not None and not isinstance(opt, dict))
+                or any(type(rec.get(k)) is not int or rec[k] < 0 for k in ("starts", "aborts"))
+                or any(not isinstance(rec.get(k), bool) for k in ("crash", "near"))
+                or faults.window_fault(log.name, w0, w1) is not None):
+            continue
+        try:
+            json.dumps(opt, allow_nan=False)
+        except (ValueError, RecursionError):
+            continue
+        row = dict(rec, enc_id=_sha(f"{log.name}|enc|{i}")[:16], session=session, file=log.name,
+                   mod=log.mod_version, car=car or log.fallback_car)
+        rows.append({k: row.get(k) for k in ENC_KEYS})
     return rows
 
 
@@ -305,12 +346,14 @@ def assign_split(rows: list[dict[str, Any]], val_frac: float) -> None:
         r["split"] = "val" if (r.get("source"), f"{r['session']}|{r['car']}") in val else "train"
 
 
-def build(files: list[Path], val_frac: float = 0.2) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Rows and manifest of the given log files (in the given order)."""
+def build(files: list[Path], val_frac: float = 0.2, *, keep_faults: bool = False,
+          encounters: list[dict[str, Any]] | None = None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Rows and manifest of the given files. Collect encounter rows in ``encounters`` when supplied."""
     rows: list[dict[str, Any]] = []
     rej: Counter = Counter()
     inputs: list[dict[str, Any]] = []
     all_marks: list[dict[str, Any]] = []
+    enc_count = enc_rejected = 0
     for path in files:
         log = read_log(path)
         rej.update(log.rejects)
@@ -320,11 +363,20 @@ def build(files: list[Path], val_frac: float = 0.2) -> tuple[list[dict[str, Any]
         marks = marks_mod.mark_records(log.marks, session, rej)
         all_marks += marks
         skip = recover_mod.recover_windows(log.recovers, rej)
-        rows += ai_rows(log, session, rej, marks, skip)
-        rows += hand_rows(path, session, log.fallback_car, log.wxs, marks, skip, mod=log.mod_version, rej=rej, powers=log.powers)
-        rows += hand_meet_rows(path, session, log.fallback_car, log.wmeets, log.wxs, rej, marks, skip, mod=log.mod_version)
+        rows += ai_rows(log, session, rej, marks, skip, keep_faults=keep_faults)
+        rows += hand_rows(path, session, log.fallback_car, log.wxs, marks, skip, mod=log.mod_version, rej=rej,
+                          powers=log.powers, keep_faults=keep_faults)
+        rows += hand_meet_rows(path, session, log.fallback_car, log.wmeets, log.wxs, rej, marks, skip,
+                               mod=log.mod_version, keep_faults=keep_faults)
+        enc = encounter_rows(log, session)
+        enc_count += len(enc)
+        enc_rejected += len(log.encs) - len(enc)
+        if encounters is not None:
+            encounters.extend(enc)
     assign_split(rows, val_frac)
-    return rows, manifest(rows, inputs, rej, all_marks)
+    man = manifest(rows, inputs, rej, all_marks)
+    man.update(enc_rows=enc_count, enc_rejected=enc_rejected)
+    return rows, man
 
 
 def manifest(rows: list[dict[str, Any]], inputs: list[dict[str, Any]], rej: Counter,
@@ -355,13 +407,18 @@ def manifest(rows: list[dict[str, Any]], inputs: list[dict[str, Any]], rej: Coun
     return {"builder_version": BUILDER_VERSION, "dv_supported": sorted(DV_SUPPORTED),
             "features": {f"{k}:{v}": names for (k, v), names in sorted(FEATURES.items())},
             "inputs": inputs, "counts": counts, "marks": marks or [],
+            "faults": {k.removeprefix("left_out:"): v for k, v in sorted(rej.items()) if k.startswith("left_out:")},
             "rejects": dict(sorted(rej.items()))}
 
 
-def write(out: Path, rows: list[dict[str, Any]], man: dict[str, Any]) -> None:
+def write(out: Path, rows: list[dict[str, Any]], man: dict[str, Any],
+          encounters: list[dict[str, Any]] | None = None) -> None:
     out.mkdir(parents=True, exist_ok=True)
     with (out / "rows.jsonl").open("w", encoding="utf-8", newline="\n") as fh:
         for r in rows:
+            fh.write(json.dumps(r, sort_keys=False, allow_nan=False) + "\n")
+    with (out / "enc.jsonl").open("w", encoding="utf-8", newline="\n") as fh:
+        for r in sorted(encounters or (), key=lambda row: (row["session"], row["run_id"], row["t0"])):
             fh.write(json.dumps(r, sort_keys=False, allow_nan=False) + "\n")
     (out / "manifest.json").write_text(json.dumps(man, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
@@ -379,6 +436,8 @@ def report(man: dict[str, Any]) -> str:
              "needless meets: " + (", ".join(f"{k} {v}" for k, v in c["needless"].items()) or "none"),
              "marks: " + (", ".join(f"{k} {v}" for k, v in c.get("marks", {}).items()) or "none")
              + "; rows marked: " + (", ".join(f"{k} {v}" for k, v in c.get("rows_marked", {}).items()) or "none"),
+             "faults: " + (", ".join(f"{k} {v}" for k, v in man["faults"].items()) or "none"),
+             f"enc rows: {man['enc_rows']}; rejected: {man['enc_rejected']}",
              "rejects: " + (", ".join(f"{k} {v}" for k, v in man["rejects"].items()) or "none")]
     return "\n".join(lines)
 

@@ -49,14 +49,14 @@ local function record(game, event, predicate)
   end
 end
 
-local function passFixture(p, conflict, ray, flexDraw, setup)
+local function passFixture(p, conflict, ray, flexDraw, setup, paramDraw)
   local game = straight(3.5, 20, "-+")
   local cars = {{id = 601, path = route(game), s0 = 80, speed = 15, offset = 1.75, len = 4.5, wid = 1.9}}
   if conflict then
     cars[2] = {id = 602, path = route(game, true), s0 = 1150, speed = 18, offset = 1.75, len = 4.5, wid = 1.9}
   end
   FT.install(game, cars)
-  local calls = start(game, p, 0, flexDraw)
+  local calls = start(game, p, paramDraw or 0, flexDraw)
   local V = H.vown(game).debugVeh()
   V.STYLE.fearless.sightTrust = false
   if ray then
@@ -79,9 +79,9 @@ local function passFixture(p, conflict, ray, flexDraw, setup)
 end
 
 T.test("vown explore: a sight-refused pass starts with one stable draw only when exploring", function()
-  for _, setting in ipairs({{false, nil, 0}, {0, false, 2}, {1, 0.5, 3}}) do
+  for _, setting in ipairs({{false, nil, 0}, {0, false, 2}, {1, 0.6, 3}}) do
     local p, expected, draws = setting[1], setting[2], setting[3]
-    local game, started, _, calls = passFixture(p)
+    local game, started, _, calls = passFixture(p, nil, nil, nil, nil, 0.9)
     T.eq(calls, draws, "draw count across observations and probe retries")
     if p == 1 then
       T.ok(started, "the pass started with scaled sight")
@@ -102,18 +102,20 @@ end)
 
 T.test("vown explore (q109): fixed pass length shares and one draw per lead generation", function()
   local game = straight(3.5, 20, "-+")
-  start(game, 1, 0.4)
+  start(game, 1, 0.6)
   local st, V = H.vown(game).debugState(), H.vown(game).debugVeh()
   local calls = 0
   st.explore.rng = function()
     calls = calls + 1
     if calls == 1 then return 0.25 end
-    if calls == 2 then return 0.4 end
+    if calls == 2 then return 0.6 end
     return ((calls - 3) % 60 + 0.5) / 60
   end
   local pass = V.passExplore(601)
   T.eq(pass.u, 0.25)
-  T.near(pass.k, 0.64, 1e-12)
+  T.eq(pass.k, 0.8)
+  T.eq(pass.knob, "k")
+  T.eq(pass.p, 0.25)
   st.traffic = {tracks = {[601] = {gen = 1}}}
   local counts = {}
   for i = 601, 660 do

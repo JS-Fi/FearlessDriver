@@ -191,13 +191,15 @@ T.test("window chain: the car command for a 600-point 2.6 km window stays within
 end)
 
 -- docs/v0.3.4-topspeed-plan.md 5, 8.2: GE falls silent at ~111 m/s with the
--- lowest limit cap (0.5, the softest braking): the car must stop on the
+-- limit cap (the menu cap is gone: q103; was 0.5, the softest braking): the car must stop on the
 -- last window it got, before its end, not drive off it.
-T.test("window chain: GE silent at 111 m/s with cap 0.5 -> the car stops before the last window's end", function()
+T.test("window chain: GE silent at 111 m/s -> the car stops before the last window's end", function()
   local game = newGame({segments = {{len = 9000}}, car = fastCar(111)})
   main(game).setObstacles(false, true)
-  main(game).setCap(0.5)
   startOwn(game)
+  -- (q103: no menu cap any more; the car's own cap setter is still there) the softest braking, as before
+  local ownSt = vown(game).debugState()
+  ownSt.cap, ownSt.profDirty = 0.5, true
   stepUntil(game, function(g) return g.t > 4 end, 60 * 10)
   local v0 = FC.speed(game.car)
   local sets = sentCmds(game, "setPath")
@@ -212,7 +214,7 @@ T.test("window chain: GE silent at 111 m/s with cap 0.5 -> the car stops before 
     return geState(g) == "parked" or geState(g) == "manual"
   end, 60 * 120), "stopped; " .. trail(game))
   local margin = windowEnd - game.car.y
-  print(string.format("GE silent at %.1f m/s, cap 0.5: stopped %.2f m before the last window's end (%.0f m ahead"
+  print(string.format("GE silent at %.1f m/s: stopped %.2f m before the last window's end (%.0f m ahead"
     .. " when GE fell silent)", v0, margin, windowEnd - ySilent))
   T.ok(v0 >= 108, "at top speed when GE fell silent: " .. v0)
   T.eq(#sentCmds(game, "setPath", from), 0, "no windows after the silence")

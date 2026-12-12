@@ -83,7 +83,7 @@ end
 T.test("passnet: load refuses a bad model with a reason", function()
   T.eq(select(2, PN.load(nil)), "not a table", "not a table")
   refused("format", function(m) m.format = 2 end, "format")
-  refused("feature version", function(m) m.mfv = 3 end, "feature version")
+  refused("feature version", function(m) m.mfv = 4 end, "feature version")
   refused("missing v2 features", function(m) m.mfv = 2 end, "mean[11]")
   refused("id", function(m) m.id = nil end, "id")
   refused("sd zero", function(m) m.sd[3] = 0 end, "sd[3]")
@@ -114,6 +114,38 @@ T.test("passnet: load refuses a bad model with a reason", function()
   local ok = withChecks(base())
   ok.check[1].crash = ok.check[1].crash + 5e-7
   T.ok(PN.load(ok), "a deviation within 1e-6 is accepted")
+end)
+
+T.test("passnet: loadFile reads single models, model pairs and rules", function()
+  local champ, chall = withChecks(base()), withChecks(base())
+  chall.id = "t2"
+  T.deepEq(PN.loadFile(champ), {format = 1, champ = champ})
+  local open = {"side", "k", "tail", "gapS", "runT"}
+  T.deepEq(PN.loadFile({format = 2, champ = champ, chall = chall, open = open}),
+    {format = 2, champ = champ, chall = chall, open = open})
+  T.deepEq(PN.loadFile({format = 2, chall = chall}), {format = 2, chall = chall})
+  T.deepEq(PN.loadFile({format = 2, champ = champ, open = {}}), {format = 2, champ = champ, open = {}})
+  T.deepEq(PN.loadFile({}), {format = 0})
+end)
+
+T.test("passnet: loadFile refuses malformed files and refuses both arms if either is invalid", function()
+  local champ = withChecks(base())
+  local function rejects(tbl, message)
+    local file, why = PN.loadFile(tbl)
+    T.eq(file, nil)
+    T.ok(type(why) == "string" and why:find(message, 1, true), tostring(why))
+  end
+  rejects(false, "not a table")
+  rejects({format = 3}, "format")
+  rejects({unexpected = true}, "format")
+  rejects({mfv = 1, heads = {}}, "format")
+  rejects({format = 1}, "feature version")
+  rejects({format = 2, champ = false, chall = champ}, "champ: not a table")
+  rejects({format = 2, champ = champ, chall = {format = 1, mfv = 1}}, "chall: id missing")
+  rejects({format = 2, champ = champ, chall = copy(champ)}, "same id")
+  for _, open in ipairs({true, "side", {"bogus"}, {3}, {side = true}, {[2] = "k"}, {"side", [3] = "tail"}}) do
+    rejects({format = 2, champ = champ, open = open}, "open")
+  end
 end)
 
 T.test("passnet: the five required raw values give no verdict, the others are the mean", function()
@@ -228,4 +260,156 @@ T.test("passnet: the v2 Python export replays its checks with all three abilitie
   end
   for _, key in ipairs({"aAcc", "aBrk", "aLat"}) do x[key] = nil end
   T.ok(PN.eval(m, x), "old rows still get a verdict")
+end)
+
+T.test("passnet: mfv 1 and 2 give verdicts only for oncoming or legacy input", function()
+  for _, m in ipairs({withChecks(base()), dofile("tests/lua/fixtures/passnet_v2_golden.lua")}) do
+    local x = copy(m.check[1].x)
+    local features, verdict = PN.features(x, m.mfv), PN.eval(m, x)
+    T.ok(features and verdict, "legacy input has a verdict")
+    x.mode = "oncoming"
+    T.deepEq(PN.features(x, m.mfv), features)
+    T.deepEq(PN.eval(m, x), verdict)
+    for _, mode in ipairs({"near", "lanes"}) do
+      x.mode = mode
+      T.eq(PN.features(x, m.mfv), nil)
+      T.eq(PN.eval(m, x), nil)
+    end
+  end
+end)
+
+-- mfv 3 (q131 D1b): the fixtures are written by Python's own code, `python3 -m tests.passnet_v3_fixture` (the Python
+-- suite pins that they are current). Golden = a model on a fitted scaling with hand-set heads, its check vectors cover
+-- oncoming with k nil / 1 / 0.8 / 0.6, near and lanes; choose = Python's choose answers (1-based) on it and on hand models.
+local V3 = dofile("tests/lua/fixtures/passnet_v3_golden.lua")
+
+T.test("passnet: the mfv 3 Python export loads and replays its checks (16 inputs)", function()
+  local m, why = PN.load(copy(V3))
+  T.ok(m, tostring(why))
+  T.eq(m.mfv, 3)
+  T.eq(#m.mean, 16)
+  T.eq(#m.check, 14)
+  local bad = copy(V3)
+  bad.check[9].crash = bad.check[9].crash + 0.01
+  T.eq(PN.load(bad), nil)
+  bad = copy(V3)
+  bad.mean[16] = nil
+  T.eq(PN.load(bad), nil)
+end)
+
+T.test("passnet: mfv 3 features, the option part and the near / lanes sight terms", function()
+  local x = {v = 20, vL = 10, tPass = 6, sight = 100, needSpawn = 90, need = 80, ids = 2, hw = 3, gapMode = 1,
+    aAcc = 4, aBrk = 5, aLat = 6}
+  local f = PN.features(x, 3)
+  T.eq(#f, 16)
+  T.deepEq({f[14], f[15], f[16]}, {0, 0, 0})
+  local first13 = {}
+  for i = 1, 13 do first13[i] = f[i] end
+  T.deepEq(PN.features(x, 2), first13, "mfv 3 starts with mfv 2's features")
+  local function opt(mode, k)
+    local y = copy(x)
+    y.mode, y.k = mode, k
+    return PN.features(y, 3)
+  end
+  T.deepEq(opt("oncoming", nil), f)
+  T.near(opt("oncoming", 0.8)[16], 0.2, 1e-12)
+  T.near(opt(nil, 0.6)[16], 0.4, 1e-12)
+  T.eq(opt("oncoming", 1)[16], 0)
+  T.eq(opt("oncoming", 0)[16], 0, "k outside (0, 1]")
+  T.eq(opt("oncoming", 1.5)[16], 0)
+  T.eq(opt("oncoming", "unknown")[16], 0)
+  local near = opt("near", 0.6)
+  T.deepEq({near[14], near[15], near[16]}, {1, 0, 0})
+  for _, i in ipairs({7, 8, 9}) do T.eq(near[i], nil) end
+  T.eq(near[1], 20)
+  local lanes = opt("lanes")
+  T.deepEq({lanes[14], lanes[15], lanes[16]}, {0, 1, 0})
+  T.eq(opt("sideways"), nil, "an unknown mode has no verdict")
+  -- near / lanes need only v, vL, tPass; oncoming needs the sight too
+  local bare = {v = 14, vL = 6, tPass = 7, mode = "near"}
+  T.ok(PN.features(bare, 3))
+  bare.mode = "oncoming"
+  T.eq(PN.features(bare, 3), nil)
+  bare.mode = nil
+  T.eq(PN.features(bare, 3), nil)
+  bare.mode, bare.vL = "lanes", nil
+  T.eq(PN.features(bare, 3), nil)
+end)
+
+T.test("passnet: choose is for mfv 3 only; mfv 1 / 2 models say so", function()
+  local c = {{x = X, side = "far"}}
+  for _, m in ipairs({withChecks(base()), dofile("tests/lua/fixtures/passnet_v2_golden.lua")}) do
+    local i, why = PN.choose(m, c)
+    T.eq(i, nil)
+    T.eq(why, "mfv")
+  end
+  T.eq(select(2, PN.choose(nil, c)), "mfv")
+end)
+
+T.test("passnet: choose agrees with Python's choose on every fixture case", function()
+  local f = dofile("tests/lua/fixtures/passnet_v3_choose.lua")
+  local loaded = {}
+  for name, tbl in pairs(f.models) do
+    local m, why = PN.load(tbl)
+    T.ok(m, name .. ": " .. tostring(why))
+    loaded[name] = m
+  end
+  local picked = {}
+  for n, case in ipairs(f.cases) do
+    local before = copy(case.cands)
+    local i, verdicts = PN.choose(loaded[case.model], case.cands)
+    T.eq(i, case.i, "case " .. n .. " (" .. case.model .. ") index")
+    T.deepEq(case.cands, before, "case " .. n .. ": the candidates are not changed")
+    for j, want in ipairs(case.verdicts) do
+      local got = verdicts[j]
+      if next(want) == nil then
+        T.eq(got, nil, "case " .. n .. " verdict " .. j .. " is missing")
+      else
+        T.near(got.goCost, want.goCost, 1e-9, "case " .. n .. " goCost " .. j)
+        T.eq(got.go, want.go, "case " .. n .. " go " .. j)
+      end
+    end
+    picked[case.i or 0] = true
+  end
+  T.ok(picked[0] and picked[1] and picked[2] and picked[3], "the cases cover none / default / second / third")
+end)
+
+T.test("passnet: choose edge cases: copies x, replaces its mode and k, bad candidates, missing inputs", function()
+  local m = PN.load(copy(V3))
+  local x = copy(V3.check[1].x)
+  x.mode, x.k = "near", 0.1
+  local keep = copy(x)
+  local i, verdicts = PN.choose(m, {{x = x, side = "far", k = 0.8}})
+  T.deepEq(x, keep, "x untouched")
+  local want = copy(x)
+  want.mode, want.k = "oncoming", 0.8
+  T.deepEq(verdicts[1], PN.eval(m, want))
+  T.eq(i, verdicts[1].go and 1 or nil)
+  -- a candidate without a table / x / known side has no verdict and is never chosen
+  local _, v2 = PN.choose(m, {{x = x, side = "far"}, {x = x, side = "sideways"}, {side = "far"}, 7})
+  T.ok(v2[1])
+  T.eq(v2[2], nil)
+  T.eq(v2[3], nil)
+  T.eq(v2[4], nil)
+  T.eq(PN.choose(m, {}), nil)
+  T.eq(PN.choose(m, {{x = {v = 20}, side = "far"}}), nil, "missing inputs: no verdict, nothing chosen")
+end)
+
+T.test("passnet: choose takes the default's W for every candidate; a default without a verdict chooses nothing (q131 D review G4)", function()
+  local m = PN.load(copy(V3))
+  local x = copy(V3.check[1].x)
+  local i, vs = PN.choose(m, {{x = x, side = "far"}, {x = x, side = "far", k = 0.6}, {x = x, side = "near"}})
+  local W = PN.eval(m, (function() local y = copy(x) y.mode = "oncoming" return y end)()).W
+  for j = 1, 3 do
+    T.near(vs[j].W, W, 1e-12, "candidate " .. j .. " W is the default's")
+    T.near(vs[j].goCost, 30 * vs[j].crash + 5 * vs[j].near + (1 - vs[j].done) * (3 + W), 1e-9)
+    T.eq(vs[j].go, vs[j].goCost < W)
+  end
+  -- the candidates' own wait differs (the golden wait head has option weights), but only the default's counts
+  T.ok(vs[1].wait ~= vs[3].wait)
+  -- a default without a verdict (missing inputs): nothing is chosen, though the second would go
+  local j, v2 = PN.choose(m, {{x = {v = 20}, side = "far"}, {x = x, side = "far"}})
+  T.eq(j, nil)
+  T.eq(v2[1], nil)
+  T.ok(v2[2])
 end)

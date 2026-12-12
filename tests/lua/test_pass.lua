@@ -101,6 +101,27 @@ local function traffic(list, o)
   return S
 end
 
+T.test("q132: the committed pass moves out behind a lane-holding car without guard braking", function()
+  local H = require("ge_drive")
+  local game = H.newGame({segments = {{len = 600}}, car = {speed = 50}})
+  H.startOwn(game)
+  local own = H.vown(game)
+  local st, veh = own.debugState(), own.debugVeh()
+  local path = pathOf(function(x) return ramp(x, 0, 30, 1.75, -0.5) end)
+  local lead = car(801, 46, -1.75, 25)
+  local tracks = traffic({lead})
+  tracks.okT = tracks.clock
+  local pr = P.project(path, 5, -ramp(5, 0, 30, 1.75, -0.5))
+  st.path, st.win, st.dims, st.traffic = path, WIN, DIMS, tracks
+  st.prof, st.pass = wish(path, 50, 50, pr.s), {plan = {ids = {801}, mode = "oncoming"}}
+  local c = {send = function() end}
+  veh.guardStep(c, {u = 50}, pr)
+  T.eq(st.vehBrake, nil, "no guard brake for the car holding its lane")
+  tracks.tracks[801].vy = 0.8
+  veh.guardStep(c, {u = 50}, pr)
+  T.eq(st.vehBrake and st.vehBrake.id, 801, "the full guard still brakes for drift toward the pass line")
+end)
+
 local function cellAt(cells, lat)
   local best, bd = nil, huge
   for _, c in ipairs(cells) do

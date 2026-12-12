@@ -1,8 +1,8 @@
 -- fearless_menu: the Fearless Driver page of the game's quick access (radial)
 -- menu and the settings file (docs/v0.3-plan.md 2, 4).
 --   * The page /root/sandbox/fearless/ (core_quickAccess.addEntry, like
---     gameplay/taxi.lua): AI on/off, driver, limit cap -/+ (own AI) or
---     aggression -/+ (game AI), "Profile car" / "Stop profiling"
+--     gameplay/taxi.lua): AI on/off, driver, driving level -/+ (30-150 %,
+--     both drivers; q103), "Profile car" / "Stop profiling"
 --     (fearless_profiler start / stop("button"), docs/v0.3.7-profiling-plan.md
 --     3.9), driving line, obstacle detection, obstacle
 --     evasion (own AI), the car's profile (fearless_profiles: runs and km in
@@ -56,7 +56,10 @@ local function loadSettings()
   if type(jr) ~= "function" or not m then return false end
   local ok, t = pcall(jr, SETTINGS_PATH)
   if not ok or type(t) ~= "table" then return false end
-  local setters = {driver = m.setDriver, aggression = m.setAggression, cap = m.setCap,
+  -- (q103) a file from before the level has no `level`: data mode's experiments are the level's now (110 when it was
+  -- on), else the own AI's limit cap (< 1) is the level
+  if t.level == nil then t.level = require("fearless/level").fromLegacy(t) end
+  local setters = {driver = m.setDriver, level = m.setLevel,
     obstacles = m.setObstacles, evasion = m.setEvasion, showLine = m.setShowLine, line = m.setLine,
     dataMode = m.setDataMode}
   for key, set in pairs(setters) do
@@ -73,7 +76,7 @@ function M.save()
   local jw, m = G("jsonWriteFile"), main()
   if type(jw) ~= "function" or not m then return false end
   local s = m.getSettings()
-  local data = {version = SETTINGS_VERSION, driver = s.driver, aggression = s.aggression, cap = s.cap,
+  local data = {version = SETTINGS_VERSION, driver = s.driver, level = s.level,
     obstacles = s.obstacles, evasion = s.evasion, showLine = s.showLine, line = s.line, dataMode = s.dataMode}
   local ok, res = pcall(jw, SETTINGS_PATH, data, true)
   if not ok or res == false then
@@ -207,17 +210,10 @@ function M.items()
       "Switch between the own AI and the game AI (from the next run)",
       function() m.setDriver(OTHER_DRIVER[s.driver]) end),
   }
-  if s.driver == "own" then
-    out[#out + 1] = item(string.format("Limit cap - (%d%%)", percent(s.cap)), "mathLessThan",
-      "Lower ceiling for how close to the grip limit the own AI drives", m.capDown)
-    out[#out + 1] = item(string.format("Limit cap + (%d%%)", percent(s.cap)), "mathGreaterThan",
-      "Higher ceiling for how close to the grip limit the own AI drives", m.capUp)
-  else
-    out[#out + 1] = item(string.format("Aggression - (%.1f)", s.aggression), "mathLessThan",
-      "The game AI drives more calmly", m.aggressionDown)
-    out[#out + 1] = item(string.format("Aggression + (%.1f)", s.aggression), "mathGreaterThan",
-      "The game AI drives more aggressively", m.aggressionUp)
-  end
+  out[#out + 1] = item(string.format("Level - (%d%%)", s.level), "mathLessThan",
+    "Calmer driving (30-150 %); 100 % is the learned Fearless", m.levelDown)
+  out[#out + 1] = item(string.format("Level + (%d%%)", s.level), "mathGreaterThan",
+    "Bolder driving: above 100 % the AI tries to exceed its limits on purpose and learns from it", m.levelUp)
   out[#out + 1] = item("Driving line: " .. (s.showLine and "shown" or "hidden"), "routeSimple",
     "Draws the route the AI follows and where it plans to stop",
     function() m.setShowLine(not s.showLine) end)

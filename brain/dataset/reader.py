@@ -25,6 +25,7 @@ class RawLog:
     first_key: str | None = None  # the first profile key anywhere in the file
     # (record, car of the run at that point in the file or None)
     decs: list[tuple[dict[str, Any], str | None]] = field(default_factory=list)
+    encs: list[tuple[dict[str, Any], str | None]] = field(default_factory=list)
     outs: list[dict[str, Any]] = field(default_factory=list)
     samples: list[dict[str, Any]] = field(default_factory=list)
     fits: dict[Any, list[dict[str, Any]]] = field(default_factory=dict)  # run_id -> meet drop/"fits" records
@@ -118,6 +119,8 @@ def read_log(path: Path) -> RawLog:
                     log.dec_wx.append(cur_wx)
                 else:
                     log.outs.append(rec)
+            elif ev == "enc":
+                log.encs.append((rec, last_key.get(rid) if isinstance(rid, str) else None))
             elif ev in ("power", "w_power"):
                 t, vs, acc = _opt_num(rec.get("ge_t")), rec.get("v"), rec.get("a")
                 if (t is not None and isinstance(vs, list) and isinstance(acc, list) and len(vs) == len(acc)

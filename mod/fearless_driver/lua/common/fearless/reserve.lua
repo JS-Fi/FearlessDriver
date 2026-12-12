@@ -461,7 +461,7 @@ function M.boldFits(needSpawn, hardMin, div, style, still, sightScale)
   local floor0 = M.boldFloor(needSpawn, style, still)
   if not (style.sightTrust == true and floor0 and finite(hardMin) and finite(div)) then return false, nil end
   local k = sightScale or 1
-  local nb = max(floor0 * k, hardMin * k, div)
+  local nb = max(floor0 * k, hardMin, div)
   return nb <= (style.trackRange or M.TRACK_RANGE), nb
 end
 
@@ -720,7 +720,7 @@ function M.boldWhy(sight, needSpawn, style, opts)
   if b.free ~= true then return "free", floor0 end
   if not (finite(opts.picAge) and opts.picAge <= M.PIC_AGE and not opts.picBad) then return "pic", floor0 end
   if sight < floor0 + m - tol then return "floor", floor0 end
-  if sight < b.min * k + m - tol then return "hardMin", floor0 end
+  if sight < b.min + m - tol then return "hardMin", floor0 end
   if not (sight > b.div + m) then return "div", floor0 end
   return nil, floor0
 end

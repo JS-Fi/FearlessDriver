@@ -30,6 +30,8 @@
 --   latLimited  the curve limit binds the plan here
 --   rNeed    the yaw rate the steering asks for (same sign convention as r)
 --   abs      ABS or the brake lock limiter acts   tcs   traction-control coefficient (1 = no cut)
+--   absSys   the car's own ABS acts while the own AI brakes. On loose ground a clean
+--            ABS episode carries sys = true, which fearless/grip reads as at-limit evidence.
 --   gear     gear index                          shifting  a gear change is under way
 --   damage   beamstate damage                    contact   L.contact(...) of the wheels
 --   demand   {lat, brake, accel} asked (m/s^2)  limit  {lat, brake, accel} the limit A
@@ -199,6 +201,7 @@ L.SLIDE_COST = 0.05              -- cost: the mean speed deficit to the plan ove
 L.SLIDE_TAIL_S = 1               -- ... this tail after its last sign over this share (it slowed the car)
 L.SLIDE_NEAR_BETA_DEG = 15       -- cost: a peak slip angle of at least this (near the danger)
 L.SLIDE_VPLAN_MIN = 3            -- m/s: a plan speed under this leaves the deficit unknown (no cost)
+local SLIDE_EVIDENCE_S = 0.25    -- s of lateral acceleration up to the slide onset
 -- a plan limited by traffic or an obstacle: its deficit tells nothing of the slide
 L.SLIDE_LIM_UNKNOWN = {vehicle = true, obstacle = true, cross = true}
 -- the run's end reasons that make an open episode lost (L.finish, obs.stop)
@@ -394,7 +397,7 @@ local function closePeriod(s)
     end
   end
   s.pending[#s.pending + 1] = {endT = p.endT, obs = {kind = "steady", dir = p.dir, bin = L.bin(v),
-    surf = p.surf, a = round(a), a_med = round(aMed),
+    surf = p.surf, a = round(a), a_med = round(aMed), t1 = round(p.endT, 3),
     v = round(v, 1), dur = round(dur), atLimit = atLimit, probe = probe, src = p.src,
     mu = mu and round(mu, 3) or nil, bridged = bridged,
     bridge = bridged ~= nil and round(p.bridge) or nil}}
@@ -428,8 +431,9 @@ local function history(s, e)
   local h = s.hist
   h[#h + 1] = e
   while #h > 2 and h[2].t <= e.t - L.HISTORY_S do table.remove(h, 1) end
-  local ref
+  local ref, sameSurface = nil, e.surf ~= nil
   for i = #h - 1, 1, -1 do
+    sameSurface = sameSurface and h[i].surf == e.surf
     if h[i].t <= e.t - L.AX_WINDOW_S + 1e-9 then ref = h[i] break end
   end
   local ax
@@ -452,7 +456,20 @@ local function history(s, e)
   end
   local span = old and e.t - old.t or 0
   return ax, {span = span, rRange = rMax - rMin, sRange = e.s and sMax - sMin or nil, old = old,
-    bRange = bMax - bMin, bRate = bRate}
+    bRange = bMax - bMin, bRate = bRate, axSameSurface = ref ~= nil and sameSurface}
+end
+
+local function slideEvidence(h, onset)
+  local cutoff = h[#h].t - SLIDE_EVIDENCE_S
+  if h[1].t > cutoff + 1e-9 then return nil end
+  local a = {}
+  for i = #h, 1, -1 do
+    local x = h[i]
+    if x.t < cutoff - 1e-9 then break end
+    a[#a + 1] = abs(x.u * x.r)
+  end
+  if #a < 3 then return nil end
+  return min(onset, quantile(a, 0.5))
 end
 
 -- A steady sideslip on a loose surface (3.3): the slip angle's range over a
@@ -505,7 +522,7 @@ local function demandRatio(obs, dir)
 end
 
 -- The grip-loss sign of this sample, if any: why and direction.
-local function lossSign(obs, c, u, r, s, ax, ay, w, looseOwn)
+local function lossSign(obs, c, u, r, s, ax, ay, w, looseOwn, watchAbs)
   local beta = num(obs.beta) and abs(obs.beta) or 0
   local braking = ax and ax < 0 and abs(ax) >= abs(ay)
   if beta > L.slideBeta(c and L.surfaceClass(c.surf)) then
@@ -513,14 +530,18 @@ local function lossSign(obs, c, u, r, s, ax, ay, w, looseOwn)
     return "beta", "lat"
   end
   if counterOn(obs, looseOwn, w) then return "countersteer", "lat" end
-  if obs.abs and ax and ax < 0 then return "abs", "brake" end
-  if not braking and understeer(obs, r, s, w) then return "yaw", "lat" end
+  local absBraking = obs.abs and ax and ax < 0
+  if absBraking and not watchAbs then return "abs", "brake" end
+  local yaw = (not braking or watchAbs) and understeer(obs, r, s, w)
   -- off the line in a bend taken at the limit: the curve limit binds the plan,
   -- or the lateral demand is at it (after a rebuild the forward pass from the
   -- car's speed binds the rest of the bend, at the same lateral limit)
-  if num(obs.latErr) and abs(obs.latErr) > L.LINE_LOSS
-    and (obs.latLimited or (demandRatio(obs, "lat") or 0) >= L.DEMAND_RATIO) then return "line", "lat" end
-  return nil
+  local line = num(obs.latErr) and abs(obs.latErr) > L.LINE_LOSS
+    and (obs.latLimited or (demandRatio(obs, "lat") or 0) >= L.DEMAND_RATIO)
+  if absBraking then return "abs", "brake", yaw or line end
+  if yaw and not braking then return "yaw", "lat" end
+  if line then return "line", "lat" end
+  return nil, nil, yaw
 end
 
 local function accelOf(dir, ax, ay)
@@ -575,6 +596,16 @@ end
 -- ABS_MIN_SHARE of the plan's braking up is told once more (0.4.3 5b).
 local function lossStep(s, out, why, dir, ctx, dt, held)
   local ls = s.loss
+  -- Delay a confirmed ABS observation until rearm so a later loss sign
+  -- can send it through the ordinary braking loss path.
+  if ctx.conflict and (ctx.absActive or ls.absPending or (ls.cand and ls.cand.sys)) then
+    ls.absTainted = true
+    if ls.cand then ls.cand.sys = nil end
+    if ls.absPending then
+      ls.absPending.sys = nil
+      out[#out + 1], ls.absPending, ls.toldT = ls.absPending, nil, s.t
+    end
+  end
   if held then
     -- a lateral sign under a path jump's hold: no loss, and no grip back either
     ls.cand, ls.clear = nil, 0
@@ -582,9 +613,14 @@ local function lossStep(s, out, why, dir, ctx, dt, held)
   end
   if not why then
     ls.cand = nil
-    if not ls.armed then
+    if ctx.absActive and (ls.absPending or ls.absTainted) then
+      ls.clear = 0
+    elseif not ls.armed or ls.absTainted then
       ls.clear = ls.clear + dt
-      if ls.clear >= L.REARM_S - 1e-9 then ls.armed, ls.clear, ls.absLow = true, 0, nil end
+      if ls.clear >= L.REARM_S - 1e-9 then
+        if ls.absPending then out[#out + 1] = ls.absPending end
+        ls.armed, ls.clear, ls.absLow, ls.absPending, ls.absTainted = true, 0, nil, nil, nil
+      end
     end
     return
   end
@@ -592,7 +628,8 @@ local function lossStep(s, out, why, dir, ctx, dt, held)
   -- one loss keeps its first sign, its onset's speed, surface and acceleration
   if not ls.cand then
     ls.cand = {t0 = s.t - dt, dur = 0, why = why, dir = dir, a0 = ctx.a, bin = L.bin(ctx.u), v = ctx.u,
-      surf = ctx.surf, mu = ctx.mu, aNeed = ctx.aNeed, aPath = ctx.aPath, power = ctx.power, aPlan = ctx.aPlan}
+      surf = ctx.surf, mu = ctx.mu, aNeed = ctx.aNeed, aPath = ctx.aPath, power = ctx.power, aPlan = ctx.aPlan,
+      sys = ctx.sys and not ls.absTainted}
   end
   local cand = ls.cand
   cand.dur = cand.dur + dt
@@ -606,21 +643,22 @@ local function lossStep(s, out, why, dir, ctx, dt, held)
     and not L.absLow(round(ctx.a), round(ctx.aPlan)))
   if again then
     cand = {t0 = s.t - dt, dur = cand.dur, why = why, dir = dir, a0 = ctx.a, bin = L.bin(ctx.u), v = ctx.u,
-      surf = ctx.surf, mu = ctx.mu, aNeed = ctx.aNeed, aPath = ctx.aPath, power = ctx.power, aPlan = ctx.aPlan}
+      surf = ctx.surf, mu = ctx.mu, aNeed = ctx.aNeed, aPath = ctx.aPath, power = ctx.power, aPlan = ctx.aPlan,
+      sys = ctx.sys and not ls.absTainted}
     ls.cand = cand
   end
   if (ls.armed or again) and cand.dur >= L.LOSS_S - 1e-9 then
     ls.armed, ls.toldT = false, s.t
     dropPending(s, cand.t0)
     s.period = nil
-    out[#out + 1] = {kind = "loss", dir = cand.dir, bin = cand.bin, surf = cand.surf,
+    local o = {kind = "loss", dir = cand.dir, bin = cand.bin, surf = cand.surf,
       a0 = cand.a0 and round(cand.a0) or nil, v = round(cand.v, 1), why = cand.why, src = ctx.src,
       mu = cand.mu and round(cand.mu, 3) or nil,
       aNeed = cand.why == "line" and cand.aNeed and round(cand.aNeed) or nil,
       aPath = cand.aPath and round(cand.aPath) or nil, power = cand.power or nil,
-      aPlan = cand.aPlan and round(cand.aPlan) or nil}
-    local o = out[#out]
+      aPlan = cand.aPlan and round(cand.aPlan) or nil, sys = cand.sys or nil, t0 = round(cand.t0, 3)}
     ls.absLow = o.dir == "brake" and o.why == "abs" and L.absLow(o.a0, o.aPlan) or nil
+    if o.sys and not ls.absLow then ls.absPending = o else out[#out + 1] = o end
   end
 end
 
@@ -637,7 +675,7 @@ end
 local function slideLoss(e, why, lost)
   return {kind = "loss", dir = "lat", bin = e.bin, surf = e.surf, a0 = e.a0 and round(e.a0) or nil,
     v = round(e.v, 1), why = why, src = e.src, mu = e.mu and round(e.mu, 3) or nil, lost = lost or nil,
-    aPath = e.aPath and round(e.aPath) or nil, power = e.power or nil}
+    aPath = e.aPath and round(e.aPath) or nil, power = e.power or nil, t0 = round(e.t0, 3)}
 end
 
 -- The episode's log record (grip ignores the kind; vlearn sends it as learn_obs "slide").
@@ -710,9 +748,10 @@ local function slideEnd(s, out, e)
       lim_share = round(share), cs_max = round(e.csMax),
       tcs_min = e.tcsMin and round(e.tcsMin) or nil, aPath = e.aPath and round(e.aPath) or nil,
       power = e.power or nil, air = e.air or nil, bend = e.bend, hazard = e.hazard or nil,
-      mixed = e.mixed or nil,
+      mixed = e.mixed or nil, a0 = e.a0 and round(e.a0) or nil, t0 = round(e.t0, 3),
+      aEvidence = e.aEvidence and round(e.aEvidence) or nil,
       gate = {beta_max = math.deg(e.betaMax), line_max = e.lineMax, v_loss = vl, lim_share = share,
-        cs_max = e.csMax, tcs_min = e.tcsMin, aPath = e.aPath, mu = e.mu}}
+        cs_max = e.csMax, tcs_min = e.tcsMin, aPath = e.aPath, mu = e.mu, aEvidence = e.aEvidence}}
   end
 end
 
@@ -770,6 +809,7 @@ local function slideStep(s, out, sign, x, dt)
   if not e then
     if not sign then return end
     e = {phase = "cand", t0 = s.t - dt, lastT = s.t, clear = 0, a0 = x.a, bin = L.bin(x.u), v = x.u, surf = x.surf,
+      aEvidence = x.cls == "loose" and slideEvidence(s.hist, x.a) or nil,
       cls = x.cls, mu = x.mu, src = x.src, hidden = x.held == true, betaMax = 0, growMax = 0, lineMax = 0,
       vlSum = 0, vlT = 0, aPath = x.aPath, power = x.power, trT = 0, limT = 0, csMax = 0}
     s.slide = e
@@ -892,7 +932,7 @@ function L.step(s, obs, dt)
   -- "profile" passes through (docs/v0.3.7-profiling-plan.md 3.5); own-only paths stay own-only
   local src = (obs.src == "own" or obs.src == "profile") and obs.src or "game_ai"
   local betaAbs = num(obs.beta) and abs(obs.beta) or 0
-  local ax, w = history(s, {t = s.t, u = u, r = r, s = sIn, b = betaAbs})
+  local ax, w = history(s, {t = s.t, u = u, r = r, s = sIn, b = betaAbs, surf = c and c.surf})
   -- the tyres' share: the speed change plus gravity's pull along the slope
   if ax and num(obs.pitch) then ax = ax + L.GRAVITY * sin(obs.pitch) end
   local ay = u * r
@@ -910,12 +950,15 @@ function L.step(s, obs, dt)
     s.gear = obs.gear
   end
   -- grip loss: also on samples not eligible for learning, not in the air or a hit
-  local lossWhy, lossDir
+  local lossWhy, lossDir, absConflict
   local canLose = u >= L.MIN_SPEED and not (s.crashT and s.t - s.crashT < L.CRASH_HOLD_S)
     and not (c and not c.allLoaded)
   local cls = c and L.surfaceClass(c.surf) or nil
   local looseOwn = src == "own" and cls == "loose"
-  if canLose then lossWhy, lossDir = lossSign(obs, c, u, r, sIn, ax, ay, w, looseOwn) end
+  local absActive = src == "own" and obs.absSys == true
+  local watchAbs = (looseOwn and absActive) or s.loss.absPending or (s.loss.cand and s.loss.cand.sys)
+  if canLose then lossWhy, lossDir, absConflict = lossSign(obs, c, u, r, sIn, ax, ay, w, looseOwn, watchAbs) end
+  local conflict = absConflict or (lossWhy ~= nil and lossWhy ~= "abs")
   s.now = {ax = ax, ay = ay, sign = lossWhy}
   -- the own AI's rear slide opens a slide episode instead of a loss (3.1)
   local slideWhy = src == "own" and lossDir == "lat" and (lossWhy == "beta" or lossWhy == "countersteer")
@@ -997,11 +1040,19 @@ function L.step(s, obs, dt)
   -- the own AI's lateral onset: what the line asked and whether it was a power one
   local aPath, power
   if src == "own" then aPath, power = onsetOf(obs) end
+  -- The slide still gets its own tracking. During ABS, a lateral slide sign
+  -- also vetoes the braking evidence without interrupting the braking loss.
+  if slideWhy and absActive and not signHid and ax and ax < 0
+    and s.loss.cand and (s.loss.cand.sys or s.loss.absTainted) and s.loss.cand.why == "abs" then
+    lossWhy, lossDir = "abs", "brake"
+  end
   local latOwn = src == "own" and lossDir == "lat"
   lossStep(s, out, lossWhy, lossDir, {a = lossDir and accelOf(lossDir, ax, ay), u = u,
     surf = c and c.surf or nil, src = src, mu = num(obs.mu) and obs.mu > 0 and obs.mu or nil,
     aNeed = lossWhy == "line" and latNeed(obs, u) or nil, aPath = latOwn and aPath or nil,
-    power = latOwn and power or nil, aPlan = lossWhy == "abs" and planBrake(obs) or nil}, dt,
+    power = latOwn and power or nil, aPlan = lossWhy == "abs" and planBrake(obs) or nil,
+    absActive = absActive and (looseOwn or watchAbs), conflict = conflict,
+    sys = lossWhy == "abs" and looseOwn and absActive and w.axSameSurface}, dt,
     signHid and not slideWhy)
   if src == "own" then
     -- the bends of the run (the slide credit's one per bend, 0.4.7): the
@@ -1056,6 +1107,9 @@ function L.finish(s, why)
     end
   end
   if s.loss.cand and s.loss.cand.dur > 0 then dropPending(s, s.loss.cand.t0) end
+  if s.loss.absPending then
+    out[#out + 1], s.loss.absPending = s.loss.absPending, nil
+  end
   releasePending(s, out, true)
   return out
 end

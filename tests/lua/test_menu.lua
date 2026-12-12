@@ -75,7 +75,7 @@ local function screenHas(game, text)
   return false
 end
 
-local DEFAULTS = {driver = "own", aggression = 0.6, cap = 1.0, obstacles = true, evasion = true, showLine = false,
+local DEFAULTS = {driver = "own", level = 100, obstacles = true, evasion = true, showLine = false,
   line = "full", dataMode = false}
 
 -- Settings file -------------------------------------------------------------------
@@ -88,22 +88,21 @@ T.test("menu settings: no file -> defaults, nothing written", function()
 end)
 
 T.test("menu settings: a saved file is restored silently", function()
-  local file = {version = 1, driver = "game", aggression = 0.8, cap = 0.7, obstacles = false, evasion = false,
+  local file = {version = 1, driver = "game", level = 120, obstacles = false, evasion = false,
     showLine = true, line = "centre", dataMode = true}
   local game = newGame({settings = file})
-  T.deepEq(main(game).getSettings(), {driver = "game", aggression = 0.8, cap = 0.7, obstacles = false,
+  T.deepEq(main(game).getSettings(), {driver = "game", level = 120, obstacles = false,
     evasion = false, showLine = true, line = "centre", dataMode = true}, "restored")
   T.eq(#game.screen, 0, "no notices for a restore")
   T.eq(game.files[PATH], json.encode(file), "the file is not rewritten at load")
 end)
 
 T.test("menu settings: invalid values are skipped and logged, out-of-range ones clamped", function()
-  local game = newGame({settings = {driver = "bus", aggression = "fast", cap = 0.2, obstacles = "yes", evasion = 0,
+  local game = newGame({settings = {driver = "bus", level = "fast", obstacles = "yes", evasion = 0,
     showLine = 1, line = "left", dataMode = "on"}})
   local s = main(game).getSettings()
   T.eq(s.driver, "own", "unknown driver skipped")
-  T.eq(s.aggression, 0.6, "text aggression skipped")
-  T.eq(s.cap, 0.5, "cap clamped to 50%")
+  T.eq(s.level, 100, "text level skipped")
   T.eq(s.obstacles, true, "non-boolean obstacles skipped")
   T.eq(s.evasion, true, "non-boolean evasion skipped")
   T.eq(s.showLine, false, "non-boolean showLine skipped")
@@ -114,6 +113,10 @@ T.test("menu settings: invalid values are skipped and logged, out-of-range ones 
     if l.level == "W" and l.msg:find(PATH, 1, true) then warned = warned + 1 end
   end
   T.eq(warned, 7, "seven invalid values logged")
+  local clamped = newGame({settings = {level = 400}})
+  T.eq(main(clamped).getSettings().level, 150, "level clamped to 150%")
+  clamped = newGame({settings = {level = 12}})
+  T.eq(main(clamped).getSettings().level, 30, "level clamped to 30%")
 end)
 
 T.test("menu settings: a broken file keeps the defaults", function()
@@ -127,29 +130,31 @@ end)
 T.test("menu settings: every change is written, also from the aggression keys; a new session reads it", function()
   local game = newGame()
   local M = main(game)
-  M.setCap(0.8)
-  T.eq(saved(game).cap, 0.8, "cap written")
+  M.setLevel(80)
+  T.eq(saved(game).level, 80, "level written")
   T.eq(saved(game).version, 1, "version")
+  T.eq(saved(game).cap, nil, "no cap any more")
+  T.eq(saved(game).aggression, nil, "no aggression any more")
   M.aggressionUp()
-  T.eq(saved(game).aggression, 0.7, "aggression key written")
+  T.eq(saved(game).level, 90, "the aggression key changes the level")
   M.setDriver("game")
   M.setObstacles(false)
   M.setEvasion(false)
   M.setShowLine(true)
   M.setLine("centre")
   M.toggleDataMode()
-  T.deepEq(saved(game), {version = 1, driver = "game", aggression = 0.7, cap = 0.8, obstacles = false,
+  T.deepEq(saved(game), {version = 1, driver = "game", level = 90, obstacles = false,
     evasion = false, showLine = true, line = "centre", dataMode = true}, "all fields")
   local again = newGame({settings = saved(game)})
-  T.deepEq(main(again).getSettings(), {driver = "game", aggression = 0.7, cap = 0.8, obstacles = false,
+  T.deepEq(main(again).getSettings(), {driver = "game", level = 90, obstacles = false,
     evasion = false, showLine = true, line = "centre", dataMode = true}, "the next session restores them")
 end)
 
 T.test("menu settings: a failing write is logged, the change still applies", function()
   local game = newGame()
   rawset(game.genv, "jsonWriteFile", function() return false end)
-  T.ok(main(game).setCap(0.9), "setCap")
-  T.eq(main(game).getSettings().cap, 0.9, "cap applied")
+  T.ok(main(game).setLevel(90), "setLevel")
+  T.eq(main(game).getSettings().level, 90, "level applied")
   local logged = false
   for _, l in ipairs(game.logs) do if l.level == "E" and l.msg:find("cannot write", 1, true) then logged = true end end
   T.ok(logged, "write failure logged")
@@ -162,7 +167,7 @@ T.test("menu page: registered as a sandbox category and a page; own-driver items
   local cats = game.qa.tree["/root/sandbox/"]
   T.ok(cats and #cats == 1 and cats[1]["goto"] == LEVEL and cats[1].title == "Fearless Driver", "category")
   local _, titles = page(game)
-  T.deepEq(titles, {"Start AI", "Profile car", "Driver: own AI", "Limit cap - (100%)", "Limit cap + (100%)",
+  T.deepEq(titles, {"Start AI", "Profile car", "Driver: own AI", "Level - (100%)", "Level + (100%)",
     "Driving line: hidden", "Obstacle detection: on", "Obstacle evasion: on", "Line choice: full road",
     "Profile: 0 runs, 0.0 km", "Forget this car's learning", "Forget tuning"}, "own-driver page")
   menu(game).onRegisterQuickAccessMenus()
@@ -211,13 +216,13 @@ end)
 T.test("menu page: the items change the settings and reload; limits hold", function()
   local game = newGame()
   local M = main(game)
-  T.deepEq(select(game, "Limit cap - (100%)"), {"reload"}, "reload after a change")
-  T.eq(M.getSettings().cap, 0.9, "cap down")
-  for _ = 1, 6 do select(game, (string.format("Limit cap - (%d%%)", math.floor(M.getSettings().cap * 100 + 0.5)))) end
-  T.eq(M.getSettings().cap, 0.5, "cap stops at 50%")
-  select(game, "Limit cap + (50%)")
-  T.eq(M.getSettings().cap, 0.6, "cap up")
-  T.ok(screenHas(game, "limit cap 60%"), "cap notice")
+  T.deepEq(select(game, "Level - (100%)"), {"reload"}, "reload after a change")
+  T.eq(M.getSettings().level, 90, "level down")
+  for _ = 1, 8 do select(game, (string.format("Level - (%d%%)", M.getSettings().level))) end
+  T.eq(M.getSettings().level, 30, "level stops at 30%")
+  select(game, "Level + (30%)")
+  T.eq(M.getSettings().level, 40, "level up")
+  T.ok(screenHas(game, "level 40%"), "level notice")
   select(game, "Obstacle evasion: on")
   T.eq(M.getSettings().evasion, false, "evasion off")
   T.ok(screenHas(game, "obstacle evasion off"), "evasion notice")
@@ -229,11 +234,11 @@ T.test("menu page: the items change the settings and reload; limits hold", funct
   select(game, "Driver: own AI")
   T.eq(M.getDriver(), "game", "driver switched")
   local _, titles = page(game)
-  T.deepEq(titles, {"Start AI", "Profile car", "Driver: game AI", "Aggression - (0.6)", "Aggression + (0.6)",
+  T.deepEq(titles, {"Start AI", "Profile car", "Driver: game AI", "Level - (40%)", "Level + (40%)",
     "Driving line: hidden", "Obstacle detection: on", "Profile: 0 runs, 0.0 km", "Forget this car's learning", "Forget tuning"},
     "game-driver page")
-  select(game, "Aggression + (0.6)")
-  T.eq(M.getSettings().aggression, 0.7, "aggression up")
+  select(game, "Level + (40%)")
+  T.eq(M.getSettings().level, 50, "level up (game AI page)")
   select(game, "Driving line: hidden")
   T.eq(M.getSettings().showLine, true, "line shown")
   select(game, "Obstacle detection: on")
@@ -317,32 +322,35 @@ local function drawProxy(game)
   return d
 end
 
-T.test("menu settings on the car: own run with cap 60%, obstacles off and the line shown", function()
+T.test("menu settings on the car: own run at level 120 %, obstacles off and the line shown", function()
   local game = H.newGame()
   E.loadExtension(game.genv, E.GE_DIR, "fearless_menu")
   local M = H.main(game)
-  M.setCap(0.6)
+  M.setLevel(120)
   M.setObstacles(false)
   M.setShowLine(true)
   local starts0 = #game.sent
   H.startOwn(game)
   local start = H.sentCmds(game, "start", starts0 + 1)[1]
-  T.ok(start and start.code:find("cap = 0.6, obstacles = false", 1, true), "start options: " .. tostring(start and start.code))
+  T.ok(start and start.code:find("cap = 1, obstacles = false", 1, true), "start options: " .. tostring(start and start.code))
+  T.ok(start and start.code:find("level = 120", 1, true), "the level goes with the start: " .. tostring(start and start.code))
+  T.ok(not start.code:find("explore", 1, true), "the car draws the experiments from the level")
   H.stepUntil(game, function(g) return H.vown(g).plan() and H.vown(g).plan().v > 0 end, 300)
-  T.near(H.vown(game).plan().f, 0.6, 1e-9, "f = min(0.70, cap)")
+  T.near(H.vown(game).plan().f, 0.7, 1e-9, "f = 0.70: the level does not touch the limit share")
+  T.eq(H.vown(game).debugState().level, 120, "the car's level")
+  T.eq(H.vown(game).debugState().explore.p, 0.33, "experiments from the level")
   T.eq(rawget(game.venv, "fearless_vobstacle").debugState().enabled, false, "no obstacle scan")
   T.eq(vdraw(game).isEnabled(), true, "line on in the car")
   local d = drawProxy(game)
   vdraw(game).onDebugDraw()
   T.ok(d.n >= 20, "route points drawn: " .. d.n)
-  M.setCap(0.5)
+  M.setLevel(100)
   H.step(game)
   H.step(game)
-  T.near(H.vown(game).plan().f, 0.5, 1e-9, "the cap follows mid-run")
-  M.setCap(0.9)
-  H.step(game)
-  H.step(game)
-  T.near(H.vown(game).plan().f, 0.7, 1e-9, "a cap over 70% leaves f at 0.70 (part 2)")
+  T.eq(#H.sentCmds(game, "setLevel"), 1, "setLevel sent while driving")
+  T.eq(H.vown(game).debugState().level, 100, "the level follows mid-run")
+  T.eq(H.vown(game).debugState().explore, nil, "no experiments at 100 %")
+  T.near(H.vown(game).plan().f, 0.7, 1e-9, "f stays 0.70")
   M.setShowLine(false)
   H.step(game)
   T.eq(vdraw(game).isEnabled(), false, "line off in the car")
@@ -355,7 +363,7 @@ T.test("menu settings on the car: default own run scans for obstacles and draws 
   local game = H.newGame()
   H.startOwn(game)
   H.stepUntil(game, function(g) return H.vown(g).plan() ~= nil end, 300)
-  T.near(H.vown(game).plan().f, 0.7, 1e-9, "f = 0.70 at the default cap")
+  T.near(H.vown(game).plan().f, 0.7, 1e-9, "f = 0.70 at the default level")
   T.eq(rawget(game.venv, "fearless_vobstacle").debugState().enabled, true, "obstacle scan on")
   T.ok(H.vown(game).debugState().ev ~= nil, "evasion on by default")
   T.eq(vdraw(game).isEnabled(), false, "line off by default")

@@ -9,9 +9,13 @@ from brain.acceptance.log import _opt_num as number
 from brain.dataset.schema import FEATURES, PASS_ABILITIES
 
 NAMES = ("v", "vL", "dv", "tPass", "ids", "hw", "sightT", "rSpawn", "rNeed", "gapMode")
-MODEL_FEATURES = {1: NAMES, 2: NAMES + PASS_ABILITIES}
+# mfv 3 adds the pass's option: the mode flags and kOff (1 - k, the soft sight boldness asked on the oncoming side)
+OPTION_NAMES = ("near", "lanes", "kOff")
+MODEL_FEATURES = {1: NAMES, 2: NAMES + PASS_ABILITIES, 3: NAMES + PASS_ABILITIES + OPTION_NAMES}
+MODES = ("oncoming", "near", "lanes")
+K_UNKNOWN = "unknown"  # a hand row's k: never fed to a knob effect (kOff None, standardised 0)
 RAW_NAMES = FEATURES[("pass", 1)]
-Raw = dict[str, float]
+Raw = dict[str, float | str]
 Features = tuple[float | None, ...]
 Vector = tuple[float, ...]
 
@@ -23,18 +27,72 @@ def raw_input(x: object, fv: int = 1) -> Raw:
         x = dict(zip(names, x))
     if not isinstance(x, dict):
         return {}
-    return {name: value for name in names if (value := number(x.get(name))) is not None}
+    raw: Raw = {name: value for name in names if (value := number(x.get(name))) is not None}
+    if isinstance(mode := x.get("mode"), str):
+        raw["mode"] = mode
+    if (k := number(x.get("k"))) is not None:
+        raw["k"] = k
+    return raw
+
+
+def row_input(row: dict, mfv: int = 1) -> Raw:
+    """The raw model input of a training row.
+
+    mfv 1 / 2 read the row's x as always. mfv 3 adds what the row logged beside x: the mode (the side of
+    ``opt``: far = oncoming) and k (``opt.k``, nil = today's path; before ``opt`` the old continuous
+    ``explore.k``, else 0.6 when the champion went; a hand row's k is unknown).
+    """
+    raw = raw_input(row.get("x"), row.get("fv", 1))
+    if mfv < 3:
+        return raw
+    raw.pop("k", None)  # a k the row's x happens to carry is not the pass's: the sources below decide
+    opt = row.get("opt") if isinstance(row.get("opt"), dict) else None
+    if opt is not None and opt.get("side") in ("far", "near", "lanes"):
+        raw["mode"] = "oncoming" if opt["side"] == "far" else opt["side"]
+    if row.get("source") in ("hand_pass", "hand_skip"):
+        raw["k"] = K_UNKNOWN
+        return raw
+    if opt is not None:
+        k = number(opt.get("k"))
+    elif isinstance(explore := row.get("explore"), dict):
+        k = number(explore.get("k"))
+    else:
+        k = 0.6 if row.get("pm") == "go" else None
+    if k is not None:
+        raw["k"] = k
+    return raw
 
 
 def derive(x: Raw, mfv: int = 1) -> Features | None:
-    v, lead, duration, sight, spawn = (number(x.get(k)) for k in ("v", "vL", "tPass", "sight", "needSpawn"))
-    if v is None or lead is None or duration is None or sight is None or spawn is None:
+    mode = x.get("mode")
+    if mfv < 3 and mode in ("near", "lanes"):
+        return None
+    if mfv >= 3 and mode is not None and mode not in MODES:
+        return None
+    # near / lanes (mfv 3 only): the sight terms are None (standardised 0), the mode is a feature
+    sighted = mfv < 3 or mode not in ("near", "lanes")
+    v, lead, duration = (number(x.get(k)) for k in ("v", "vL", "tPass"))
+    sight, spawn = (number(x.get(k)) for k in ("sight", "needSpawn"))
+    if v is None or lead is None or duration is None or (sighted and (sight is None or spawn is None)):
         return None
     ids, hw, need, gap = (number(x.get(k)) for k in ("ids", "hw", "need", "gapMode"))
     base = (v, lead, v - lead, min(duration, 20), None if ids is None else min(ids, 6),
-            None if hw is None else min(hw, 10), min(sight / max(v, 5), 20),
-            min(sight / max(spawn, 1), 3), None if need is None else min(sight / max(need, 1), 3), gap)
-    return base + tuple(number(x.get(name)) for name in MODEL_FEATURES[mfv][len(NAMES):])
+            None if hw is None else min(hw, 10),
+            min(sight / max(v, 5), 20) if sighted else None,
+            min(sight / max(spawn, 1), 3) if sighted else None,
+            None if need is None or not sighted else min(sight / max(need, 1), 3), gap)
+    abilities = tuple(number(x.get(name)) for name in PASS_ABILITIES)
+    if mfv < 3:
+        return base + (abilities if mfv == 2 else ())
+    k = x.get("k")
+    if k == K_UNKNOWN:
+        k_off = None
+    elif mode in ("near", "lanes"):
+        k_off = 0.0
+    else:
+        k = number(k)
+        k_off = 1.0 - k if k is not None and 0 < k <= 1 else 0.0
+    return base + abilities + (float(mode == "near"), float(mode == "lanes"), k_off)
 
 
 @dataclass(frozen=True)

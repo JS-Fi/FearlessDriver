@@ -176,13 +176,15 @@ local function cleanInput(pts, defaultHw)
       if not last then
         out[1] = {x = p.x, y = p.y, z = z, hw = hw, hwGiven = given, lf = p.lf, lb = p.lb, junction = p.junction == true or nil, jlegs = p.jlegs,
           mxL = given and finite(p.mxL) and p.mxL or nil, mxR = given and finite(p.mxR) and p.mxR or nil,
+          sxL = given and finite(p.sxL) and p.sxL or nil, sxR = given and finite(p.sxR) and p.sxR or nil,
           wl = given and p.wl or nil, wr = given and p.wr or nil}
       else
         local dx, dy, dz = p.x - last.x, p.y - last.y, z - last.z
         if dx * dx + dy * dy + dz * dz > EPS then
           out[#out + 1] = {x = p.x, y = p.y, z = z, hw = hw, hwGiven = given, lf = p.lf, lb = p.lb,
             junction = p.junction == true or nil, jlegs = p.jlegs, mxL = given and finite(p.mxL) and p.mxL or nil,
-            mxR = given and finite(p.mxR) and p.mxR or nil, wl = given and p.wl or nil, wr = given and p.wr or nil}
+            mxR = given and finite(p.mxR) and p.mxR or nil, wl = given and p.wl or nil, wr = given and p.wr or nil,
+            sxL = given and finite(p.sxL) and p.sxL or nil, sxR = given and finite(p.sxR) and p.sxR or nil}
         end
       end
     end
@@ -256,6 +258,7 @@ local function resample(src, step, snaps, refs)
     local lp = t >= 1 and b or a
     out[#out].lf, out[#out].lb = lp.lf, lp.lb
     out[#out].mxL, out[#out].mxR = mxBetween(a.mxL, b.mxL, t), mxBetween(a.mxR, b.mxR, t)
+    out[#out].sxL, out[#out].sxR = mxBetween(a.sxL, b.sxL, t), mxBetween(a.sxR, b.sxR, t)
     out[#out].wl, out[#out].wr = mxBetween(a.wl, b.wl, t), mxBetween(a.wr, b.wr, t)
     -- the raw route's 2D arc length (widthMarks; only where marked)
     if a.lam and b.lam then out[#out].lam = a.lam + (b.lam - a.lam) * t end
@@ -264,7 +267,7 @@ local function resample(src, step, snaps, refs)
   end
   local e = src[#src]
   out[#out + 1] = {x = e.x, y = e.y, z = e.z, hw = e.hw, hwGiven = e.hwGiven, lf = e.lf, lb = e.lb, lam = e.lam,
-    mxL = e.mxL, mxR = e.mxR, wl = e.wl, wr = e.wr}
+    mxL = e.mxL, mxR = e.mxR, sxL = e.sxL, sxR = e.sxR, wl = e.wl, wr = e.wr}
   u[#out] = total
   return out, u
 end
@@ -2364,7 +2367,7 @@ function M.shift(path, d)
     o = finite(o) and o or 0
     q.x, q.y = p.x + o * p.ty, p.y - o * p.tx
     q.dev = (finite(p.dev) and p.dev or 0) + o
-    if o ~= 0 then q.mxL, q.mxR = nil, nil end
+    if o ~= 0 then q.mxL, q.mxR, q.sxL, q.sxR = nil, nil, nil, nil end
     out[i] = q
   end
   computeFields(out)

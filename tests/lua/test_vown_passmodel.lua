@@ -38,7 +38,7 @@ end
 
 -- A two-way road, the car at 20 m/s behind cars at 15 (o.cars: {s0, speed}). o: weights, sight (the scan's result,
 -- nil: the scan's own), ray (a static hit beyond that far), trust (the trust and bold sights on), onc (an oncoming
--- car's s0), explore (data mode's p), u (its first draw), maxS, stop (default: the first start).
+-- car's s0), explore (data mode's p), u (its first draw), d (its second: 0.9 = the option draw's k 0.6), armU (the third draw), maxS, stop (default: the first start).
 local function drive(o)
   local game = H.newGame({segments = {{len = 1500}}, car = {speed = 20}, setup = function(game)
     for i, name in ipairs(game.names) do
@@ -62,7 +62,7 @@ local function drive(o)
   local calls = 0
   rawset(game.venv, "pmTestRng", function()
     calls = calls + 1
-    return calls % 2 == 1 and (o.u or 0.25) or 0
+    return (calls == 3 and o.armU) or (calls % 2 == 1 and (o.u or 0.25)) or (calls == 2 and o.d) or 0
   end)
   local queue = game.gveh.queueLuaCommand
   game.gveh.queueLuaCommand = function(self, code)
@@ -107,6 +107,10 @@ end
 local function pass(r, f)
   local e = find(H.events(r.game, "pass"), function(x) return f(x.rec) end)
   return e and e.rec
+end
+local function passnetFields(r)
+  local p = r.passnet
+  return {on = p.on, id = p.id, chall = p.chall, format = p.format, mode = p.mode, why = p.why}
 end
 local function trace(r)
   local out = {}
@@ -157,12 +161,12 @@ T.test("passmodel: dec and pmGo share the round's surface-scaled sample through 
       return {aAcc = count + a.aAcc / 100, aBrk = a.aBrk, aLat = a.aLat}
     end
     local eval = V.PN.eval
-    V.pmGo = function(p, v, hw)
+    V.pmGo = function(...)
       V.PN.eval = function(m, x)
         evaluated[x.aAcc] = {x.aBrk, x.aLat}
         return eval(m, x)
       end
-      local go = pmGo(p, v, hw)
+      local go = pmGo(...)
       V.PN.eval = eval
       return go
     end
@@ -277,6 +281,52 @@ T.test("passmodel: a blind crest before the divider fails the scaled sight; the 
   T.eq(V.passSightOk(90, 100, nil, {sightScale = 0.6, div = 80, plainFirst = true}), nil, "no hard minimum known: never")
 end)
 
+T.test("passmodel: a blind crest below the hard minimum holds the model and the experiment", function()
+  local sight = 260
+  local function atCrest(hardMin)
+    return function(V)
+      local boldNeed = V.RS.boldNeed
+      V.RS.boldNeed = function(...)
+        local need, div, speed, grade = boldNeed(...)
+        return need and hardMin, div, speed, grade
+      end
+    end
+  end
+  local weights = model(true, true)
+  local modelCrest = atCrest(425)
+  local learned = drive({sight = sight, instrument = modelCrest, weights = weights})
+  T.eq(learned.start, nil, "sight above 0.6 x hard minimum still holds the model")
+  T.ok(find(learned.decs, function(d) return d.why == "sight" and d.pm == "go" end), "the model wanted to go")
+  local trial = drive({sight = sight, instrument = atCrest(510), explore = 0.2, u = 0.1, d = 0.9, weights = weights})
+  T.eq(trial.start, nil, "sight above 0.5 x hard minimum still holds the experiment")
+  T.ok(find(trial.decs, function(d) return d.why == "sight" and d.explore and d.explore.k == 0.6 end),
+    "the experiment was held for sight")
+  local rules = drive({sight = sight, instrument = modelCrest})
+  T.eq(rules.start, nil, "the rules also hold at the crest")
+  same(rules, drive({sight = sight, instrument = modelCrest, weights = model(true, false)}), "the unscaled rule drive")
+end)
+
+T.test("passmodel: scaled clean gaps and bold logs keep the full hard minimum", function()
+  local r = drive({maxS = 1, trust = true})
+  local V, st = r.V, H.vown(r.game).debugState()
+  st.sightS, st.sightDist = nil, 90
+  local p = {mode = "oncoming", need = 100, boldMin = 100, boldDiv = 30}
+  T.eq(V.passClean(p), false)
+  for _, scale in ipairs({{pmK = 0.6}, {explore = {k = 0.5}}}) do
+    p.pmK, p.explore = scale.pmK, scale.explore
+    T.eq(V.passClean(p), false, "scaling the plain need may not qualify a blind gap as clean")
+  end
+  local b = {free = true, min = 100, div = 30}
+  st.traffic = {clock = 0, okT = 0}
+  local yes = V.boldLog({}, "bold", 250, b, 0.6)
+  local no = V.boldWhyLog({}, 90, 250, b, 0.6, 0)
+  T.eq(yes.hardMin, 100)
+  T.eq(no.hardMin, 100)
+  T.eq(no.boldWhy, "hardMin")
+  T.eq(yes.boldDiv, 30)
+  T.eq(no.boldDiv, 30)
+end)
+
 T.test("passmodel: wait holds a pass the rules would start for 6 s in total, then the rules decide", function()
   local rules = drive({trust = true, maxS = 30})
   T.ok(rules.start, "the rules start it")
@@ -330,15 +380,15 @@ end)
 T.test("passmodel: learning mode: an experiment is not held, a further 10 % follow the rules, the rest the model", function()
   local wait, go = model(false, true), model(true, true)
   -- u 0.1 < p: an experiment (k 0.5); the model's wait does not hold it, its go does not change the scale
-  local r = drive({sight = 260, explore = 0.2, u = 0.1, weights = wait})
+  local r = drive({sight = 260, explore = 0.2, u = 0.1, d = 0.9, weights = wait})
   T.ok(r.start, "the experiment started")
-  T.eq(r.start.explore.k, 0.5)
+  T.eq(r.start.explore.k, 0.6)
   T.eq(r.start.pmK, nil)
   T.eq(r.decs[#r.decs].pm, "try")
-  T.eq(r.decs[#r.decs].explore.k, 0.5)
+  T.eq(r.decs[#r.decs].explore.k, 0.6)
   T.eq(r.passnet.mode, "learning")
   T.eq(r.calls, 3, "data mode's own draws only (q109: and the pass length)")
-  r = drive({sight = 260, explore = 0.2, u = 0.1, weights = go})
+  r = drive({sight = 260, explore = 0.2, u = 0.1, d = 0.9, weights = go})
   T.eq(r.start.pmK, nil, "its own scale")
   T.eq(r.decs[#r.decs].pm, "go")
   -- u 0.25: the rules alone, both ways
@@ -357,4 +407,132 @@ T.test("passmodel: learning mode: an experiment is not held, a further 10 % foll
   T.eq(r.start.pmK, 0.6)
   T.eq(r.start.explore, false, "data mode's column stays its own")
   T.eq(r.calls, 2, "one draw and the pass length (q109)")
+end)
+
+T.test("passmodel: q131 the challenger decides in learning mode", function()
+  local champ, chall = model(false, true), model(true, true)
+  chall.id = "go"
+  local file = {format = 2, champ = champ, chall = chall, open = {"k"}}
+  local r = drive({weights = file, sight = 260, explore = 0.2, u = 0.31})
+  T.ok(r.start, "the challenger's go releases the champion's wait")
+  T.eq(r.calls, 3, "one arm draw after the pass and length draws")
+  T.deepEq(passnetFields(r), {on = 1, id = champ.id, chall = chall.id, format = 2, mode = "learning"})
+  T.deepEq(r.V.passnetState().open, {"k"})
+  local d = r.decs[#r.decs]
+  T.eq(d.act, "start")
+  T.eq(d.pm, "go")
+  T.eq(d.x.mode, "oncoming")
+  T.eq(d.arm, "chall")
+  T.eq(d.mid, chall.id)
+  T.eq(d.m.id, chall.id)
+  T.eq(d.m.go, 1)
+  local style = r.V.style()
+  T.deepEq(d.opt, {side = "far", k = 0.6, tail = style.reserveTail, gapS = 0, runT = style.runT,
+    src = "chall", p = 1})
+  T.deepEq(d.cand, {"far"})
+
+  r = drive({weights = file, sight = 260, explore = 0.2, u = 0.31, armU = 0.5, maxS = 8})
+  T.eq(r.start, nil, "the champion waits at the other half of the draw")
+  d = find(r.decs, function(entry) return entry.m and entry.pm == "wait" end)
+  T.eq(d.arm, "champ")
+  T.eq(d.mid, champ.id)
+  T.eq(d.m.id, champ.id)
+  T.eq(d.m.go, 0)
+  T.eq(r.calls, 3)
+end)
+
+T.test("passmodel: q131 reuses the arm across fresh plans and draws again for a new generation", function()
+  local champ, chall = model(false, true), model(true, true)
+  chall.id = "go"
+  local legacy = drive({weights = champ, sight = 120, explore = 0.2, u = 0.31, maxS = 8})
+  T.eq(legacy.passnet.format, 1)
+  T.eq(legacy.calls, 2)
+  local rounds = 0
+  local r = drive({weights = {format = 2, champ = champ, chall = chall}, sight = 120,
+    explore = 0.2, u = 0.31, maxS = 8, instrument = function(V)
+      local passModel = V.passModel
+      V.passModel = function(...)
+        rounds = rounds + 1
+        return passModel(...)
+      end
+    end})
+  T.ok(rounds > 1, "more than one planning round")
+  T.eq(r.start, nil, "still held by sight")
+  T.eq(r.calls, legacy.calls + 1)
+  local V, st = r.V, H.vown(r.game).debugState()
+  local d = find(r.decs, function(entry) return entry.opt and entry.why == "sight" end)
+  T.eq(d.arm, "chall")
+  T.eq(V.pmArm({id = d.tgt}), "chall", "a fresh plan keeps its arm")
+  local tr = st.traffic.tracks[d.tgt]
+  tr.gen = tr.gen + 1
+  local calls = 0
+  st.explore.rng = function() calls = calls + 1 return 0.5 end
+  T.eq(V.pmArm({id = d.tgt}), "champ")
+  T.eq(V.pmArm({id = d.tgt}), "champ")
+  T.eq(calls, 2, "the new generation has its own explore draw and its single arm draw")
+end)
+
+T.test("passmodel: q131 draw and rule keep the champion verdict and their old draw counts", function()
+  local champ, chall = model(false, true), model(true, true)
+  chall.id = "go"
+  for _, case in ipairs({{u = 0.1, arm = "draw", pm = "try", p = 0.2 / 2 / 2}, {u = 0.25, arm = "rule", pm = "rule", p = 1}}) do
+    local function run(weights)
+      return drive({weights = weights, sight = 260, explore = 0.2, u = case.u, d = 0.9, maxS = 8})
+    end
+    local legacy = run(champ)
+    local r = run({format = 2, champ = champ, chall = chall})
+    same(legacy, r, case.arm)
+    local d = find(r.decs, function(entry) return entry.m and entry.pm == case.pm end)
+    T.eq(d.arm, case.arm)
+    T.eq(d.mid, nil)
+    T.eq(d.m.id, champ.id)
+    T.eq(d.m.go, 0)
+    T.eq(d.opt.src, case.arm)
+    T.eq(d.opt.p, case.p)
+  end
+end)
+
+T.test("passmodel: q131 learned mode uses only the champion and empty or refused files use rules", function()
+  local champ, chall = model(false, true), model(true, true)
+  chall.id = "go"
+  local r = drive({weights = {format = 2, champ = champ, chall = chall}, sight = 260, maxS = 8})
+  T.eq(r.passnet.mode, "learned")
+  T.eq(r.calls, 0)
+  T.eq(r.start, nil, "the challenger never releases the hold")
+  local d = find(r.decs, function(entry) return entry.m and entry.pm == "wait" end)
+  T.eq(d.arm, "champ")
+  T.eq(d.mid, champ.id)
+  local plain = drive({sight = 260, maxS = 8})
+  for _, case in ipairs({
+    {file = {format = 2, chall = chall}, event = {on = 1, chall = chall.id, format = 2, mode = "learned"}},
+    {file = {}, event = {on = 0, format = 0}},
+    {file = {format = 2, champ = chall, chall = {}}, event = {on = 0, why = "chall: format nil not supported"}},
+  }) do
+    r = drive({weights = case.file, sight = 260, maxS = 8})
+    same(plain, r, "the rules")
+    T.deepEq(passnetFields(r), case.event)
+    d = find(r.decs, function(entry) return entry.opt end)
+    T.eq(d.arm, "champ")
+    T.eq(d.mid, nil)
+    T.eq(d.m, nil)
+    T.eq(d.pm, nil)
+  end
+end)
+
+T.test("passmodel: q131 B3 a driven pass logs side, gap, speed surplus and its encounter summary", function()
+  local r = drive({weights = model(true, true), sight = 400, full = true, maxS = 40})
+  T.ok(r.start, "a pass started")
+  local out, encs = {}, H.events(r.game, "enc")
+  for _, e in ipairs(H.events(r.game, "dec_out")) do out[#out + 1] = e.rec end
+  local o = find(out, function(x) return x.res == "done" end)
+  T.ok(o, "the pass was completed: " .. tostring(#out) .. " outcomes")
+  T.eq(o.side, "far")
+  T.ok(o.gapS_min and o.gapS_min > 0 and o.gapS_min < 4, "the body gap beside the car: " .. tostring(o.gapS_min))
+  T.ok(o.dv0 and o.dv0 > 5 and o.dv0 < 25, "the surplus at the lane's leave: " .. tostring(o.dv0))
+  T.ok(o.dvDec and o.dvDec > 0 and o.dvDec < 15, "own minus the lead's speed at the decision: " .. tostring(o.dvDec))
+  T.eq(#encs, 1, "one encounter")
+  local e = encs[1].rec
+  T.deepEq({e.arm, e.mid, e["end"], e.starts, e.aborts, e.crash, e.near}, {"champ", "q97", "passed", 1, 0, false, false})
+  T.ok(e.t1 >= e.t0 and e.behind >= 0 and e.behind <= e.t1 - e.t0, "times")
+  T.eq(e.opt.side, "far")
 end)

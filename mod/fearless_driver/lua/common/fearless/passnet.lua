@@ -7,11 +7,17 @@
 -- goCost = 30 crash + 5 near + (1 - done) (3 + W); go iff goCost < W.
 --
 -- A model table (what fearless/passnet_weights returns):
---   {format = 1, mfv = 1|2, id = "<short id>", mean = {nf}, sd = {nf}, lo = {nf}, hi = {nf},
+--   {format = 1, mfv = 1|2|3, id = "<short id>", mean = {nf}, sd = {nf}, lo = {nf}, hi = {nf},
 --    heads = {crash = H, near = H, done = H, wait = H}, check = {{x = {...}, crash =, near =, done =, wait =, go =}, ...},
 --    drive = true (optional)}
 -- H is {kind = "const", b =}, {kind = "lin", b =, w = {nf}} or {kind = "mlp", b =, v = {h}, c = {h}, w = {{nf} x h}}
 -- with raw = b + sum v[j] tanh(c[j] + sum w[j][i] z[i]) (h <= 16).
+-- Feature versions: 1 = ten features; 2 = + the abilities aAcc, aBrk, aLat (13); 3 = + the pass's option near, lanes,
+-- kOff (16; q131 D): x.mode "oncoming" (or nil) | "near" | "lanes" and x.k (the sight scale asked on the oncoming
+-- side); kOff = 1 - k for oncoming with k in (0, 1], else 0. In near / lanes the sight terms are missing (z 0).
+-- k = "unknown" (a hand row's k, kOff missing) is a training-only value: the car never sends it, Lua reads it as no k.
+-- M.choose judges a pass's candidates (side, k) with an mfv 3 model and picks the cheapest going one, all on the
+-- default candidate's wait cost W (the wait is the situation's, not the option's).
 local M = {}
 
 local exp, huge = math.exp, math.huge
@@ -34,26 +40,46 @@ M.MIN_CHECKS = 3
 local HEADS = {"crash", "near", "done", "wait"}
 local FEATURES = {"v", "vL", "dv", "tPass", "ids", "hw", "sightT", "rSpawn", "rNeed", "gapMode"}
 local ABILITIES = {"aAcc", "aBrk", "aLat"} -- appended in feature version 2 (q109)
-local INPUTS = {[M.MFV] = M.NF, [2] = M.NF + #ABILITIES}
+local OPTIONS = 3 -- near, lanes, kOff: appended in feature version 3 (q131 D)
+local INPUTS = {[M.MFV] = M.NF, [2] = M.NF + #ABILITIES, [3] = M.NF + #ABILITIES + OPTIONS}
+local MODES = {oncoming = true, near = true, lanes = true}
+local SIDES = {far = "oncoming", near = "near", lanes = "lanes"} -- choose: a candidate's side -> the mode
+local GO_TIE = 1e-9 -- choose: a candidate must beat the best so far by more than this
 
 local function fin(a) return type(a) == "number" and a == a and a ~= huge and a ~= -huge end
 local function val(x, k) local a = x[k] if fin(a) then return a end return nil end
 
--- The ten derived features (feature version 1) of a raw `dec` x, in order; a missing one is nil in the list, and
--- the result is nil when a required raw value (v, vL, tPass, sight, needSpawn) is missing.
+-- The derived features of a raw `dec` x for a feature version (10, 13 or 16), in order; a missing one is nil in the
+-- list. The result is nil when a required raw value is missing (v, vL, tPass, and for an oncoming pass sight and
+-- needSpawn), when mfv 1 / 2 meet a near / lanes pass, and when mfv 3 meets an unknown mode.
 function M.features(x, mfv)
   if type(x) ~= "table" then return nil end
+  local mode = x.mode
+  if mfv == 3 then
+    if mode ~= nil and not MODES[mode] then return nil end
+  elseif mode == "near" or mode == "lanes" then
+    return nil
+  end
+  local sighted = mode ~= "near" and mode ~= "lanes"
   local v, vL, tPass, sight, needSpawn = val(x, "v"), val(x, "vL"), val(x, "tPass"), val(x, "sight"), val(x, "needSpawn")
-  if not (v and vL and tPass and sight and needSpawn) then return nil end
+  if not (v and vL and tPass) or sighted and not (sight and needSpawn) then return nil end
   local ids, hw, need, gapMode = val(x, "ids"), val(x, "hw"), val(x, "need"), val(x, "gapMode")
   local f = {
     [1] = v, [2] = vL, [3] = v - vL, [4] = math.min(tPass, 20),
-    [5] = ids and math.min(ids, 6), [6] = hw and math.min(hw, 10),
-    [7] = math.min(sight / math.max(v, 5), 20), [8] = math.min(sight / math.max(needSpawn, 1), 3),
-    [9] = need and math.min(sight / math.max(need, 1), 3), [10] = gapMode,
+    [5] = ids and math.min(ids, 6), [6] = hw and math.min(hw, 10), [10] = gapMode,
   }
-  if mfv == 2 then
+  if sighted then
+    f[7], f[8] = math.min(sight / math.max(v, 5), 20), math.min(sight / math.max(needSpawn, 1), 3)
+    f[9] = need and math.min(sight / math.max(need, 1), 3)
+  end
+  if mfv == 2 or mfv == 3 then
     for i, name in ipairs(ABILITIES) do f[M.NF + i] = val(x, name) end
+  end
+  if mfv == 3 then
+    local n = M.NF + #ABILITIES
+    local k = val(x, "k")
+    f[n + 1], f[n + 2] = mode == "near" and 1 or 0, mode == "lanes" and 1 or 0
+    f[n + 3] = sighted and k and k > 0 and k <= 1 and 1 - k or 0
   end
   return f
 end
@@ -173,6 +199,76 @@ function M.load(tbl)
     if type(c.go) ~= "boolean" or c.go ~= out.go then return nil, "check " .. n .. " differs in go" end
   end
   return tbl
+end
+
+-- The index of the going candidate with the lowest goCost, and every candidate's verdict (nil for one with missing
+-- inputs). cands = array of {x = raw dec x, side = "far" | "near" | "lanes", k = nil | number}; cands[1] is the default.
+-- Each is judged on a copy of x with mode (far = oncoming) and k. The wait cost W is the situation's, not the option's:
+-- every candidate's goCost and go use the default's W (the wait head sees the pre-choice situation; q131 D review G4),
+-- and the returned verdicts carry that W. A default without a verdict gives no choice (nil). The default stays unless
+-- another is lower by more than GO_TIE (ties go to the earlier one); a default that does not go yields to the first
+-- going one; nil when none goes. Only an mfv 3 model judges the option: any other returns nil, "mfv".
+function M.choose(model, cands)
+  if type(model) ~= "table" or model.mfv ~= 3 then return nil, "mfv" end
+  if type(cands) ~= "table" then return nil, "cands" end
+  local verdicts, best = {}, nil
+  for i = 1, #cands do
+    local c = cands[i]
+    local mode = type(c) == "table" and type(c.x) == "table" and SIDES[c.side]
+    if mode then
+      local x = {}
+      for key, value in pairs(c.x) do x[key] = value end
+      x.mode, x.k = mode, c.k
+      verdicts[i] = M.eval(model, x)
+    end
+  end
+  local default = verdicts[1]
+  if not default then return nil, verdicts end
+  local W = default.W
+  for i = 1, #cands do
+    local v = verdicts[i]
+    if v then
+      v.W = W
+      v.goCost = M.CRASH_COST * v.crash + M.NEAR_COST * v.near + (1 - v.done) * (M.NOT_DONE_COST + W)
+      v.go = v.goCost < W
+      if v.go and (not best or v.goCost < verdicts[best].goCost - GO_TIE) then best = i end
+    end
+  end
+  return best, verdicts
+end
+
+local OPEN_OPTIONS = {side = true, k = true, tail = true, gapS = true, runT = true}
+
+function M.loadFile(tbl)
+  if type(tbl) ~= "table" then return nil, "not a table" end
+  if next(tbl) == nil then return {format = 0} end
+  if tbl.format == M.FORMAT or tbl.format == nil and (tbl.mfv ~= nil or tbl.heads ~= nil) then
+    local champ, why = M.load(tbl)
+    if not champ then return nil, why end
+    return {format = 1, champ = champ}
+  end
+  if tbl.format ~= 2 then return nil, "format " .. tostring(tbl.format) .. " not supported" end
+  local file = {format = 2, open = tbl.open}
+  for _, name in ipairs({"champ", "chall"}) do
+    if tbl[name] ~= nil then
+      local model, why = M.load(tbl[name])
+      if not model then return nil, name .. ": " .. why end
+      file[name] = model
+    end
+  end
+  if file.open ~= nil then
+    local open = file.open
+    if type(open) ~= "table" then return nil, "open is not an array" end
+    local size, count = #open, 0
+    for i, option in pairs(open) do
+      if type(i) ~= "number" or i < 1 or i > size or i % 1 ~= 0 then return nil, "open is not an array" end
+      if not OPEN_OPTIONS[option] then return nil, "open has an unknown option" end
+      count = count + 1
+    end
+    if count ~= size then return nil, "open is not an array" end
+  end
+  if file.champ and file.chall and file.champ.id == file.chall.id then return nil, "same id" end
+  return file
 end
 
 M.FEATURE_NAMES = FEATURES

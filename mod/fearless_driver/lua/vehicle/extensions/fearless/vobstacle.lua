@@ -88,6 +88,14 @@ local STATS_S = 60            -- real time between "scan" messages (the log_stat
 local HIT_EVENTS_PER_S = 10   -- "hit" messages per second of real time, the rest counted
 local TIMING_CAP = 600        -- frame timings kept for the percentiles
 local PROBE_BUDGET = 120      -- rays per frame for all probe work together
+-- (q129) While a ground probe runs above PROBE_V_MIN, the budget grows with the car's speed by PROBE_PER_MS
+-- rays per m/s, at most PROBE_BUDGET_MAX (~2.5 ms at the ~3.5 us per ray measured in game). With the fixed budget a pass
+-- line's probe took ~2 s above 60 m/s (median 1.5 s at 40-50 m/s, 11.12. logs): the car ran 170 m meanwhile,
+-- the line was refused "moved" and a car the game had moved 197 m ahead at 86 m/s was hit. Below 30 m/s a pass
+-- line was mostly ready from the cache (median 0 s), and the decision's age pads are tuned on that timing.
+local PROBE_V_MIN = 30        -- m/s: the base budget up to this speed
+local PROBE_PER_MS = 11       -- rays per frame per m/s above it (720 at ~85 m/s)
+local PROBE_BUDGET_MAX = 720  -- rays per frame at most
 local SCAN_BUDGET = 200       -- obstacle chord rays per frame, near + far (not surface or probe rays)
 local SWEEP_MARGIN = 1.05     -- the far sweep runs this much faster than FAR_HZ: a reach that
                               -- grows during a sweep still ends it within 1 / FAR_HZ + dt
@@ -435,6 +443,20 @@ local function probeView(pb, cl)
   return v
 end
 
+-- (q129) The frame's ray budget for the cell and ground probes: PROBE_BUDGET, raised with the speed v
+-- (m/s) above PROBE_V_MIN while an evasion's ground probe (fearless/evader, keys "evade<n>": the pass and evade
+-- lines) of grounds (key -> probe) is still probing. The narrow meeting's ("meet:"), turn and crawl probes keep
+-- the base budget and their tuned timing.
+function M.probeBudget(v, grounds)
+  if not (num(v) and v > PROBE_V_MIN) then return PROBE_BUDGET end
+  for key, gp in pairs(grounds or {}) do
+    if gp.state == "probing" and type(key) == "string" and key:sub(1, 5) == "evade" then
+      return min(PROBE_BUDGET_MAX, PROBE_BUDGET + floor(PROBE_PER_MS * (v - PROBE_V_MIN)))
+    end
+  end
+  return PROBE_BUDGET
+end
+
 -- Drops probes of clusters that are gone or behind the front, starts one for
 -- every new confirmed cluster, then spends the frame's budget.
 local function probes(car)
@@ -462,7 +484,7 @@ local function probes(car)
     end
   end
   table.sort(order, function(a, b) return a.s < b.s end)
-  local budget, s = PROBE_BUDGET, st.stats
+  local budget, s = M.probeBudget(car and car.v, st.grounds), st.stats
   local function grounds(crawl)
     for _, key in ipairs(st.groundOrder) do
       if budget <= 0 then break end

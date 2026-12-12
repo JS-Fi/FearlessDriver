@@ -63,6 +63,23 @@ class FeatureTests(unittest.TestCase):
         self.assertEqual(z, (3, 4, -2, 4, 0, 4, 4, 3, 2.5, 0))
         self.assertEqual(Scaling((0,) * 10, (1,) * 10, (1,) * 10, (2,) * 10).transform((None,) * 10), (0,) * 10)
 
+    def test_only_oncoming_and_legacy_inputs_get_a_verdict(self):
+        x = X | dict.fromkeys(PASS_ABILITIES, 4)
+        for mfv in (1, 2):
+            legacy = raw_input(x, mfv)
+            model = Model(Scaling.fit([], mfv), {name: Head("const", 0) for name in HEADS}, mfv=mfv)
+            self.assertIsNotNone(model.predict(legacy))
+            for mode in ("oncoming", "near", "lanes"):
+                with self.subTest(mfv=mfv, mode=mode):
+                    raw = raw_input(x | {"mode": mode}, mfv)
+                    self.assertEqual(raw, legacy | {"mode": mode})
+                    if mode == "oncoming":
+                        self.assertEqual(derive(raw, mfv), derive(legacy, mfv))
+                        self.assertEqual(model.predict(raw), model.predict(legacy))
+                    else:
+                        self.assertIsNone(derive(raw, mfv))
+                        self.assertIsNone(model.predict(raw))
+
     def test_inference_heads_and_strict_verdict(self):
         self.assertEqual(Head("lin", 2, (0.5,) * 10).raw((1,) * 10), 7)
         self.assertAlmostEqual(Head("mlp", 2, ((1,) * 10,), (3,), (1,)).raw((0,) * 10), 2 + 3 * math.tanh(1))
@@ -141,6 +158,22 @@ class TrainingTests(unittest.TestCase):
         self.assertEqual(waits(wait("p1", 10, "back", 17), wait("p2", 18, None, None), other), [None, None])
         self.assertEqual(waits(wait("p1", 10, "back", 17), wait("p2", 18, "gone", 20), other), [10, 2])
 
+    def test_wait_chain_does_not_cross_a_level_change(self):
+        def wait(did, t, res, t_out, level=None):
+            return row(did=did, t=t, act="wait", res=res, t_out=t_out, tgt="lead", level=level)
+
+        def waits(*rows):
+            return [label["wait"] if "wait" in label else None for label in labels(list(rows))[:len(rows) - 1]]
+
+        start = row(did="p3", t=27, t_out=33, tgt="lead", level=130)
+        chain = [wait("p1", 10, "gone", 17, 100), wait("p2", 18, "back", 21, 130), wait("p3", 22, "done", 33, 130)]
+        # the 100 % wait ends with its own row, not at the 130 % start (it was closed "gone" at the change)
+        self.assertEqual(waits(*chain, start), [7, 9, 5])
+        self.assertEqual(waits(wait("p1", 10, "back", 17, 100), *chain[1:], start), [None, 9, 5])
+        # without a level (an old log) the chain is one, as before
+        old = [wait("p1", 10, "back", 17), wait("p2", 18, "abort", 21), wait("p3", 22, "done", 33)]
+        self.assertEqual(waits(*old, row(did="p3", t=27, t_out=33, tgt="lead")), [17, 9, 5])
+
     def test_episode_weight_and_const_fallback(self):
         first, second = ("a", "r", "p"), ("b", "r", "p")
         self.assertEqual(episode_weights([first, second, first]), [0.5, 1, 0.5])
@@ -149,8 +182,24 @@ class TrainingTests(unittest.TestCase):
         result = train(waits + [row(did="s", tgt="s"), row(did="s", tgt="s"),
                                 row(did="s", tgt="s", file="other", hit=1000)])
         self.assertEqual(result.stats["wait"].kind, "const")
-        self.assertAlmostEqual(result.model.predict(X).wait, 4, places=12)  # the mean of 8 and 0, not the median
+        self.assertAlmostEqual(result.model.predict(X).wait, 2, places=12)  # no held-out sessions to validate a shift
         self.assertAlmostEqual(result.model.predict(X).crash, 0.5)
+
+    def test_wait_shift_must_improve_held_out_log_scale_error(self):
+        for durations, prediction_seconds, fold_seconds in (
+            ((0, 8, 0, 8), 2, (2, 2, 2, 2)),
+            ((0, 8, 8, 8), 6, (8, 8, 4, 4)),
+        ):
+            with self.subTest(durations=durations):
+                rows = [row(act="wait", t=12, res="gone", t_out=12 + seconds,
+                            session=f"session-{i // 2}", file=f"file-{i}") for i, seconds in enumerate(durations)]
+                result = train(rows)
+                self.assertAlmostEqual(result.model.predict(X).wait, prediction_seconds)
+                for i, expected in enumerate(fold_seconds):
+                    self.assertAlmostEqual(result.verdicts[i].wait, expected)
+                loss = sum((math.log1p(y) - math.log1p(guess)) ** 2
+                           for y, guess in zip(durations, fold_seconds)) / len(rows)
+                self.assertAlmostEqual(result.stats["wait"].loss, loss)
 
     def test_versions_and_filters(self):
         self.assertLess(version("0.4.9"), version("0.4.21"))

@@ -17,7 +17,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--since", help="minimum session stamp, e.g. 20261207_0000")
     parser.add_argument("--mod", default="0.4.21", help="minimum numeric mod version (default 0.4.21)")
     parser.add_argument("--hand-all", action="store_true", help="include hand_pass rows from every mod version")
-    parser.add_argument("--mfv", type=int, choices=(1, 2), help="override automatic model feature version selection")
+    parser.add_argument("--mfv", type=int, choices=(1, 2, 3), help="override automatic model feature version selection")
     parser.add_argument("--export", type=Path, help="write the Lua model when ready for shadow")
     parser.add_argument("--force", action="store_true", help="allow export before the readiness thresholds are met")
     parser.add_argument("--drive", action="store_true",
@@ -46,6 +46,9 @@ def main(argv: list[str] | None = None) -> int:
         print(report(rows, result))
         if result.model.mfv == 2:
             comparison, v2_blockers = compare_versions(rows, train(rows, 1), result)
+        elif result.model.mfv == 3:
+            comparison, v2_blockers = compare_versions(rows, train(rows, 2), result)
+            v2_blockers = []  # (the blockers are about mfv 2 against 1)
         else:
             comparison, v2_blockers = compare_versions(rows, result, train(rows, 2))
         print(comparison)

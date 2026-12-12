@@ -63,7 +63,13 @@ local function param(opts, k)
   return max(M.ABS[k], v)
 end
 
-local function fail(why, s, vNeed) return {ok = false, why = why, s = s, vNeed = vNeed} end
+-- (q136) x: a ground refusal's numbers for the log: e, eP (the room at s), need (the room the track needs there:
+-- u + body half width + edge) and uCar (the passed cars' outer side)
+local function fail(why, s, vNeed, x)
+  local r = {ok = false, why = why, s = s, vNeed = vNeed}
+  if x then r.e, r.eP, r.need, r.uCar = x.e, x.eP, x.need, x.uCar end
+  return r
+end
 
 local function smooth(x) x = x <= 0 and 0 or x >= 1 and 1 or x return x * x * (3 - 2 * x) end
 
@@ -190,7 +196,10 @@ local function build(ego, cars, k, room, opts, P, dir, kind)
     if not e then return fail("unknown", s) end
     local held = s >= sHoldA and s <= sHoldB
     if e < u + ego.hw + P.edge or (held and e - uCar < P.strip) then
-      return fail(s > sHoldB and "shoulder_end" or "narrow", s)
+      -- (need: the room the track needs here, the strip beside the passed cars too where they are held)
+      local need = u + ego.hw + P.edge
+      if held then need = max(need, uCar + P.strip) end
+      return fail(s > sHoldB and "shoulder_end" or "narrow", s, nil, {e = e, eP = eP, need = need, uCar = uCar})
     end
     if u + ego.hw + P.edge > eP then worst = "level" end
     for _, o in ipairs(obstacles) do

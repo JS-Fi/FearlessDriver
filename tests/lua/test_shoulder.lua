@@ -202,3 +202,17 @@ T.test("shoulder: acceleration shortens the pass: the tail is clear earlier than
   T.ok(shortA.ok, "accelerating fits the ground: " .. tostring(shortA.why))
   T.ok(shortA.sEnd < short.sEnd or not short.ok, "and ends earlier")
 end)
+
+T.test("shoulder: a refusal's need counts the strip beside the passed car where it is held (q136 log numbers)", function()
+  -- a room the body fits but the strip beside the car does not: the need is the strip's (uCar + strip), above the room
+  local seen, body = 0, 0
+  for e = 4.0, 6.0, 0.02 do
+    local r = SH.plan(ego(), {car(130)}, room(e), {})
+    if r.why == "narrow" or r.why == "shoulder_end" then
+      T.ok(r.need > r.e + 1e-9, string.format("room %.2f: the need %.3f is above it", e, r.need or -1))
+      if math.abs(r.need - (r.uCar + 2.8)) < 1e-6 then seen = seen + 1 else body = body + 1 end
+    end
+  end
+  T.ok(seen > 0, "some refusals are the strip's: " .. seen)
+  T.ok(body > 0, "some are the body's: " .. body)
+end)

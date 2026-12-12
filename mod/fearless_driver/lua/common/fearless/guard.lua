@@ -49,7 +49,11 @@
 --        car holding its lane (fearless/meet holdsLane, style.meetLatV; with
 --        style.meetLat0 set) starts at style.meetLat0 and grows at
 --        style.meetLatRate + its sideways speed towards us (0.4.3 L1: the
---        game's traffic meets at ~1 m between the bodies). A conflict that
+--        game's traffic meets at ~1 m between the bodies). (q129) The same
+--        envelope for a car the own one is passing (opts.passing: id ->
+--        true) while its sideways speed either way is under style.meetLatV:
+--        the growing box (guardLat0 + UNC_LAT_RATE t, 0.58 m at 2.5 s) braked
+--        a pass validated at 0.58 m beside it; a drift is the pass's abort. A conflict that
 --        comes from behind (the other car behind the own one along its
 --        heading at tc) is no reason to brake. Else the delayed curtain
 --        (REACT + style.obsDelay + 1 / hz, at stopA) is swept: conflict free
@@ -142,6 +146,12 @@ M.LEAD_CRAWL_V1, M.LEAD_CRAWL_V0 = 8, 3
 M.FOLLOW_T_MIN, M.FOLLOW_T_MAX, M.FOLLOW_MIN, M.WALL_K = 0.3, 1.2, 5, 0.5
 -- m/s^2: the braking the reach of a new track's unknown speed is judged with (leadStop, 0.4.8 fix B F4)
 M.UNK_A = 6
+-- (q133a) s: a respawned or jumped track (fearless/traffic tr.spawn) farther than TR.SPAWN_MIN is no lead this long
+-- after its first fix unless its velocity is settled (spawn.known): its first samples carry the old velocity and
+-- heading (q126), so an oncoming car read as a lead at 15 or 0 m/s for one or two samples set a full brake from
+-- 60-73 m/s (the owner's drives 11.12.: 79 of 251 new leads were gone within 1 s, 24 of them with a full brake).
+-- The guard's swept check (M.check) is not delayed by this.
+M.LEAD_CONFIRM_S = 0.3
 -- (0.4.5 PD review) a prof.lead slower than this share of the own speed is its fixed stop now (ea147eb's)
 M.LEAD_SLOW_K = 0.5
 M.COMFORT_K = 0.3       -- 1/s: the comfort target's gain on the gap error (plan 3.6)
@@ -573,6 +583,7 @@ function M.check(T, ego, style, opts)
   local hz = opts.hz or M.UPDATE_HZ
   local ageMax = finite(opts.ageMax) and max(opts.ageMax, TR.FRESH_S) or TR.FRESH_S
   local skip = type(opts.skip) == "table" and opts.skip or nil
+  local passing = type(opts.passing) == "table" and opts.passing or nil
   local hzOk = finite(hz) and hz > 0
   local round = 1 / (hzOk and hz or M.UPDATE_HZ)
   local late = react + (style.obsDelay or 0) + round
@@ -662,6 +673,13 @@ function M.check(T, ego, style, opts)
           local toward = MT.holdsLane(tr, T.rhd == true, style.meetLatV)
           if toward then
             po = {lat0 = style.meetLat0, latRate = (style.meetLatRate or 0) + max(0, toward)}
+          end
+        elseif po == pOpts and passing and passing[id] and finite(style.meetLat0) and finite(style.meetLatV) then
+          local pr = tr.pr
+          local side = pr and finite(pr.tx) and finite(pr.ty) and finite(tr.vx) and finite(tr.vy)
+            and abs(tr.vx * pr.ty - tr.vy * pr.tx) or nil
+          if side and side < style.meetLatV then
+            po = {lat0 = style.meetLat0, latRate = (style.meetLatRate or 0) + side}
           end
         end
         np = 0
@@ -895,6 +913,12 @@ function M.leadStop(T, path, ego, style, skip, hold)
       local unk = tr.vUnk and not (finite(T.clock) and finite(tr.first) and T.clock - tr.first >= TR.VUNK_S)
       local aUnk = finite(ego.stopA) and ego.stopA >= M.MIN_A and ego.stopA or M.UNK_A
       if unk and c.s - (tr.len or 4.5) / 2 - egoFront > v * (delay + TR.VUNK_S) + v * v / (2 * aUnk) + minGap then
+        c = {s = -math.huge, lat = math.huge}
+      end
+      -- (q133a) a young respawn far ahead: no lead before its samples confirm it (LEAD_CONFIRM_S)
+      local sp = tr.spawn
+      if sp and not sp.known and finite(T.clock) and finite(tr.first) and T.clock - tr.first < M.LEAD_CONFIRM_S
+        and c.s - (tr.len or 4.5) / 2 - egoFront > TR.SPAWN_MIN then
         c = {s = -math.huge, lat = math.huge}
       end
       local held = holdGap ~= nil and hold[id] == true

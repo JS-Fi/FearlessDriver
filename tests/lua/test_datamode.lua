@@ -768,13 +768,13 @@ T.test("datamode (GE): a run start logs data_mode on (only with the mode on)", f
   local es = events(game, "data_mode")
   T.eq(#es, 1, "one event")
   T.eq(es[1].rec.why, "run_start", "at the start")
-  T.eq(es[1].rec.p, 0.2, "exploration probability logged")
+  T.eq(es[1].rec.p, nil, "no exploration probability: the level decides the experiments (q103)")
   local off = boxGame()
   startOwn(off)
   T.eq(#events(off, "data_mode"), 0, "nothing with the mode off")
 end)
 
-T.test("datamode (GE): only data-mode own starts carry exploration", function()
+T.test("datamode (GE): data mode no longer switches experiments on (q103); the level does", function()
   for _, on in ipairs({true, false}) do
     local game = boxGame({on = on})
     startOwn(game)
@@ -782,13 +782,18 @@ T.test("datamode (GE): only data-mode own starts carry exploration", function()
     for _, sent in ipairs(game.sent) do
       if sent.code:find("fearless_vdrive.start(", 1, true) then
         starts = starts + 1
-        T.eq(sent.code:find("explore", 1, true) ~= nil, on, "explore option in own start command")
+        T.eq(sent.code:find("explore", 1, true), nil, "no explore option in the own start command")
+        T.ok(sent.code:find("level = 100", 1, true) ~= nil, "the level goes with the start")
       end
     end
     T.eq(starts, 1, "one own start command")
-    local explore = H.vown(game).debugState().explore
-    T.eq(explore and explore.p, on and 0.2 or nil, "vehicle received the probability")
+    T.eq(H.vown(game).debugState().explore, nil, "no experiments at level 100, data mode " .. tostring(on))
   end
+  local game = boxGame({on = true})
+  main(game).setLevel(110, true)
+  startOwn(game)
+  local explore = H.vown(game).debugState().explore
+  T.eq(explore and explore.p, 0.25, "level 110 % = today's data-mode share")
 end)
 
 T.test("datamode (GE): off - the AI parks at the box and stays parked (today's behaviour)", function()

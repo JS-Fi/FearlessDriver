@@ -68,7 +68,8 @@ end
 -- o = {hw, paved (m of paved ground beyond hw, default 3), v0, vL, lead = {gap, wid}, onc = {first, every, n} (a
 -- stream of oncoming cars in the left lane), cars (more fake_traffic cars), rhd (left-hand traffic: the own lane is
 -- the left one, the near side the left, everything mirrored), blind (function(game) -> true: the traffic picture is
--- missing, getObjects returns nothing), maxS, onFrame, until}
+-- missing, getObjects returns nothing), maxS, onFrame, until, shoulder (q136: m of flat grass
+-- beyond hw that GE's shoulder extents carry, beside paved = 0: the material's own proof ends at hw)}
 local function run(o)
   local hw = o.hw or 3.3
   local sg = o.rhd and -1 or 1 -- (the own lane's side of the centre line: +1 right)
@@ -94,6 +95,14 @@ local function run(o)
       end
     end
     return pts
+  end
+  if o.shoulder then
+    MX.unpackShoulder = function(pts)
+      for _, p in ipairs(pts) do
+        if type(p) == "table" and p.hw and p.hwGiven ~= false then p.sxL, p.sxR = p.hw + o.shoulder, p.hw + o.shoulder end
+      end
+      return pts
+    end
   end
   local line, back = routeLine(game), routeLine(game, true)
   local S = arcs(line)
@@ -303,6 +312,65 @@ T.test("vown pass near: the traffic picture is missing while beside the passed c
   T.ok(r.p0 ~= nil, "a pass started: " .. skips(r))
   T.eq(r.hit, nil, "no contact")
   T.ok(r.gap[601] == nil or r.gap[601] >= 0, string.format("the side gap %.2f m", r.gap[601] or -1))
+end)
+
+-- (q136) A flat grass shoulder beside a road whose paved part ends at hw: GE's shoulder extents (sx) give the room, the
+-- plan is "level" ground. The 11.12. case (hw 3.8, the lead in its lane at d 1.9, grass beyond): the flat extent's
+-- hw + 1.0 is 1 m short of what the pass needs, the shoulder's hw + 3.0 is enough.
+T.test("vown pass near: a flat grass shoulder (sx) is room for the pass: hw 3.8, lead at d 1.9 -> near plan on level ground; "
+  .. "without sx near_narrow (q136)", function()
+  local function try(shoulder)
+    return run({hw = 3.8, paved = 0, shoulder = shoulder, vL = 8, v0 = 27, lead = {gap = 200}, onc = {first = 400}, maxS = 40,
+      onFrame = function(_, st, rr)
+        local pn = st and st.pass and st.pass.plan and st.pass.plan.near
+        if pn then rr.nearKind = pn.kind end
+      end,
+      ["until"] = function(g, _, rr) return rr.p1 ~= nil and g.t > rr.p1.t + 3 end})
+  end
+  local r = try(3.0)
+  report("grass shoulder", r)
+  local s = passes(r.game, r.ev0, "start")[1]
+  T.eq(r.hit, nil, "no contact")
+  T.ok(s ~= nil, "a pass started: " .. skips(r))
+  T.eq(s and s.mode, "near", "mode near")
+  T.eq(r.nearKind, "level", "the shoulder is level ground (its own lateral grip)")
+  T.ok(r.p1 ~= nil, "the pass done: " .. trail(r.game))
+  T.eq(#passes(r.game, r.ev0, "abort"), 0, "no abort")
+  T.ok(r.maxX > 1.0 and r.maxX <= 3.0, string.format("the body went onto the grass, not beyond it: %.2f m beyond the edge", r.maxX))
+  -- the same road without the shoulder extents: today's refusal, with the numbers of the q136 log
+  local n = try(nil)
+  report("no sx", n)
+  T.eq(passes(n.game, n.ev0, "start")[1], nil, "no pass without sx")
+  local skip
+  for _, rec in ipairs(passes(n.game, n.ev0, "skip")) do
+    if rec.side == "near" and rec.why == "near_narrow" then skip = rec break end
+  end
+  T.ok(skip ~= nil, "near_narrow: " .. skips(n))
+  if skip then
+    T.ok(skip.e and skip.eP and skip.need and skip.uCar, "the planner's numbers: e, eP, need, uCar")
+    T.ok(skip.need > skip.e, string.format("the room %.2f is short of the need %.2f", skip.e or -1, skip.need or -1))
+    T.near(skip.hw or -1, 3.8, 0.05, "hw")
+    T.eq(skip.wide, false, "not widened")
+    T.ok(skip.fR ~= nil and skip.fR <= 3.8 + 1.0 + 0.05, "the flat extent is hw + 1.0: " .. tostring(skip.fR))
+    T.near(skip.mx or -1, 3.8, 0.05, "mx = hw")
+    T.eq(skip.sx, nil, "no sx")
+    T.ok(skip.rn and skip.rn > 0, "the room's sample count")
+  end
+end)
+
+-- (q136) The shoulder extents are the car's: a rejected / missing smats leaves none (the pass room as today), and the
+-- grass is not room for a pass when the survey proves a step beyond it.
+T.test("vown pass near: the shoulder extents of a window without smats are none; setPath carries smats (q136)", function()
+  local game = newGame({})
+  startOwn(game)
+  local MX = game.venv.require("fearless/matext")
+  local pts = {}
+  for i = 0, 5 do pts[#pts + 1] = {x = 0, y = 10 * i, z = 0, hw = 3.8, hwGiven = true, sxR = 9} end
+  T.eq(MX.unpackShoulder(pts, nil), nil, "no smats: nil")
+  T.eq(pts[2].sxR, nil, "no smats: the old window's extents are gone")
+  T.eq(MX.unpackShoulder(pts, {6, 0, 6}), pts, "smats")
+  T.near(pts[2].sxR, 3.8 + 6 * MX.STEP, 1e-6, "sxR from the runs")
+  T.near(pts[2].sxL, 3.8, 1e-6, "sxL at hw")
 end)
 
 -- Unit: the planner's inputs on a window whose driving line is 1.75 m right of the raw road centre line, and the

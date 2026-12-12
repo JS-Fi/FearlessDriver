@@ -205,17 +205,111 @@ local function learnInto(c, o, profile, frozen)
   end
 end
 
+-- (q103 phase 2) The bend overshoot's windows (docs/briefs/q103_level.md): vown's info.over = f for every frame whose
+-- plan was built with the overshoot's scale (info.overId its id), the ending frame included. A window is the span of
+-- those frames on the learning clock (st.s.t). What is dropped before GRIP.apply (counted, told with skip bend_over):
+--   * a lateral loss (slide_cost / slide_lost, a beta / line / yaw ... loss, a probe abort) whose own event STARTED
+--     inside a window, whenever it is told (a slide born in it is told as late as its tail ends);
+--   * the steady periods of a window that had such a loss or an overshoot-born slide, from the first sign to the end of
+--     the window or of that slide (the recovery's samples are no evidence of the grip).
+-- A brake / accel loss, a lateral loss that started outside the windows (the next bend at normal grip) and the steady of
+-- a clean overshoot bend are learned as today.
+local OVER_KEEP_S = 120   -- windows older than this are forgotten
+local OVER_EPS = 0.002     -- s: the observations' times are rounded to ms (learn.lua round(t, 3))
+
+-- Opens or extends the window of this frame's episode (nil over: only forgets the old ones) and follows the slide
+-- episodes born in it. Called after the frame's L.step, before its observations are told.
+local function overFrame(over, id, dt)
+  local T = st.s.t
+  local w = st.overWins
+  if not w then
+    if not over then return end
+    w = {}
+    st.overWins = w
+  end
+  local cur = w[#w]
+  if over and cur and cur.id == id then
+    cur.t1 = T
+  elseif over then
+    cur = {id = id, f = over, t0 = T - dt, t1 = T}
+    w[#w + 1] = cur
+  end
+  while w[1] and T - math.max(w[1].t1, w[1].badT1 or 0) > OVER_KEEP_S do table.remove(w, 1) end
+  -- a slide episode born inside a window (its first sign in it): its loss, told later, and the steady of its
+  -- recovery belong to the window. Followed to the frame it ends.
+  for _, win in ipairs(w) do
+    local e = win.slideE
+    if e then
+      win.badT1 = T
+      if st.s.slide ~= e then win.slideE = nil end
+    end
+  end
+  local e = st.s.slide
+  if e and over and cur and cur.id == id and e.t0 >= cur.t0 - OVER_EPS and e.t0 < cur.t1 - OVER_EPS and not cur.slideE then
+    cur.slideE = e
+    cur.badT0 = math.min(cur.badT0 or e.t0, e.t0)
+    cur.badT1 = T
+  end
+end
+
+-- The window a lateral loss told now started in (nil: none, learned as today).
+local function overLoss(o)
+  if o.src == "profile" then return nil end
+  if not (o.kind == "probe_abort" or (o.kind == "loss" and o.dir == "lat")) then return nil end
+  local t = num(o.t0) and o.t0 or st.s.t
+  for i = #(st.overWins or {}), 1, -1 do
+    local w = st.overWins[i]
+    if t >= w.t0 - OVER_EPS and t <= w.t1 + OVER_EPS then return w, t end
+  end
+  return nil
+end
+
+-- Whether a steady period told now falls in a window's bad stretch.
+local function overSteady(o)
+  if o.kind ~= "steady" or o.src == "profile" then return nil end
+  -- (the period [t1 - dur, t1]: one that only overlaps the bad stretch is dropped whole)
+  local t = num(o.t1) and o.t1 or st.s.t
+  local tA = t - (num(o.dur) and o.dur or 0)
+  for i = #(st.overWins or {}), 1, -1 do
+    local w = st.overWins[i]
+    if w.badT0 and t >= w.badT0 - OVER_EPS and tA <= math.max(w.t1, w.badT1 or 0) + OVER_EPS then return w end
+  end
+  return nil
+end
+
 local function tell(c, list, profile, frozen)
-  for _, o in ipairs(list) do
+  -- the losses first: a loss marks its window's bad stretch for the steady periods told in the same frame
+  local wins = {}
+  for i, o in ipairs(list) do
+    local w, t = overLoss(o)
+    if w then
+      wins[i] = w
+      w.badT0 = math.min(w.badT0 or t, t)
+      w.badT1 = math.max(w.badT1 or t, st.s.t)
+    end
+  end
+  for i, o in ipairs(list) do
     local f = {}
     for k, v in pairs(o) do
       if k ~= "gate" then f[k] = v end -- a slide credit's raw gate values stay out of the log
     end
     f.what, f.kind = o.kind, nil
+    local win = wins[i] or overSteady(o)
+    -- a slide born in a bend overshoot's window raises no est (its c credit is as before, q138)
+    if o.kind == "slide_credit" and overLoss({kind = "loss", dir = "lat", src = o.src, t0 = o.t0}) then
+      o.noRaise, f.noRaise = true, "bend_over"
+    end
+    if win then f.skip, f.over = "bend_over", win.f end
     send(c, "learn_obs", f)
-    -- a profiling move's own observations are told, not applied: fearless/maneuver's
-    -- limit / floor results apply once per move (docs/v0.3.7-profiling-plan.md 3.5)
-    if o.src ~= "profile" then learnInto(c, o, profile, frozen) end
+    if win then
+      -- a loss while the bend asked over the learned value is no evidence of the grip, nor is the recovery's steady:
+      -- not learned, counted
+      st.s.skip.bend_over = (st.s.skip.bend_over or 0) + 1
+    elseif o.src ~= "profile" then
+      -- a profiling move's own observations are told, not applied: fearless/maneuver's
+      -- limit / floor results apply once per move (docs/v0.3.7-profiling-plan.md 3.5)
+      learnInto(c, o, profile, frozen)
+    end
     if o.src == "own" and (o.kind == "probe_abort" or (o.kind == "loss" and o.dir == "lat")) then
       st.lossN, st.lossKind, st.lossWhy, st.lossT = (st.lossN or 0) + 1, o.kind, o.why, st.t
     end
@@ -285,8 +379,11 @@ local function stepRun(runId, c, info)
     steer = num(electric("steering_input")) and electric("steering_input") or nil}
   local okD, dmg = pcall(function() return G("beamstate").damage end)
   if okD and num(dmg) then obs.damage = dmg end
-  local absOn = electric("absActive")
-  obs.abs = absOn == true or (num(absOn) and absOn > 0) or info.locking == true
+  local absOn, hasABS, brakeInput = electric("absActive"), electric("hasABS"), electric("brake_input")
+  local absActive = absOn == true or (num(absOn) and absOn > 0)
+  obs.absSys = src == "own" and absActive and (hasABS == true or (num(hasABS) and hasABS > 0))
+    and num(brakeInput) and brakeInput > 0
+  obs.abs = absActive or info.locking == true
   if src ~= "game_ai" then
     obs.beta, obs.slide, obs.tcs, obs.latErr = info.beta, info.slide, info.tcs, info.latErr
     obs.latLimited, obs.rNeed, obs.demand, obs.limit = info.latLimited, info.rNeed, info.demand, info.limit
@@ -307,7 +404,9 @@ local function stepRun(runId, c, info)
   if src == "own" and profile and not st.frozen then recordSteer(profile, info.steer, cont, dt) end
   local surf, bin = cont and cont.surf, L.bin(max(m.u, 0))
   obs.probing = src == "own" and GRIP.probing(profile, st.probe, surf, bin)
-  tell(c, L.step(st.s, obs, dt), profile, st.frozen)
+  local list = L.step(st.s, obs, dt)
+  overFrame(src == "own" and num(info.over) and info.over > 0 and info.over or nil, info.overId, dt)
+  tell(c, list, profile, st.frozen)
   if src == "own" then shadowStep(c, m, obs, info.ff, dt) end
   -- plan.probe: the bin under the car searches (after this frame's abort) in a bend that may
   st.probeNow = src == "own" and obs.probeOk == true and GRIP.probing(profile, st.probe, surf, bin)

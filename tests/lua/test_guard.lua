@@ -370,13 +370,76 @@ T.test("guard: leadStop's vUnk skip at the own stopA to the car's rear, and only
   local S = resp(150)
   T.eq(S.tracks[1].vUnk, true, "speed unknown")
   T.eq(GD.leadStop(S, PATH, {s = S0, v = 30, dims = DIMS}, STYLE), nil, "UNK_A (no stopA): skipped")
+  T.eq(GD.leadStop(S, PATH, {s = S0, v = 30, dims = DIMS, stopA = 3}, STYLE), nil,
+    "stopA 3, ~144 m ahead: a young respawn (q133a LEAD_CONFIRM_S)")
+  S.clock = GD.LEAD_CONFIRM_S
   local _, id = GD.leadStop(S, PATH, {s = S0, v = 30, dims = DIMS, stopA = 3}, STYLE)
   T.eq(id, 1, "stopA 3: within the reach, its stop kept")
+  S.clock = 0
   S = resp(180)
   T.eq(GD.leadStop(S, PATH, {s = S0, v = 30, dims = DIMS, stopA = 9}, STYLE), nil, "a strong brake: skipped")
+  -- (q133a, Codex) past LEAD_CONFIRM_S the reach rule alone still skips it
+  S.clock = GD.LEAD_CONFIRM_S
+  T.eq(GD.leadStop(S, PATH, {s = S0, v = 30, dims = DIMS, stopA = 9}, STYLE), nil,
+    "past LEAD_CONFIRM_S, a strong brake: still skipped by the reach")
   S.clock = TR.VUNK_S
   _, id = GD.leadStop(S, PATH, {s = S0, v = 30, dims = DIMS, stopA = 9}, STYLE)
   T.eq(id, 1, "VUNK_S later by the traffic clock: no skip")
+end)
+
+-- (q133a) The owner's drives 11.12. (A 222755 738.29, C 233319_2 383.46): a car respawned ~200 m ahead was a lead on
+-- its first sample (its old velocity and heading, q126), the car braked at full from 72-73 m/s and the lead was gone
+-- 0.1 s later (an oncoming car). A respawn farther than TR.SPAWN_MIN is no lead for LEAD_CONFIRM_S unless its
+-- velocity is settled; a car that drove into view (no respawn) is a lead on its first sample, and the guard's swept
+-- check still brakes for a slow respawn at once (crash A 462.72: the guard braked on the first frame).
+local function respawnAt(y, vy, dy)
+  local S = TR.new(STYLE)
+  TR.track(S, {car(1, 1.75, -60, 0, 20)}, -0.3)
+  TR.track(S, {car(1, 1.75, y, 0, vy, {hx = 0, hy = dy or 1})}, 0)
+  TR.project(S, CENTRE, {x = 1.75, y = 1.3, z = 0, halfLen = 2.3})
+  TR.classify(S)
+  return S
+end
+
+T.test("guard: leadStop - a respawn read as a lead on its old velocity ~214 m ahead, oncoming 0.1 s later -> "
+  .. "never a lead", function()
+  local S = respawnAt(220, 20)
+  T.ok(S.tracks[1].spawn ~= nil, "a respawn (jumped track)")
+  T.eq(S.tracks[1].class, "lead", "its first sample: a lead on the old velocity")
+  T.eq(GD.leadStop(S, PATH, {s = S0, v = 72, dims = DIMS, stopA = 7}, STYLE), nil, "first sample: no lead yet")
+  TR.track(S, {car(1, -1.75, 218, 0, -20)}, 0.1)
+  TR.project(S, CENTRE, {x = 1.75, y = 1.3 + 7.2, z = 0, halfLen = 2.3})
+  TR.classify(S)
+  T.eq(S.tracks[1].class, "oncoming", "next sample: oncoming")
+  T.eq(GD.leadStop(S, PATH, {s = S0 + 7.2, v = 72, dims = DIMS, stopA = 7}, STYLE), nil, "next sample: no lead")
+end)
+
+T.test("guard: leadStop - a slow car 185 m ahead from 76 m/s: driven into view a lead at once; respawned a lead once "
+  .. "confirmed, the guard brakes for it at once", function()
+  local rearY = 3.6 + 185 + 2.25
+  local S = traffic({car(1, 1.75, rearY, 0, 15)})
+  T.eq(S.tracks[1].spawn, nil, "driven into view: no respawn")
+  local stopS, id, vL = GD.leadStop(S, PATH, {s = S0, v = 76, dims = DIMS, stopA = 7}, STYLE)
+  T.eq(id, 1, "driven into view: a lead on its first observation")
+  near(vL, 15, 1e-6, "its speed")
+  T.ok(stopS ~= nil, "its stop")
+  S = respawnAt(rearY, 15)
+  T.eq(S.tracks[1].vUnk, nil, "a respawn on a measured 15 m/s (no guess)")
+  T.eq(GD.leadStop(S, PATH, {s = S0, v = 76, dims = DIMS, stopA = 7}, STYLE), nil, "respawned: not yet a lead")
+  local r = check(S, 76)
+  T.eq(r.action, "brake", "the guard's swept check brakes for it on the first sample")
+  T.eq(r.id, 1, "the guard: the respawn")
+  S.clock = GD.LEAD_CONFIRM_S
+  _, id = GD.leadStop(S, PATH, {s = S0, v = 76, dims = DIMS, stopA = 7}, STYLE)
+  T.eq(id, 1, "respawned: a lead after LEAD_CONFIRM_S")
+  S = respawnAt(rearY, 15)
+  for i = 1, 2 do TR.track(S, {car(1, 1.75, rearY + 1.5 * i, 0, 15)}, 0.1 * i) end
+  TR.project(S, CENTRE, {x = 1.75, y = 1.3, z = 0, halfLen = 2.3})
+  TR.classify(S)
+  T.eq(S.tracks[1].spawn.known, true, "two samples later its velocity is settled")
+  T.ok(S.clock < GD.LEAD_CONFIRM_S, "before LEAD_CONFIRM_S")
+  _, id = GD.leadStop(S, PATH, {s = S0, v = 76, dims = DIMS, stopA = 7}, STYLE)
+  T.eq(id, 1, "a settled velocity: a lead before LEAD_CONFIRM_S")
 end)
 
 T.test("guard: leadStop takes the nearest in the corridor, not the oncoming, a car behind or one in the next lane",
@@ -562,6 +625,34 @@ T.test("guard: an oncoming car holding its lane 1.0 m and 0.4 m from the own bod
     .. tostring(old.tc) .. " " .. tostring(old.action))
   local old1 = meetCheck(1.0, 0, withoutMeetKeys())
   T.eq(old1.tc, nil, "1.0 m, no meet keys: no conflict within 4 s either (as before)")
+end)
+
+-- (q129) A slower car the own one is passing (opts.passing), 0.5 m beside the own body on the line at MEET_X:
+-- the growing box (0.2 + 0.15 t) conflicts as the own car comes alongside ~2.5 s ahead; passed, it keeps
+-- the narrow envelope (0.1 + 0.03 t) while its sideways speed is under meetLatV, not when it drifts.
+local function passCheck(gap, vx, passing)
+  local S = TR.new(STYLE)
+  local list = {car(9, MEET_X + 0.95 + gap + 0.97, S0 + 40, vx or 0, 10, {wid = 1.94, hx = 0, hy = 1})}
+  for i = GD.SETTLE_FIXES - 1, 0, -1 do
+    TR.track(S, priorFrame(list, 0.1 * i), -0.1 * i)
+    TR.project(S, CENTRE, {x = MEET_X, y = S0 + 1.3, z = 0, halfLen = 2.3})
+  end
+  TR.classify(S)
+  local prof = SP.profile(MEET_PATH, {aLat = SP.const(8), aBrake = SP.const(STOP_A), aAccel = SP.const(3),
+    vMax = 25, v0 = 25, sStart = S0 + 100})
+  return GD.check(S, {path = MEET_PATH, prof = prof, s = S0 + 100, v = 25, dims = DIMS, stopA = STOP_A}, STYLE,
+    {passing = passing and {[9] = true} or nil})
+end
+
+T.test("guard: a car being passed 0.5 m beside the own body -> the narrow envelope, no conflict; "
+  .. "not passed or drifting -> the growing box conflicts (q129)", function()
+  local plain = passCheck(0.5, 0, false)
+  T.ok(plain.tc ~= nil, "not passed: a conflict " .. tostring(plain.tc) .. " " .. tostring(plain.action))
+  local passed = passCheck(0.5, 0, true)
+  T.eq(passed.tc, nil, "passed: no conflict")
+  T.eq(passed.action, "none", "passed: action")
+  local drift = passCheck(0.5, -0.8, true)
+  T.ok(drift.tc ~= nil, "passed but drifting 0.8 m/s: a conflict " .. tostring(drift.tc))
 end)
 
 T.test("guard: an oncoming car drifting towards us at 1 m/s 0.4 m off -> the guard's full envelope (a conflict)",

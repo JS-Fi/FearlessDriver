@@ -1971,3 +1971,135 @@ T.test("learn: a loose slide's duration rule reads the whole episode's load on a
   T.eq(first(o2, "slide").cause, "dur")
   T.eq(count(o2, "slide_credit"), 0)
 end)
+
+-- q138: ABS of a car with ABS is told as such; a credit carries its onset's acceleration --------
+
+T.test("learn: an ABS loss of a car with ABS carries sys; one with only the lock limiter (a car without ABS) does not",
+  function()
+  local function absRun(extra)
+    local s, out = L.new(), {}
+    local u = 30
+    feed(s, SETTLE + frames(0.6), function()
+      u = u - 6 * DT
+      local o = frame(u, 0, {src = "own", contact = DIRT, abs = true})
+      for k, v in pairs(extra) do o[k] = v end
+      return o
+    end, out)
+    finish(s, out)
+    return first(out, "loss")
+  end
+  local withAbs = absRun({absSys = true})
+  T.eq(withAbs.why, "abs")
+  T.eq(withAbs.sys, true, "the car's own ABS")
+  local limiter = absRun({})
+  T.eq(limiter.why, "abs")
+  T.eq(limiter.sys, nil, "the lock limiter of a car without ABS: a loss as before")
+end)
+
+T.test("learn: a 12 degree beta sign before or after ABS confirmation makes one ordinary brake loss", function()
+  local G = require("fearless/grip")
+  for _, betaAt in ipairs({0.1, 0.4}) do
+    local s, out, u = L.new(), {}, 25
+    local function brake(n, abs, beta)
+      feed(s, n, function()
+        u = u - 3.2 * DT
+        return frame(u, 0, {src = "own", contact = DIRT, abs = abs, absSys = abs, mu = 1, beta = beta})
+      end, out)
+    end
+    brake(SETTLE)
+    brake(frames(betaAt), true)
+    T.eq(count(out, "loss"), 0, "the episode is still open")
+    brake(1, true, rad(12))
+    brake(frames(0.3), true)
+    brake(frames(L.REARM_S))
+    T.eq(count(out, "loss"), 1)
+    local loss = first(out, "loss")
+    T.eq(loss.why, "abs")
+    T.eq(loss.sys, nil)
+    local ch = G.apply({surfaces = {}}, loss, {})
+    T.eq(ch[1].why, "loss")
+    T.near(ch[1].new, 0.57 * G.LOSS_CUT, 1e-9)
+  end
+end)
+
+T.test("learn: ABS braking uses the old loss path when any frame in the ax window is on asphalt", function()
+  local G = require("fearless/grip")
+  local s, out, u = L.new(), {}, 25
+  local function brake(n, contact, abs)
+    feed(s, n, function()
+      u = u - 3.2 * DT
+      return frame(u, 0, {src = "own", contact = contact, abs = abs, absSys = abs, mu = 1})
+    end, out)
+  end
+  brake(SETTLE, DIRT)
+  brake(1, ASPHALT) -- both ax endpoints are dirt
+  brake(frames(0.1), DIRT)
+  brake(frames(0.4), DIRT, true)
+  T.eq(count(out, "loss"), 1, "the ordinary loss is told during braking")
+  local loss = first(out, "loss")
+  T.eq(loss.surf, "DIRT")
+  T.eq(loss.sys, nil)
+  local ch = G.apply({surfaces = {}}, loss, {})
+  T.eq(ch[1].why, "loss")
+  T.near(ch[1].new, 0.57 * G.LOSS_CUT, 1e-9)
+end)
+
+T.test("vlearn: ABS evidence requires the own AI, installed ABS, and positive brake input", function()
+  for _, case in ipairs({{true, 0.6, "own", true}, {1, 0.6, "own", true}, {nil, 0.6, "own"}, {true, 0, "own"},
+    {true, 0.6, "game_ai"}}) do
+    local M, c, sent, car, env = adapterEnv("DIRT")
+    local values = env.electrics.values
+    values.hasABS, values.brake_input = case[1], case[2]
+    for i = 1, SETTLE + frames(0.4) do
+      car.u = car.u - 3.2 * DT
+      values.absActive = i > SETTLE
+      M.step("r1", c, {src = case[3]})
+    end
+    T.eq(#kindsOf(sent, "learn_obs"), case[4] and 0 or 1)
+    values.absActive = false
+    for _ = 1, frames(L.REARM_S) do M.step("r1", c, {src = case[3]}) end
+    local obs = kindsOf(sent, "learn_obs")
+    T.eq(#obs, 1)
+    T.eq(obs[1].why, "abs")
+    T.eq(obs[1].sys, case[4])
+    T.eq(#kindsOf(sent, "error"), 0)
+  end
+end)
+
+T.test("learn: a slide credit carries the onset's acceleration and time (q138)", function()
+  local _, out = ownSlide(ramp(10, 20), 2, function()
+    return {contact = DIRT, latErr = 0.3, pathLat = 5, tcs = 0.6}
+  end, nil, {contact = DIRT})
+  local o = first(out, "slide_credit")
+  T.ok(o ~= nil, "a credit candidate")
+  T.ok(type(o.a0) == "number" and o.a0 > 0, "a0 " .. tostring(o.a0))
+  T.near(o.aEvidence, 5, 1e-9)
+  T.ok(type(o.t0) == "number" and o.t0 > 0, "t0 " .. tostring(o.t0))
+end)
+
+T.test("learn: five one-frame slide onset spikes cannot raise est past the 2.2 m/s^2 history", function()
+  local G = require("fearless/grip")
+  local s, out, run = L.new(), {}, G.newProbeRun()
+  local curve = ownFrame({r = 2.2 / 20, contact = DIRT, pathLat = 3, mu = 0.65, lineK = 0.01})
+  local p = {surfaces = {DIRT = {lat = {G.newBin(), {0.15, 0.2, 0.1, 1, 0, 0}}}}}
+  G.resetQuiet()
+  for _ = 1, 5 do
+    feed(s, SETTLE, curve, out)
+    feed(s, frames(0.4), function(i)
+      local o = {}
+      for k, v in pairs(curve) do o[k] = v end
+      o.r, o.beta, o.slide = (i == 1 and 12 or 2.2) / 20, rad(5), 0.4
+      return o
+    end, out)
+    feed(s, frames(1.1), ownFrame({r = 0, contact = DIRT, lineK = 0}), out)
+  end
+  T.eq(count(out, "slide_credit"), 5)
+  for _, o in ipairs(out) do
+    if o.kind == "slide_credit" then
+      T.near(o.a0, 12, 1e-9)
+      T.near(o.gate.aEvidence, 2.2, 1e-9)
+      G.apply(p, o, {run = run, t = o.t0})
+    end
+  end
+  T.near(p.surfaces.DIRT.lat[2][G.EST], 0.9 * 2.2 / (0.65 * L.GRAVITY), 0.0005)
+end)

@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-BUILDER_VERSION = 14  # 2: wx_* columns; 3: mark column; 4: hand_meet rows, the split stratified per source;
+BUILDER_VERSION = 16  # 2: wx_* columns; 3: mark column; 4: hand_meet rows, the split stratified per source;
 # 5: exclude decision times near recoveries; 6: exclude decision-to-outcome spans overlapping recoveries
 # 7: explore column; 8: mod column, GE decision time t, outcome time t_out and telemetry damage hit for AI rows, a pass whose crash caused the recovery kept
 # 9: pm column (what the pass model did with the decision: go, wait, spent, try, rule; None = it does not drive)
@@ -15,6 +15,8 @@ BUILDER_VERSION = 14  # 2: wx_* columns; 3: mark column; 4: hand_meet rows, the 
 # 12: flex column (q109 pass length draws)
 # 13: turner column (q119: a hit by a traffic car that turned round on the road) and the recover.LEFT_OUT windows
 # 14: q123 hand_pass / hand_skip rows carry the three abilities (fv 2) when the log lets them be rebuilt (hand.abilities)
+# 15: confirmed episode faults, encounter summaries and optional decision/outcome columns
+# 16: level column (q103: the driving level, 30-150, of an AI decision; None = a log from before the level)
 DV_SUPPORTED = frozenset({1})  # decision-schema versions the builder reads
 PASS_ABILITIES = ("aAcc", "aBrk", "aLat")
 PASS_V1 = ["v", "vL", "gapL", "ids", "gapMode", "dPass", "tPass", "sight", "need", "needSpawn", "boldMin",
@@ -44,11 +46,17 @@ ROW_KEYS = [
     # (q109: act1 the first act, lost s against v0, hit a damage rise beside THAT car, rule the most cautious act
     # the rules would have chosen; None = the log had none. hit is the bool of a meet row, a number on a pass row)
     "act1", "lost", "rule",
-    # hand rows (the customer's own driving against the shadow verdict)
+    # hand rows (the customer's own driving against the shadow verdict); AI pass rows get side from dec_out
     "clean", "crash", "side", "standing", "ai_verdict", "too_cautious",
     # BeamNG.Earth weather at the decision (latest ``wx`` event before it; None = the log had none)
     "wx_on", "wx_rain", "wx_snow", "wx_tempC", "wx_code",
     # the owner's mark key: "good" / "bad" when the decision falls in a mark's 20 s window (None = no mark)
     "mark",
     "split",
+    "opt", "arm", "cand", "gapS_min", "tail_pred", "dv0", "dvDec", "fault", "level",
+]
+
+ENC_KEYS = [
+    "enc_id", "session", "file", "mod", "run_id", "car", "t0", "t1", "arm", "mid", "opt", "end",
+    "behind", "starts", "aborts", "crash", "near",
 ]

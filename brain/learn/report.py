@@ -7,7 +7,7 @@ from collections import defaultdict
 from brain.dataset.schema import PASS_ABILITIES
 
 from .features import raw_input
-from .train import FAILED, Row, Training, is_start
+from .train import FAILED, MIN_OPT, Row, Training, is_start
 
 
 def readiness(rows: list[Row]) -> list[str]:
@@ -74,8 +74,15 @@ def compare_versions(rows: list[Row], v1: Training, v2: Training) -> tuple[str, 
     return "\n".join(lines), reasons
 
 
+def switch_line(result: Training) -> str:
+    """Which version the opening-1 draw counts give (mfv 3 needs MIN_OPT draw encounters for each value)."""
+    counts = ", ".join(f"{name} {n}" for name, n in result.openings.items())
+    return (f"mfv 3 switch: draw encounters {counts or 'none'} (each needs {MIN_OPT}); "
+            f"trained as mfv {result.model.mfv}")
+
+
 def report(rows: list[Row], result: Training) -> str:
-    lines = [f"model feature version: {result.model.mfv}"]
+    lines = [f"model feature version: {result.model.mfv}", switch_line(result)]
     for act in ("start", "wait"):
         ai = [row for row in rows if row.get("source") == "ai_pass" and row.get("act") == act]
         v2 = [row for row in ai if row.get("fv") == 2]
@@ -88,8 +95,9 @@ def report(rows: list[Row], result: Training) -> str:
         complete = sum(all(name in raw for name in PASS_ABILITIES) for row in v2 if (raw := raw_input(row.get("x"), 2)))
         lines.append(f"fv 2 coverage, {label}: {len(v2)}/{len(hand)} ({complete} with all three abilities)")
     for name, stats in result.stats.items():
+        metric = "log-scale squared error" if name == "wait" else "log loss"
         lines.append(f"{name}: rows {stats.rows}, positives {_value(stats.positives)}, sessions {stats.sessions}, "
-                     f"kind {stats.kind}, CV loss {_value(stats.loss)} vs const {_value(stats.const_loss)}, "
+                     f"kind {stats.kind}, CV {metric} {_value(stats.loss)} vs const {_value(stats.const_loss)}, "
                      f"AUC {_value(stats.auc)}")
     groups = defaultdict(list)
     for i, row in enumerate(rows):

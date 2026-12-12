@@ -498,7 +498,7 @@ local function resample(pts)
       local hw = finite(p.hw) and p.hw > 0 and p.hw or nil
       local q = {x = p.x, y = p.y, z = num(p.z, 0), hw = hw, given = hw ~= nil and p.hwGiven ~= false,
         hwGiven = p.hwGiven, junction = p.junction == true or nil, jlegs = p.jlegs, mxL = finite(p.mxL) and p.mxL or nil,
-        mxR = finite(p.mxR) and p.mxR or nil}
+        mxR = finite(p.mxR) and p.mxR or nil, sxL = finite(p.sxL) and p.sxL or nil, sxR = finite(p.sxR) and p.sxR or nil}
       local last = src[#src]
       local d = last and sqrt((q.x - last.x) ^ 2 + (q.y - last.y) ^ 2) or 0
       if not last or d > 1e-6 then
@@ -524,6 +524,7 @@ local function resample(pts)
     if given and hw then
       local q = out[#out]
       q.mxL, q.mxR = mxBetween(a.mxL, b.mxL, t), mxBetween(a.mxR, b.mxR, t)
+      q.sxL, q.sxR = mxBetween(a.sxL, b.sxL, t), mxBetween(a.sxR, b.sxR, t)
     end
   end
   if #out < 2 then return nil end
@@ -630,7 +631,33 @@ local OUTER_RANK = {flat = 1, kerb = 2, bad = 3}
 -- takes the worse kind, or of the same kind the inner place.
 -- ext (a flat record's, L3a): its flat extent, m beyond (x, y) along the
 -- normal; two flat ones merged keep the nearer extent (bad wins).
-local function outerRecord(om, x, y, nx, ny, kind, z, ext)
+-- sh (q136, a flat record's shoulder survey: {x, lim, brk}, from (x, y) along the normal): the shoulder extent x (nil:
+-- the ext's) of a survey that went on beyond the material's, the limit lim it was aimed at (rec.sx, rec.sl) and
+-- whether it ended at a real break (brk, rec.sb: a ground step, a ditch, no ground, a pole or level ray) rather than at
+-- its aim (the 0.5 m step grid ending short of lim, or the reach). It never touches ext: the normal line reads only
+-- ext, the shoulder room rec.sx. Two surveys merge by their breaks: the nearest real break wins, else the farther (a
+-- survey that reached its limit says nothing beyond it); sl keeps the farthest limit.
+local function mergeShoulder(rec, off, ext, sh)
+  if not sh then return false end
+  local xOld = rec.sx or rec.ext -- (in rec's frame)
+  local lOld = rec.sl or xOld
+  local xNew = (sh.x or ext) and off + (sh.x or ext) or nil
+  local lNew = off + sh.lim
+  local brkO = xOld and rec.sb == true
+  local brkN = xNew and sh.brk == true
+  local x
+  if brkO and brkN then x = min(xOld, xNew)
+  elseif brkO then x = xOld
+  elseif brkN then x = xNew
+  else x = xOld and xNew and max(xOld, xNew) or xNew or xOld end
+  local l = lOld and max(lOld, lNew) or lNew
+  local b = (brkO or brkN) and true or nil
+  local changed = x ~= rec.sx or l ~= rec.sl or b ~= rec.sb
+  rec.sx, rec.sl, rec.sb = x, l, b
+  return changed
+end
+
+local function outerRecord(om, x, y, nx, ny, kind, z, ext, sh)
   local r2 = M.MERGE * M.MERGE
   local rec = around(om, x, y, function(r)
     return sameEdge(r, nx, ny) and sameLevel(r.z, z) and (r.x - x) ^ 2 + (r.y - y) ^ 2 <= r2
@@ -641,17 +668,24 @@ local function outerRecord(om, x, y, nx, ny, kind, z, ext)
     -- (the flat extents as laterals from rec's place along its normal)
     local xNew = kind == "flat" and finite(ext) and off + ext or nil
     local xOld = rec.kind == "flat" and finite(rec.ext) and rec.ext or nil
+    local changed = false
+    if kind == "flat" and rec.kind == "flat" and mergeShoulder(rec, off, ext, sh) then changed = true end
     if OUTER_RANK[kind] > OUTER_RANK[rec.kind] or (kind == rec.kind and inner) then
       rec.x, rec.y, rec.kind = x, y, kind
       if kind == "flat" then
         local xm = xOld and xNew and min(xOld, xNew) or xNew or xOld
         rec.ext = xm and xm - off or nil
+        -- (the shoulder's laterals moved with the place)
+        if rec.sx then rec.sx = rec.sx - off end
+        if rec.sl then rec.sl = rec.sl - off end
       else
-        rec.ext = nil
+        rec.ext, rec.sx, rec.sl, rec.sb = nil, nil, nil, nil
       end
       om.ver = (om.ver or 0) + 1
     elseif kind == "flat" and rec.kind == "flat" and xNew and not (xOld and xOld <= xNew) then
       rec.ext = xNew
+      om.ver = (om.ver or 0) + 1
+    elseif changed then
       om.ver = (om.ver or 0) + 1
     end
     return
@@ -662,7 +696,10 @@ local function outerRecord(om, x, y, nx, ny, kind, z, ext)
     list = {}
     om.cells[key] = list
   end
-  list[#list + 1] = {x = x, y = y, nx = nx, ny = ny, kind = kind, z = z, ext = kind == "flat" and ext or nil}
+  local isFlat = kind == "flat"
+  list[#list + 1] = {x = x, y = y, nx = nx, ny = ny, kind = kind, z = z, ext = isFlat and ext or nil,
+    sx = isFlat and sh and (sh.x or ext) or nil, sl = isFlat and sh and sh.lim or nil,
+    sb = isFlat and sh and sh.brk or nil}
   om.n, om.ver = om.n + 1, (om.ver or 0) + 1
 end
 
@@ -682,32 +719,56 @@ end
 -- to its material extent mx (> o): the lateral of the flat run's last
 -- point, capped POLE_PAD inside a level ray's hit. Returns it and the rays
 -- cast.
-local function flatExtent(cast, p, nx, ny, e, o, zc, ze, mx)
-  local lim, x, used = min(o + LN.EXT_MAX - M.OUTER_REACH, mx) + 1e-9, o, 0
+-- (q136) wx (> mx, or without mx the shoulder's alone): the flat run goes on to wx when it reached mx; the
+-- second result is that shoulder extent (flat to wx or to where it broke, capped by the same level rays), the
+-- first is exactly the run to mx alone (nil without mx): a pole beyond mx's proof never narrows it.
+-- The third result: whether the shoulder run ended at a real break (a ground step, a ditch, no ground, a level ray's
+-- hit) and not at its aim (the step grid ended short of wx, or the reach): only a real break says anything about what
+-- lies beyond (mergeShoulder). The last: the rays cast.
+local function flatExtent(cast, p, nx, ny, e, o, zc, ze, mx, wx)
+  local reach = o + LN.EXT_MAX - M.OUTER_REACH
+  local limM = mx and min(reach, mx) + 1e-9 or nil
+  local lim = wx and min(reach, max(wx, mx or wx)) + 1e-9 or limM
+  local x, xm, used, brk = o, limM and o or nil, 0, false
   local m = o + M.OUTER_EXT_STEP
   while m <= lim do
     local d = outerOff(cast, p, nx, ny, e, zc, ze, m)
     used = used + 1
-    if not d or abs(d) > M.EDGE_DZ then break end
-    x, m = m, m + M.OUTER_EXT_STEP
+    if not d or abs(d) > M.EDGE_DZ then
+      brk = true
+      break
+    end
+    x = m
+    if limM and m <= limM then xm = m end
+    m = m + M.OUTER_EXT_STEP
   end
   -- (to o too: the body now goes where the old reach's single OUTER_WALL_H
   -- ray was the only one) along the chord (its slope per m of lateral)
   local sl = (ze - zc) / e
   local dl = sqrt(1 + sl * sl)
   local dir = {x = nx / dl, y = ny / dl, z = sl / dl}
+  local xw = x
   for _, h in ipairs(M.OUTER_LEVEL_H) do
-    local len = (x - e) * dl
-    if len <= 0 then break end
-    local hit = cast({x = p.x + e * nx, y = p.y + e * ny, z = ze + h}, dir, len)
+    local len = ((xm or xw) - e) * dl
+    local lenW = (xw - e) * dl
+    if len <= 0 or lenW <= 0 then break end
+    local hit = cast({x = p.x + e * nx, y = p.y + e * ny, z = ze + h}, dir, math.max(len, lenW))
     used = used + 1
-    if finite(hit) and hit >= 0 and hit < len then x = min(x, e + hit / dl - M.POLE_PAD) end
+    if finite(hit) and hit >= 0 then
+      local hx = e + hit / dl - M.POLE_PAD
+      if xm and hit < len then xm = min(xm, hx) end
+      if hit < lenW then xw, brk = min(xw, hx), true end
+    end
   end
-  return x, used
+  -- (the shoulder's extent is never less than the material's: that proof stands)
+  if xm then xw = max(xw, xm) end
+  return xm, xw, brk, used
 end
 
-local function outerSide(om, cast, p, nx, ny, e, o, zc, ze, mx)
-  local used, kind, lat, a, b, ext = 2, nil, nil, nil, nil, nil
+-- (q136) mx: the material extent beyond o to survey the flat extent to, wx: the shoulder extent beyond it to survey
+-- the shoulder's flat extent to (queueOuter): the record's ext is the material's alone, its sx the shoulder's.
+local function outerSide(om, cast, p, nx, ny, e, o, zc, ze, mx, wx)
+  local used, kind, lat, a, b, ext, ex, brk = 2, nil, nil, nil, nil, nil, nil, true
   -- the level ray first: a thin wall, a fence or a rail between the edge
   -- point and o (the downward rays step over it) is bad at its face
   local len = o - e
@@ -732,9 +793,9 @@ local function outerSide(om, cast, p, nx, ny, e, o, zc, ze, mx)
         a, b = q, o
       else
         kind, lat = "flat", o
-        if mx then
-          local x, n = flatExtent(cast, p, nx, ny, e, o, zc, ze, mx)
-          ext, used = x - o, used + n
+        if mx or wx then
+          local xm, xw, b, n = flatExtent(cast, p, nx, ny, e, o, zc, ze, mx, wx)
+          ext, ex, brk, used = xm and xm - o, xw - o, b, used + n
         end
       end
     end
@@ -759,8 +820,9 @@ local function outerSide(om, cast, p, nx, ny, e, o, zc, ze, mx)
     end
     lat = kind == "kerb" and a or e
   end
+  local sh = kind == "flat" and wx and {x = ex and ex + o - lat or 0, lim = wx - lat, brk = brk} or nil
   outerRecord(om, p.x + lat * nx, p.y + lat * ny, nx, ny, kind, num(p.z, nil),
-    kind == "flat" and mx and (ext or 0) or nil)
+    kind == "flat" and mx and (ext or 0) or nil, sh)
   return used
 end
 
@@ -785,27 +847,44 @@ M.START_OUTER_BUDGET = 2 * M.OUTER_RAYS * (M.START_REACH / M.STEP + 1)
 -- Whether the outer survey of sample p's side (normal (nx, ny)) is in om:
 -- an outer record of that edge and level within MERGE along the road and
 -- between the edge point and the outer offset (within LAT_TOL).
-local function outerKnown(om, p, nx, ny)
+-- (q136) sg (-1 left, 1 right): a sample with a shoulder extent beyond its material's and beyond the record's
+-- surveyed limit (rec.sl; without it the record's ext: a survey without the shoulder) is not known for a flat
+-- record: the survey is made again, to the shoulder's reach. Without a shoulder extent the place alone, as before.
+local function outerKnown(om, p, nx, ny, sg)
   local r2, lo, hi = M.MERGE * M.MERGE, p.e - M.LAT_TOL, p.oe + M.LAT_TOL
   local m = 0.5 * (p.e + p.oe)
   local z = num(p.z, nil)
+  local need
+  if sg and M.FLAT_WIDEN then
+    local mx, sx
+    if sg < 0 then mx, sx = p.mxL, p.sxL else mx, sx = p.mxR, p.sxR end
+    if sx and sx > p.oe and (not mx or sx > mx) then need = sx - 1e-6 end
+  end
   return around(om, p.x + m * nx, p.y + m * ny, function(r)
     if not (sameEdge(r, nx, ny) and sameLevel(r.z, z)) then return false end
     local ax, ay = r.x - p.x, r.y - p.y
     local l, along = ax * nx + ay * ny, ax * ny - ay * nx
-    return along * along <= r2 and l >= lo and l <= hi
+    if not (along * along <= r2 and l >= lo and l <= hi) then return false end
+    if need and r.kind == "flat" and l + (r.sl or r.ext or 0) < need then return false end
+    return true
   end) ~= nil
 end
 
 -- The material extent (L3a-2: p.mxL, p.mxR, fearless/matext) of sample
 -- p's side sg (-1 left, 1 right) when it reaches beyond the outer offset
 -- (the flat extent's survey wants it), else nil.
+-- (q136) The second result is the shoulder extent sxL, sxR (a flat grass or dirt shoulder beside the road:
+-- fearless/matext SHOULDER_GM) when it reaches beyond both the outer offset and the material's: the survey goes on
+-- to it as a record's own shoulder extent (rec.sx), while ext stays the material's alone.
 local function extOf(p, sg)
   -- (if/else: `sg < 0 and p.mxL or p.mxR` gave the left side the right's
   -- extent where the left has none)
-  local mx
-  if sg < 0 then mx = p.mxL else mx = p.mxR end
-  return M.FLAT_WIDEN and p.oe and mx and mx > p.oe and mx or nil
+  local mx, sx
+  if sg < 0 then mx, sx = p.mxL, p.sxL else mx, sx = p.mxR, p.sxR end
+  if not (M.FLAT_WIDEN and p.oe) then return nil end
+  local m = mx and mx > p.oe and mx or nil
+  local w = sx and sx > p.oe and (not m or sx > m) and sx or nil
+  return m, w
 end
 
 -- Queues the outer survey of sample p's side sg (normal (nx, ny); zc, ze:
@@ -817,7 +896,8 @@ local function queueOuter(pr, p, sg, nx, ny, zc, ze)
     pr.oq = q
   end
   q.n = q.n + 1
-  q[q.n] = {p = p, nx = nx, ny = ny, zc = zc, ze = ze, mx = extOf(p, sg)}
+  local mx, wx = extOf(p, sg)
+  q[q.n] = {p = p, nx = nx, ny = ny, zc = zc, ze = ze, mx = mx, wx = wx}
 end
 
 -- One queued outer survey (queueOuter): its rays.
@@ -831,7 +911,7 @@ local function outerEntry(om, cast, o)
     used = 2
     if not ze then return used end
   end
-  return used + outerSide(om, cast, p, o.nx, o.ny, p.e, p.oe, zc, ze, o.mx)
+  return used + outerSide(om, cast, p, o.nx, o.ny, p.e, p.oe, zc, ze, o.mx, o.wx)
 end
 
 -- The outer queue's surveys while one fits in the left rays and the credit
@@ -850,7 +930,7 @@ local function outerStep(pr, cast, left, carS)
   while q.head <= q.n do
     local o = q[q.head]
     if o.p.s >= carS then
-      local cost = (o.zc and M.OUTER_RAYS or OUTER_RERAYS) + (o.mx and M.OUTER_EXT_EXTRA or 0)
+      local cost = (o.zc and M.OUTER_RAYS or OUTER_RERAYS) + ((o.mx or o.wx) and M.OUTER_EXT_EXTRA or 0)
       if avail - used < cost then break end
       used = used + outerEntry(om, cast, o)
     end
@@ -858,7 +938,7 @@ local function outerStep(pr, cast, left, carS)
     q.head = q.head + 1
   end
   local head = q[q.head]
-  pr.ocredit = head and min(avail - used, OUTER_RERAYS + (head.mx and M.OUTER_EXT_EXTRA or 0)) or 0
+  pr.ocredit = head and min(avail - used, OUTER_RERAYS + ((head.mx or head.wx) and M.OUTER_EXT_EXTRA or 0)) or 0
   return used
 end
 
@@ -909,7 +989,7 @@ local function probeSample(pr, p, i, cast, spare)
       -- the first flat sample is no step
       if not why then rel[side] = {e = ze - zc, m = zm - zc} end
       -- (a moved edge point probed again: its outer survey once, MOVE_TOL)
-      if not why and map.outer and p.oe and not outerKnown(map.outer, p, nx, ny) then
+      if not why and map.outer and p.oe and not outerKnown(map.outer, p, nx, ny, sg) then
         queueOuter(pr, p, sg, nx, ny, zc, ze)
       end
       if why and dz then
@@ -947,7 +1027,7 @@ local function known(pr, p)
   if map.outer and p.oe then
     for sg = -1, 1, 2 do
       local nx, ny = sg * rx, sg * ry
-      if recs[sg].ok and not outerKnown(map.outer, p, nx, ny) then
+      if recs[sg].ok and not outerKnown(map.outer, p, nx, ny, sg) then
         queueOuter(pr, p, sg, nx, ny, nil, nil)
       end
     end
@@ -1021,8 +1101,10 @@ function M.probeStart(pts, map, cast, x, y, v)
   local ext = 0
   for _, p in ipairs(pr.samples) do
     if p.s >= carS and p.s <= carS + M.START_REACH then
-      if extOf(p, -1) then ext = ext + 1 end
-      if extOf(p, 1) then ext = ext + 1 end
+      for sg = -1, 1, 2 do
+        local m, w = extOf(p, sg)
+        if m or w then ext = ext + 1 end
+      end
     end
   end
   M.stepProbe(pr, cast, M.START_BUDGET, carS, v, M.START_REACH, M.START_FACE_BUDGET,
@@ -1451,11 +1533,18 @@ end
 -- window ending before either end of the reach leaves it unproven.
 -- The rear end alone can return the cap with a separate short-back flag,
 -- so line bounds can distinguish the window seam from a material gap.
-local function mxCap(pts, i, side, xw)
+-- (q136) With shoulder the extent is the material's or the shoulder's, the farther.
+local function mxOf(p, side, shoulder)
+  local m, x
+  if side < 0 then m, x = p.mxL, p.sxL else m, x = p.mxR, p.sxR end
+  if shoulder and finite(x) then return finite(m) and max(m, x) or x end
+  return m
+end
+
+local function mxCap(pts, i, side, xw, shoulder)
   local p = pts[i]
   local s = p.s
-  local cap
-  if side < 0 then cap = p.mxL else cap = p.mxR end
+  local cap = mxOf(p, side, shoulder)
   if not (finite(cap) and finite(s)) then return nil end
   for dir = 1, -1, -2 do
     local j = i + dir
@@ -1463,7 +1552,7 @@ local function mxCap(pts, i, side, xw)
       local q, m = pts[j], nil
       if not q and dir < 0 then return cap, true end
       if not (q and finite(q.s)) then return nil end
-      if side < 0 then m = q.mxL else m = q.mxR end
+      m = mxOf(q, side, shoulder)
       if not finite(m) then return nil end
       cap = min(cap, m)
       if dir * (q.s - s) >= xw - 1e-6 then break end
@@ -1510,6 +1599,9 @@ function M.outerLaterals(map, pts, B, o)
   local n, r2, cells, same = #pts, M.KERB_REACH * M.KERB_REACH, om.cells, M.SAME_EDGE
   local w2, ldz = M.OUTER_WIDEN_REACH * M.OUTER_WIDEN_REACH, M.LEVEL_DZ
   local flatOn = M.FLAT_WIDEN and not (type(o) == "table" and o.noFlat == true)
+  -- (q136) o.shoulder: the flat extent may reach the shoulder's (a grass or dirt shoulder, p.sxL, p.sxR; the
+  -- records surveyed beyond the material's proof count too); without it exactly the material's own
+  local shoulder = type(o) == "table" and o.shoulder == true
   -- the flat extent's window along the road (+-STEP, FLAT_GAP_TOL more,
   -- or the body's reach: the extents' min, no other kind) and its
   -- continuity's (the records bracketing both ends: +-2 STEP by default;
@@ -1548,11 +1640,15 @@ function M.outerLaterals(map, pts, B, o)
                 local along = ax * ny - ay * nx
                 local a2 = along * along
                 if a2 <= cw2 and flatOn then
-                  if rec.kind == "flat" and finite(rec.ext) then
+                  -- (q136) the shoulder's reading: its extent when the record has one (never less than the
+                  -- material's), else the material's
+                  local rx = rec.ext
+                  if shoulder and finite(rec.sx) then rx = finite(rx) and max(rx, rec.sx) or rec.sx end
+                  if rec.kind == "flat" and finite(rx) then
                     na = na + 1
                     alongs[na] = along
                     if a2 <= xw2 then
-                      local xl = ax * nx + ay * ny + rec.ext - side * k * a2 / 2
+                      local xl = ax * nx + ay * ny + rx - side * k * a2 / 2
                       xmin = xmin and min(xmin, xl) or xl
                     end
                   elseif a2 <= xw2 then
@@ -1589,7 +1685,7 @@ function M.outerLaterals(map, pts, B, o)
           if not kerb and flat and not baseBad(map, c, p.hw, nx, ny, z) then
             if side < 0 then out.fL[i] = flat else out.fR[i] = flat end
             if flatOn and not xother and na >= M.FLAT_MIN and xmin then
-              local mx, shortBack = mxCap(pts, i, side, xw)
+              local mx, shortBack = mxCap(pts, i, side, xw, shoulder)
               if mx and flatRun(alongs, na, xw - 2 * M.FLAT_GAP_TOL) and not baseBad(map, c, p.hw, nx, ny, z, M.SWEEP) then
                 local x = min(xmin, mx)
                 if shortBack then

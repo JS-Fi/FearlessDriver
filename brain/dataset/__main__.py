@@ -1,6 +1,6 @@
 """Training-set builder: ``python3 -m brain.dataset <logs...> [--all] [--since S] [--out DIR] [--val-frac F]``.
 
-Writes ``rows.jsonl`` and ``manifest.json`` (default ``data/learn/``) and prints the count report.
+Writes ``rows.jsonl``, ``enc.jsonl`` and ``manifest.json`` (default ``data/learn/``) and prints the count report.
 """
 
 from __future__ import annotations
@@ -22,15 +22,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", type=Path, default=Path("data/learn"), help="output folder (default data/learn)")
     ap.add_argument("--val-frac", type=float, default=0.2, help="share of each source's rows in val, whole session+car groups (default 0.2)")
     ap.add_argument("--no-write", action="store_true", help="only print the report")
+    ap.add_argument("--keep-faults", action="store_true", help="keep confirmed fault decision rows with their reason")
     args = ap.parse_args(argv)
     missing = [str(p) for p in args.paths if not p.exists()]
     if missing:
         print(f"not found: {', '.join(missing)}", file=sys.stderr)
         return 2
     files = select(args.paths, args.all, args.since)
-    rows, man = build(files, args.val_frac)
+    encounters = []
+    rows, man = build(files, args.val_frac, keep_faults=args.keep_faults, encounters=None if args.no_write else encounters)
     if not args.no_write:
-        write(args.out, rows, man)
+        write(args.out, rows, man, encounters)
     print(f"files: {len(files)}")
     print(report(man))
     return 0

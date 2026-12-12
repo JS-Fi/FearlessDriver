@@ -5,10 +5,10 @@
 -- run state from the car's messages and never decides about control on the
 -- car's behalf: in particular it never answers an `override` with a
 -- command. Responsibilities:
---   * the input actions (toggle, aggression +/-), the settings the menu
+--   * the input actions (toggle, level -/+ under the old aggression ids), the settings the menu
 --     changes (fearless_menu keeps them in /fearless/settings.json): driver
---     (own AI or game AI, for the next run), aggression, the own AI's limit
---     cap, obstacle detection and the own AI's obstacle evasion (both for
+--     (own AI or game AI, for the next run), the driving level (30-150 %,
+--     fearless/level: the own AI's experiments and the game AI's aggression), obstacle detection and the own AI's obstacle evasion (both for
 --     the next run) and the driving line (the car's
 --     fearless_vdraw); GE-side refusals (the own driver also refuses with
 --     traffic or parked cars on);
@@ -43,7 +43,7 @@
 local M = {}
 M.dependencies = {"fearless_util", "fearless_log", "fearless_profiles", "fearless_profiler", "fearless_tunestore"}
 
-local MOD_VERSION = "0.4.21"
+local MOD_VERSION = "0.4.26"
 local LOG_TAG = "fearless"
 local NOTICE_CATEGORY = "fearless"
 local NOTICE_TTL = 5
@@ -55,10 +55,9 @@ local ACK_TIMEOUT_S = 1.0           -- real time GE waits for `started`
 local ARRIVAL_DECEL = 3             -- m/s^2: arrival when dist < v^2/(2*3) + margin
 local ARRIVAL_MARGIN = 50           -- m
 local RECLAIM_MAX_AGE_S = 5         -- Ctrl+R fallback: GE's run info at most this old
-local AGGRESSION_DEFAULT, AGGRESSION_STEP = 0.6, 0.1
-local AGGRESSION_MIN, AGGRESSION_MAX = 0.3, 1.0
-local CAP_DEFAULT, CAP_STEP = 1.0, 0.1   -- own AI: ceiling of the limit share f (plan 2)
-local CAP_MIN, CAP_MAX = 0.5, 1.0
+local LV = require("fearless/level") -- the driving level (q103): the settings' one driving dial, 30-150 %
+local AGGRESSION_DEFAULT = LV.aggression(LV.DEFAULT) -- the game AI's aggression follows the level
+local CAP_DEFAULT = 1.0   -- own AI: the limit share f is always full (the level replaced the menu's cap, q103)
 local DRAW_CMD = "if fearless_vdraw then fearless_vdraw.setEnabled(%s) end"
 local ROUTE_POINTS = 10             -- route points per sample
 local ROUTE_LOG_EVERY = 5            -- the log keeps the route preview on every Nth sample
@@ -111,9 +110,9 @@ local arrival = false
 -- false once GE ended the run itself (button, no ack, switch, level end):
 -- late messages of that run are then only logged, not mirrored.
 local attached = false
-local aggression = AGGRESSION_DEFAULT
+local level = LV.DEFAULT     -- the driving level of the next run and of the running one (q103)
+local aggression = AGGRESSION_DEFAULT -- the game AI's, derived from the level (setLevel)
 local driver = DEFAULT_DRIVER  -- the driver of the next run
-local cap = CAP_DEFAULT
 local obstacles = true         -- obstacle detection of the next run (both drivers)
 local evasion = true           -- obstacle evasion of the next run (own AI)
 local showLine = false         -- the car draws its route (fearless_vdraw)
@@ -1524,7 +1523,7 @@ function M.materialExtents(pts, rhd, speed)
     return cnt, s
   end)
   if not okCall then
-    if type(pts) == "table" then for _, p in ipairs(pts) do p.mxL, p.mxR, p.way = nil, nil, nil end end
+    if type(pts) == "table" then for _, p in ipairs(pts) do p.mxL, p.mxR, p.way, p.sxL, p.sxR = nil, nil, nil, nil, nil end end
     st = {err = tostring(n)}
     n = 0
   end
@@ -1532,11 +1531,23 @@ function M.materialExtents(pts, rhd, speed)
   return n, st
 end
 
--- The literal and the stats (nil: no terrain)
+-- The literal and the stats (nil: no terrain). (q136) w.smatsL: the shoulder extents' literal, sent beside the
+-- mats or alone (M.smatsArg).
 function M.matsLiteral(w)
   local _, st = M.materialExtents(w.pts, w.src and w.src.rhd == true, w.speed)
   w.way = st and (st.way or 0) > 0 and st or nil
+  w.smatsL = M.MX.literalShoulder(w.pts)
   return M.MX.literal(w.pts), st
+end
+
+-- The shoulder extents' part of a command (q136): nothing without shoulder extents ("nil"), so a window without
+-- grass or dirt beside the road is byte-identical to the older wire (the car reads the missing argument or field as
+-- nil); else sep .. s. The shoulder goes on its own, without mats too: pos (setPath's positional arguments) then
+-- holds the mats' place with nil when m is none.
+function M.smatsArg(m, s, sep, pos)
+  if s == nil or s == "nil" then return "" end
+  if pos and (m == nil or m == "nil") then return sep .. "nil" .. sep .. s end
+  return sep .. s
 end
 
 -- One "mats" event per run window with the extents' stats (fearless/matext
@@ -1546,7 +1557,7 @@ function M.logMats(st, seq, dropped)
   local gms = type(st.gms) == "table" and table.concat(st.gms, "|") or nil
   logEvent("mats", {seq = seq, pts = st.pts, given = st.given, on = st.on, mesh = st.mesh,
     gms = gms ~= "" and gms or nil, sides = st.sides, beyond = st.beyond, lookups = st.lookups,
-    cached = st.cached, cut = st.cut and st.cut > 0 and st.cut or nil, roads = st.roads,
+    cached = st.cached, cut = st.cut and st.cut > 0 and st.cut or nil, roads = st.roads, sx = st.shoulder,
     ms = st.ms and round2(st.ms) or nil, dropped = dropped or nil, err = st.err})
 end
 
@@ -1633,25 +1644,36 @@ function M.matsArg(m, sep)
   return sep .. m
 end
 
--- The command call(j, m) with the junctions literal j and the mats literal
--- m fitted to WIN.CMD_BYTES: the mats (L3a-2) go first when the whole
--- command is over the limit or they cost junction legs, then junctionsLiteral
--- cuts legs as before. Returns the call, the junctions cut and whether the
--- mats were dropped.
-function M.fitCall(w, matsL, call)
-  local function with(m) return function(j) return call(j, m) end end
-  local c = with(matsL)
+-- The command call(j, m, sm) with the junctions literal j, the mats literal m and the shoulder literal sm fitted to
+-- WIN.CMD_BYTES (smatsL: the shoulder extents', q136, nil/"nil" none): when the whole command is over the limit or
+-- the extents cost junction legs, the shoulder goes first, then the mats (L3a-2), then junctionsLiteral cuts legs
+-- as before. Returns the call, the junctions cut and whether the mats were dropped (and whether the shoulder was).
+function M.fitCall(w, matsL, call, smatsL)
+  local function none(v) return v == nil or v == "nil" end
+  local function with(m, sm) return function(j) return call(j, m, sm) end end
+  local hasM, hasS = not none(matsL), not none(smatsL)
+  local c = with(hasM and matsL or "nil", hasS and smatsL or "nil")
   local jL, jCut, kept = junctionsLiteral(w, M.junctionRoom(c))
   local full = c(jL)
-  if matsL == "nil" then return full, jCut, false end
-  local over = #CMD_PREFIX + #full + #CMD_SUFFIX > WIN.CMD_BYTES
-  local c0 = with("nil")
+  if not (hasM or hasS) then return full, jCut, false, false end
+  local c0 = with("nil", "nil")
   local jL0, jCut0, kept0 = junctionsLiteral(w, M.junctionRoom(c0))
-  -- (kept: the junction marks listed plus the legs: dropping the mats wins
-  -- whenever it keeps more junction data, marks or legs)
-  if not over and kept >= kept0 then return full, jCut, false end
+  local function fits(cc, jl, k)
+    -- (kept: the junction marks listed plus the legs: dropping the extents wins whenever it keeps more junction
+    -- data, marks or legs)
+    return #CMD_PREFIX + #cc(jl) + #CMD_SUFFIX <= WIN.CMD_BYTES and k >= kept0
+  end
+  if fits(c, jL, kept) then return full, jCut, false, false end
+  if hasM and hasS then
+    local c1 = with(matsL, "nil")
+    local jL1, jCut1, kept1 = junctionsLiteral(w, M.junctionRoom(c1))
+    if fits(c1, jL1, kept1) then
+      logMsg("W", string.format("fearless: shoulder mats dropped (%d bytes, %d junction legs cut)", #full, jCut))
+      return c1(jL1), jCut1, false, true
+    end
+  end
   logMsg("W", string.format("fearless: mats dropped (%d bytes, %d junction legs cut)", #full, jCut))
-  return c0(jL0), jCut0, true
+  return c0(jL0), jCut0, hasM, hasS
 end
 
 -- The window's points for the log at the car's precision (win_dump): x, y, z
@@ -1701,11 +1723,12 @@ local function sendWindow(why, wveh)
   local ptsL, goalL, lanesL, rhdL = ptsLiteral(w), goalLiteral(w), lanesLiteral(w), rhdLiteral(w)
   local matsL, mst = "nil", nil
   if not wveh then matsL, mst = M.cost:measure("materials", M.matsLiteral, w) end
-  local function call(j, m)
+  local function call(j, m, sm)
     return string.format("%s(%s, %s, %s, %s, %s, %s, %s%s)", wveh and "watchPath" or "setPath",
-      quote(wveh and win.watch.id or runId), num(seq), ptsL, goalL, lanesL, rhdL, j, M.matsArg(m, ", "))
+      quote(wveh and win.watch.id or runId), num(seq), ptsL, goalL, lanesL, rhdL, j,
+      M.matsArg(m, ", ") .. M.smatsArg(m, sm, ", ", true))
   end
-  local full, jCut, dropped = M.fitCall(w, matsL, call)
+  local full, jCut, dropped = M.fitCall(w, matsL, call, w.smatsL)
   command(veh, full)
   if not wveh then M.hold.sent(w) end
   local fields = windowFields(w, seq)
@@ -2120,8 +2143,8 @@ local function startRun()
   queue(veh, string.format(DRAW_CMD, tostring(showLine)))
   local profileOpt, profileEvents = profileOption(veh, id, vehId)
   local tuneOpt, tuneEvent = "", nil
-  local exploreP = w and M.dm.on and M.dm.EXPLORE_P or nil
-  local exploreOpt = exploreP and ", explore = {p = " .. num(exploreP) .. "}" or ""
+  -- (q103) the level decides the experiments (the car draws them above 100 %), not data mode
+  local levelOpt = ", level = " .. num(level)
   if w then tuneOpt, tuneEvent = M.tuneOption() end
   if w then
     local seq = nextSeq()
@@ -2129,33 +2152,34 @@ local function startRun()
     win.missing = false
     local ptsL, goalL, lanesL, rhdL = ptsLiteral(w), goalLiteral(w), lanesLiteral(w), rhdLiteral(w)
     local matsL, mst = M.cost:measure("materials", M.matsLiteral, w)
-    local function call(j, m)
+    local function call(j, m, sm)
       return string.format(
         "start(%s, {}, {driver = %q, cap = %s, obstacles = %s, evasion = %s, line = %q, "
           .. "path = {seq = %s, goalDist = %s, pts = %s, lanes = %s, rhd = %s, junctions = %s%s}%s})",
-        quote(id), "own", num(cap), tostring(obstacles), tostring(evasion), line, num(seq), goalL,
-        ptsL, lanesL, rhdL, j, M.matsArg(m, ", mats = "), profileOpt .. tuneOpt .. exploreOpt)
+        quote(id), "own", num(CAP_DEFAULT), tostring(obstacles), tostring(evasion), line, num(seq), goalL,
+        ptsL, lanesL, rhdL, j, M.matsArg(m, ", mats = ") .. M.smatsArg(m, sm, ", smats = "),
+        profileOpt .. tuneOpt .. levelOpt)
     end
-    local full, jCut, dropped = M.fitCall(w, matsL, call)
+    local full, jCut, dropped = M.fitCall(w, matsL, call, w.smatsL)
     command(veh, full)
     M.hold.sent(w)
     local f = windowFields(w, seq)
     win.mark = f.route_fix and "fix" or nil
     if jCut > 0 then f.j_cut = jCut end
     win.kind = f.route_kind -- the first update's hysteresis starts from the start window
-    f.cap, f.obstacles, f.evasion, f.line = cap, obstacles, evasion, line
+    f.cap, f.obstacles, f.evasion, f.line, f.level = CAP_DEFAULT, obstacles, evasion, line, level
     logEvent("ai_start_sent", f)
     M.logMats(mst, seq, dropped)
     if tuneEvent then logEvent("tune", tuneEvent) end
   else
     command(veh, string.format("start(%s, %s, {aggression = %s, obstacles = %s%s})", quote(id), nodesLiteral(nodes),
       num(aggression) or num(AGGRESSION_DEFAULT), tostring(obstacles), profileOpt))
-    logEvent("ai_start_sent", {nodes = #nodes, aggression = aggression, obstacles = obstacles})
+    logEvent("ai_start_sent", {nodes = #nodes, aggression = aggression, obstacles = obstacles, level = level})
     M.cost:measure("window", sendWindow, "start") -- the obstacle scan's window, queued after the start
   end
   for _, f in ipairs(profileEvents) do logEvent("profile", f) end
   logTraffic()
-  if M.dm.on then logEvent("data_mode", {on = true, why = "run_start", p = exploreP}) end
+  if M.dm.on then logEvent("data_mode", {on = true, why = "run_start"}) end
   pcall(M.wx.poll, true, "run")
   pcall(M.route.poll, "run")
 end
@@ -2213,7 +2237,7 @@ function M.startProfileRun(plan, g0)
   loadVdrive(veh)
   local profileOpt, profileEvents = profileOption(veh, id, vehId)
   command(veh, string.format("start(%s, {}, {driver = %q, plan = %s, g0 = %s, cap = %s, obstacles = true%s})",
-    quote(id), "profile", u.literal(plan), num(g0) or "nil", num(cap) or "nil", profileOpt))
+    quote(id), "profile", u.literal(plan), num(g0) or "nil", num(CAP_DEFAULT) or "nil", profileOpt))
   logEvent("ai_start_sent", {drv = "profile", move = plan.kind})
   for _, f in ipairs(profileEvents) do logEvent("profile", f) end
   return id
@@ -2293,7 +2317,6 @@ function M.trafficState() return trafficActive() end
 -- destination, and the log. Only the own driver's runs are served. (Kept in the
 -- table M.dm: this file is at Lua's limit of 200 local variables.)
 M.dm = {on = false, inst = nil, DEST_MIN_M = 400, DEST_FALLBACK_M = 150, DEST_MAX_M = 4000, DEST_CONE = 0.5,
-  EXPLORE_P = 0.2,
   BACK_AT_M = 25,
   FORWARD_STEP_M = 50, FORWARD_MAX_M = 400,
   FORWARD_GROUND_TOL = 1.5, FORWARD_LANE_M = 1.6, -- (q87 review) ground within this of the route point; lane offset without a road width
@@ -2575,56 +2598,38 @@ local function settingsChanged()
   end
 end
 
-local function stepValue(v, lo, hi)
-  if not isFinite(v) then return nil end
-  v = round1(v)
-  if v < lo then v = lo end
-  if v > hi then v = hi end
-  return v
-end
-
 local function drivingRun(drv)
   return (state == STARTING or state == DRIVING) and (drv == nil or runDriver == drv)
 end
 
-function M.setAggression(value, silent)
-  local v = stepValue(value, AGGRESSION_MIN, AGGRESSION_MAX)
+-- The driving level (q103, fearless/level): 30-150 % in 10 % steps, the one dial of both drivers. A running own
+-- run takes it at once (the car re-draws its experiments, an accepted pass keeps its own); a running game AI gets
+-- the aggression the level means. A number is rounded to a step and held inside the range; anything else is refused.
+function M.setLevel(value, silent)
+  local v = LV.valid(value)
   if not v then return false end
-  aggression = v
-  if drivingRun() then command(runVehicle(), string.format("setAggression(%s, %s)", quote(runId), num(v))) end
+  local from = level
+  level, aggression = v, LV.aggression(v)
+  if drivingRun("own") then command(runVehicle(), string.format("setLevel(%s, %s)", quote(runId), num(v))) end
+  if drivingRun("game") then command(runVehicle(), string.format("setAggression(%s, %s)", quote(runId), num(aggression))) end
   if silent then return true end
-  notice(string.format("Fearless Driver: aggression %.1f", v))
-  logEvent("aggression", {value = v})
+  notice(string.format("Fearless Driver: level %d%%", v))
+  logEvent("level", {value = v, from = from, aggression = aggression, driver = runDriver})
   settingsChanged()
   return true
 end
 
-local function changeAggression(delta)
-  local ok, err = pcall(M.setAggression, aggression + delta)
-  if not ok then logMsg("E", "aggression change failed: " .. errText(err)) end
+local function changeLevel(delta)
+  local ok, err = pcall(M.setLevel, LV.step(level, delta))
+  if not ok then logMsg("E", "level change failed: " .. errText(err)) end
 end
 
-function M.aggressionUp() changeAggression(AGGRESSION_STEP) end
+function M.levelUp() changeLevel(1) end
 
-function M.aggressionDown() changeAggression(-AGGRESSION_STEP) end
+function M.levelDown() changeLevel(-1) end
 
--- The own AI's limit cap (share of the learnt limit, plan 2); a running own
--- run follows it at once.
-function M.setCap(value, silent)
-  local v = stepValue(value, CAP_MIN, CAP_MAX)
-  if not v then return false end
-  cap = v
-  if drivingRun("own") then command(runVehicle(), string.format("setCap(%s, %s)", quote(runId), num(v))) end
-  if silent then return true end
-  notice(string.format("Fearless Driver: limit cap %d%%", floor(v * 100 + 0.5)))
-  logEvent("cap", {value = v})
-  settingsChanged()
-  return true
-end
-
-function M.capUp() return M.setCap(cap + CAP_STEP) end
-
-function M.capDown() return M.setCap(cap - CAP_STEP) end
+-- The input actions' ids and function names stay (the bindings survive): they change the level.
+M.aggressionUp, M.aggressionDown = M.levelUp, M.levelDown
 
 -- Obstacle detection of the next run (a run keeps the setting it started with).
 function M.setObstacles(on, silent)
@@ -2741,7 +2746,7 @@ function M.mark(kind)
 end
 
 function M.getSettings()
-  return {driver = driver, aggression = aggression, cap = cap, obstacles = obstacles, evasion = evasion,
+  return {driver = driver, level = level, obstacles = obstacles, evasion = evasion,
     showLine = showLine, line = line, dataMode = M.dm.on}
 end
 
