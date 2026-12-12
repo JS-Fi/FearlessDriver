@@ -244,7 +244,10 @@ local function blocks(b, cor, win, stuck)
   if not (finite(p.tx) and finite(p.ty)) then return nil end
   local yaw = finite(tr.byaw) and tr.byaw or 0
   local c = cos(yaw) * p.tx + sin(yaw) * p.ty
-  local kind = (other and c < M.FACING_COS and "other") or (same and c > M.SAME_COS and "same") or nil
+  -- (q134) "same" is every standing own-side car not facing the other way: one yawed across the lane
+  -- (a crash, between the lead and the oncoming cones) is class "stopped", the pass yields it as
+  -- standing (VEH.passYields) and would otherwise find nobody to take it
+  local kind = (other and c < M.FACING_COS and "other") or (same and c >= M.FACING_COS and "same") or nil
   if not kind then return nil end
   local lo, hi = corridorOver(cor, b.sF, b.sB)
   if lo ~= nil and b.hi >= lo and b.lo <= hi then return kind end

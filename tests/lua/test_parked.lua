@@ -372,3 +372,27 @@ T.test("parked: trackOf parses only its own ids", function()
   T.eq(PK.trackOf("x:1"), nil, "another prefix")
   T.eq(#E.leaks(env), 0, "no leaked globals")
 end)
+
+-- q134: a crashed car standing across the own lane (yawed 35..145 degrees off the route: neither the pass's
+-- lead cone nor the oncoming one) stopped for good. Its class is "stopped" and the pass yields it as
+-- standing (VEH.passYields), so the probe has to take it as a "same" blocker; before q134 it was nobody's
+-- (11.12. 0.4.23 drive: pass skip "standing" for 48 s, no evade probe at all).
+T.test("parked: q134 a standing car yawed across the lane is a same-way blocker", function()
+  local SW = STY.fearless.stuckWait
+  local function yawed(deg, back)
+    local a = math.rad(deg)
+    local c = car(1, 60, -1.75, {parked = false})
+    c.dir = {x = math.cos(a), y = math.sin(a), z = 0}
+    local S = still(traffic({c}), 1, SW)
+    return S
+  end
+  for _, deg in ipairs({40, 90, 140, -90}) do
+    local S = yawed(deg)
+    T.eq(S.tracks[1].class, "stopped", deg .. " deg: stopped")
+    local obs = PK.probe(S, WIN, EGO, {corridor = COR, stuckWait = SW, shoulder = PK.MEET_SHOULDER})
+    T.ok(obs and obs.id == "veh:1", deg .. " deg: a blocker")
+  end
+  -- unchanged: a car facing the other way keeps 9b's rule (3 s), a moving one is none
+  local O = still(traffic({car(1, 60, -1.75, {parked = false, back = true})}), 1, SW)
+  T.eq(PK.probe(O, WIN, EGO, {corridor = COR, stuckWait = SW}), nil, "facing the other way 2 s: 9b's 3 s rule")
+end)

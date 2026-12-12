@@ -43,7 +43,7 @@
 local M = {}
 M.dependencies = {"fearless_util", "fearless_log", "fearless_profiles", "fearless_profiler", "fearless_tunestore"}
 
-local MOD_VERSION = "0.4.27"
+local MOD_VERSION = "0.4.28"
 local LOG_TAG = "fearless"
 local NOTICE_CATEGORY = "fearless"
 local NOTICE_TTL = 5

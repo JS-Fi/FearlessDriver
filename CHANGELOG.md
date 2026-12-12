@@ -2,6 +2,11 @@
 
 Semantic versioning; newest first. Development versions are marked with their in-game test status.
 
+## 0.4.28 — 2026-12-12 (alpha, not yet tested in game)
+
+- A car standing across the lane (q134), e.g. after a crash and turned sideways, is now passed like a parked car once it has stood still for the usual wait. Before, it fit neither the "same way" nor the "facing" rule, and the own car waited behind it for good. A car the crossing logic is yielding to at a junction is left to the crossing wait.
+- Known open: on narrow gravel roads a parked car beside another obstacle, or a jam that fills both lanes, can still leave the car waiting (no corridor wide enough); a standstill escalation is under consideration.
+
 ## 0.4.27 — 2026-12-12 (alpha, not yet tested in game)
 
 - Wide multi-lane roads (q135): where the map gives the road's lane counts, the line's half-width cap follows them (lanes x 3.6 m / 2 + 0.4 m, at least the old 6 m, at most 9 m) instead of a fixed 6 m. On a 2+2 road (half-width 7.6 m) the car can use its whole own side. Outside passes the oncoming side of a two-way road keeps the old 6 m cap, so the car does not drift into oncoming lanes; passes use the wider room on both sides as before. Without lane counts nothing changes.

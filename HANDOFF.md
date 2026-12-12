@@ -1,7 +1,7 @@
 # Handoff
 Päivitetty: 2026-12-12 · Claude · main = 0.4.27 (815d406) · PC = 0.4.25 (synkattu 12.12.)
-GitHub: JS-Fi/FearlessDriver (JULKINEN, GPL-3.0). origin/main = 0.4.26-snapshot f5e6321 (paikallinen haara public); pre-release v0.4.26-dev (testaamaton dev build, zip). Push ja koodin PC-synkka vain pyynnöstä.
-Ohjattu ajo: jarrut s10
+GitHub: JS-Fi/FearlessDriver (JULKINEN, GPL-3.0). origin/main = 0.4.27-snapshot 3731863 (haara public); pre-releaset v0.4.26-dev ja v0.4.27-dev (testaamattomia dev buildeja). Push ja koodin PC-synkka vain pyynnöstä.
+Ohjattu ajo: jarrut s12
 
 ## Työn alla
 OHJATTU AJO "jarrut" (briiffi ~/.claude/state/ohjaa-jarrut.md). Jono 1–5 VALMIS: q133a lead flicker, q133b/c analyysi,
@@ -17,9 +17,11 @@ Asiakas vastasi "Synkkaa PC:lle" → 0.4.25 synkattu PC:lle 12.12. Seuraavaksi a
 2. Asiakas 12.12.: pushattu + release ("testaamaton dev buildi"), ja "Ainakin q135 ja q133c voisi ottaa saman tien työn
    alle" → q135 (Codex, seniori katselmoi, 7720c33/cd67c4e) MERGATTU 9d56a82. q133c (bcf203f/a06e21c) mergattiin ja
    PERUTTIIN 29ec25c: Codex-katselmointi 3 Serious (etäisyyspito voi lykätä todellista jarrua), hyöty 8/85 lyhyttä jarrua;
-   kirjattu q133-analyysin §7 loppuun. 0.4.27 VALMIS 815d406 (koko Lua 2746/0). AVOIN KYSYMYS: pushataanko 0.4.27 +
-   pre-release v0.4.27-dev (snapshot: `git commit-tree main^{tree} -p origin/main` + Co-authored-by Claude, haara public,
-   `gh release create ... --target main --prerelease`). Muu jono: q132b, q134 (seisovan/kolaroituneen auton ohitus), q135 (line.HW_MAX kaistamäärän mukaan), q137 (kolarinupit opittaviksi,
+   kirjattu q133-analyysin §7 loppuun. 0.4.27 VALMIS 815d406 (koko Lua 2746/0), pushattu + v0.4.27-dev
+   (asiakas "Pushaa ja julkaise"). Asiakas: "Aloita q134" → KÄYNNISSÄ Sonnet High
+   isolation-worktreessa (haara q134-standing-car, 4078e6e:stä): diagnoosi etki 002243 (25395 vl 0, evade reject empty/edge,
+   71+61 s, teleportin jälkeen lost_control ×3) + 11.12. 24567 pass skip standing; korjaus jos selvä gate/bugi, muuten STOP +
+   ehdotus. Raportin jälkeen: lue diffi, Codex-katselmointi (KELTAINEN: vain katselmointi), koko Lua, merge, 0.4.28. Muu jono: q132b, q134 (seisovan/kolaroituneen auton ohitus), q135 (line.HW_MAX kaistamäärän mukaan), q137 (kolarinupit opittaviksi,
    ensin loki), q103 vaihe 3 (alle 100 % rauhallinen puoli, docs/briefs/q103_level.md), q133c vahdin turhat (analyysi §7).
 3. Seuraavan ajon lokista tarkista: `bend_over`-tapahtumat (tasolla > 100), `learn_obs skip=bend_over`, near-skipien mitat
    (e, need, wide, sx) nurmipientareilla, GE `mats`-eventin `cut`/`ms`/`sx` (pientareen hakubudjetti BUDGET_SHOULDER 3000).

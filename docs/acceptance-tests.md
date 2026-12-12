@@ -2,6 +2,12 @@
 
 Step-by-step checks per version, run in BeamNG.drive; newest first.
 
+## 0.4.28
+
+1. A two-lane road with traffic, own AI, level 100 %. When a traffic car crashes and stops turned across the own lane, expected: after a few seconds of standing still the car goes round it (log: `evade` events for that car, no endless `pass skip standing` with `veh_guard wait`).
+2. A junction where a crossing car stops in front of the own car. Expected: the car still waits for it as in 0.4.27 (log `cross` yield), it does not try to go round it.
+3. A normal drive. Expected: as 0.4.27.
+
 ## 0.4.27
 
 1. A wide 2+2 road (e.g. US 12 on Earth), own AI, level 100 %. Expected: in bends the car uses the full width of its own two lanes, not only about 5.6 m from the route centre; it does not cut into the oncoming lanes outside a pass.

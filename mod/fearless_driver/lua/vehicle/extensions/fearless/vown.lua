@@ -11877,6 +11877,7 @@ end
 -- fearless/evader ctx.accept for a parked car's pass (10.4 decision 4).
 function VEH.accept(c, cons, sol)
   st.resPend = nil
+  if st.obstacle and VEH.crossYields(st.obstacle.track) then return false, "cross" end
   local d, style = st.dims, VEH.style()
   local s0, s1, iv = VEH.resInterval(sol.path, sol.s, cons)
   local obs = st.obstacle
@@ -12540,7 +12541,8 @@ function VEH.parkProbe(k)
         if queue and queue.members[tid] and not queue.started and not squeeze then
           return not queue.ready or st.crossStop ~= nil or EVR.skips(ev, {id = id})
         end
-        return own[tid] == true or (kind == "same" and not squeeze and VEH.passFirst(tid)) or EVR.skips(ev, {id = id})
+        return own[tid] == true or VEH.crossYields(tid) or (kind == "same" and not squeeze and VEH.passFirst(tid))
+          or EVR.skips(ev, {id = id})
       end,
       corridor = {lo = -half, hi = half}, shoulder = VEH.PK.MEET_SHOULDER,
       field = field})
@@ -12549,6 +12551,18 @@ function VEH.parkProbe(k)
     obs.fx, obs.fy, obs.win = q.x, q.y, st.win
   end
   return obs
+end
+
+-- (q134 review) Whether the crossing plan yields to track tid now: a car
+-- crossing the path that stopped on the own half (class "stopped", yawed)
+-- is the crossing wait's, not the parked probe's. A parked car never is
+-- (re-review: the crossing plan can keep yielding to one reaching into the
+-- line's margin; the probe passes it as before q134).
+function VEH.crossYields(tid)
+  local d = st.crossPrev and st.crossPrev[tid]
+  if not (d ~= nil and d.action == "yield") then return false end
+  local tr = st.traffic and st.traffic.tracks and st.traffic.tracks[tid]
+  return not (tr and tr.class == "parked")
 end
 
 -- Whether the pass still has the first chance at a standing same-way car

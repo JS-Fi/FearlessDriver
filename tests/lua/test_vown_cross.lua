@@ -421,3 +421,28 @@ T.test("vown cross: 0.4.12 re-review 5: an old generation's yield -> no release 
   st.traffic, st.crossPrev, st.crossSeen, st.cornerWait, st.narrowStop, st.pkObs, st.crossStop, st.limName =
     saved[1], saved[2], saved[3], saved[4], saved[5], saved[6], saved[7], saved[8]
 end)
+
+-- (q134 review) A crossing car that stopped on the own half, yawed, is class "stopped" and fearless/parked's
+-- "same" blocker since q134: while the crossing plan yields to it, it is the crossing wait's, and the
+-- evader's accept turns a line round it down.
+T.test("vown cross: q134 review: a car yielded to at a crossing is not the parked probe's", function()
+  local r = run({speed = 10, maxS = 1, cars = function() return {} end})
+  local V, st = vown(r.game).debugVeh(), vown(r.game).debugState()
+  T.ok(st ~= nil, "the driver's state")
+  if not st then return end
+  local saved = {st.crossPrev, st.obstacle, st.traffic}
+  st.traffic = {tracks = {[77] = {gen = 1, class = "stopped"}, [79] = {gen = 1, class = "parked"}}}
+  st.crossPrev = {[79] = {action = "yield", gen = 1}}
+  T.eq(V.crossYields(79), false, "a parked car yielded to: still the probe's")
+  st.crossPrev = {[77] = {action = "yield", gen = 1}}
+  T.eq(V.crossYields(77), true, "a yield in force")
+  T.eq(V.crossYields(78), false, "another car")
+  st.crossPrev = {[77] = {action = "go", gen = 1}}
+  T.eq(V.crossYields(77), false, "a go: not yielded")
+  st.crossPrev = {[77] = {action = "yield", gen = 1}}
+  st.obstacle = {track = 77}
+  local ok, why = V.accept(nil, {}, {})
+  T.eq(ok, false, "accept turns the line down")
+  T.eq(why, "cross", "why cross")
+  st.crossPrev, st.obstacle, st.traffic = saved[1], saved[2], saved[3]
+end)
