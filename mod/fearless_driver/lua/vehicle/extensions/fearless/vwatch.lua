@@ -91,7 +91,6 @@ local STYLE = require("fearless/style")
 local PROFILE = require("fearless/profile")
 local LM = require("fearless/lanemode")
 local LN = require("fearless/line")
-local LANES = require("fearless/lanes")
 local EV = require("fearless/evade")
 local MT = require("fearless/meet")
 
@@ -229,9 +228,9 @@ local function markNarrow(path, halfWidth)
       local assumed = not counted and not (finite(lf) and finite(lb))
       if assumed then lf, lb = 1, 1 end
       if counted or assumed then
-        local hwc = math.min(p.hw, LN.HW_MAX)
+        local hwc = math.min(p.hw, LN.hwMax(p))
         local own = 2 * hwc * lf / (lf + lb)
-        local div = LANES.divider(lf, lb, hwc, rhd)
+        local div = LN.divider(lf, lb, hwc, rhd)
         local need = 2 * halfWidth + LN.LANE_ASSUME_SPARE
         p.lown, p.lneed, p.lhw, p.lanes = own, need, hwc, assumed and "assumed" or "counted"
         p.narrow = (lf + lb == 1 or not div or own < need - 1e-9) or nil
@@ -258,7 +257,7 @@ local function meetOffs(path, k, d, tr)
       if not (p and finite(pq.lat)) then return nil end
       local dv = 0
       if not p.narrow and finite(p.hw) and p.hw > 0 then
-        dv = LANES.divider(p.lf, p.lb, math.min(p.hw, LN.HW_MAX), path.rhd) or 0
+        dv = LN.divider(p.lf, p.lb, math.min(p.hw, LN.hwMax(p)), path.rhd) or 0
       end
       local o = sgn * (pq.lat - dv)
       best = best and math.min(best, o) or o

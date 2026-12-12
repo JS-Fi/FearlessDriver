@@ -2,6 +2,11 @@
 
 Step-by-step checks per version, run in BeamNG.drive; newest first.
 
+## 0.4.27
+
+1. A wide 2+2 road (e.g. US 12 on Earth), own AI, level 100 %. Expected: in bends the car uses the full width of its own two lanes, not only about 5.6 m from the route centre; it does not cut into the oncoming lanes outside a pass.
+2. A normal two-lane road. Expected: drives as 0.4.26.
+
 ## 0.4.26
 
 1. Gravel or dirt road with bends, own AI, level 100 %, a car with ABS, 15 min. Expected: early on the bends are as cautious as in 0.4.25; after a few slides the car recovers from, the bend speeds on that surface rise noticeably (log: `learn_obs` rows with why `slide_evidence`, the lateral est above 0.57). A slide the car loses still slows the next bends.

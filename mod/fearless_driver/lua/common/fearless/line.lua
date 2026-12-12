@@ -11,7 +11,7 @@
 --            not a wider road) within the sample's leg (a corner's or a
 --            junction's split is not crossed: each road keeps its own width,
 --            BOUND_SLOPE tapers into a narrower one; 0.4.3 5c-B) and capped
---            at HW_MAX. A sample without a
+--            at the lane-based half-width limit. A sample without a
 --            given width (hwGiven false: a default or a neighbour's width)
 --            gets CENTRE: no knowledge of the road, no cutting. The bounds
 --            are never narrower than CENTRE (a narrow road drives as the
@@ -107,9 +107,13 @@ local abs, min, max, huge, sqrt = math.abs, math.min, math.max, math.huge, math.
 -- m: kept between the car's side and the road edge (the edge is the node
 -- radius, which is not a surveyed kerb)
 M.EDGE_MARGIN = 0.4
--- m: the widest half-width the line uses (wide junction areas and car parks
--- are not road)
+-- m: the half-width cap without lane counts and the minimum cap with them.
 M.HW_MAX = 6
+-- m: nominal width per counted lane and extra room per side of the road.
+M.LANE_W = 3.6
+M.LANE_EXTRA = 0.4
+-- m: the largest cap, even where the map marks more lanes.
+M.HW_MAX_LANES = 9
 -- m: the reach of the half-width's sliding minimum on each side
 M.NARROW_REACH = 15
 -- sideways m per m along the road: the fastest a bound may widen (it
@@ -227,6 +231,20 @@ M.LANE_ALAT = 4
 
 local function finite(x)
   return type(x) == "number" and x == x and x > -huge and x < huge
+end
+
+-- The line's half-width cap for a sample's directed map lane counts.
+function M.hwMax(p)
+  local lf, lb = p.lf, p.lb
+  if not (finite(lf) and finite(lb) and lf >= 0 and lb >= 0) then return M.HW_MAX end
+  return min(max((lf + lb) * M.LANE_W / 2 + M.LANE_EXTRA, M.HW_MAX), M.HW_MAX_LANES)
+end
+
+-- Divider on the capped width. On an asymmetric road with more own lanes,
+-- keep the previous divider if widening would move it toward oncoming traffic.
+function M.divider(lf, lb, hw, rhd)
+  if finite(lf) and finite(lb) and lf > lb then hw = min(hw, M.HW_MAX) end
+  return LANES.divider(lf, lb, hw, rhd)
 end
 
 -- A sample's place on the raw route's s (path's p.sr where the window has
@@ -403,11 +421,11 @@ end
 
 -- The edge margin a side gets back (sideMags' rlf, 0.4.3 5j-A) where a
 -- surveyed kerb face beyond hw widened its room to edge re: the bound's
--- edge term min(hwE, HW_MAX) - EDGE_MARGIN becomes re - OUTER_FACE_MARGIN
+-- edge term hwC - EDGE_MARGIN becomes re - OUTER_FACE_MARGIN
 -- (never less); nil without re.
-local function giveBack(re, hwEi)
-  if not (finite(re) and finite(hwEi)) then return nil end
-  return max(0, (re - M.OUTER_FACE_MARGIN) - (min(hwEi, M.HW_MAX) - M.EDGE_MARGIN))
+local function giveBack(re, hwC)
+  if not (finite(re) and finite(hwC)) then return nil end
+  return max(0, (re - M.OUTER_FACE_MARGIN) - (hwC - M.EDGE_MARGIN))
 end
 
 -- The bound's most on a side widened to the kerb face re beyond hw (m, a
@@ -473,27 +491,25 @@ function M.trackAllowance(v, k, trackMin)
   return max(M.track(v, k), finite(t) and t or 0)
 end
 
--- The full road's bound magnitudes of sample p (i: its index, hwEi: its
--- narrowed half-width) left and right, before the inside of a bend and
--- the slope limit (see fullBounds). rlfL, rlfR (m, optional): a side's
+-- The full road's bound magnitudes of sample p (i: its index, hwL, hwR: its
+-- capped half-width on each side) left and right, before the inside of a
+-- bend and the slope limit (see fullBounds). rlfL, rlfR (m, optional): a side's
 -- edge margin given back (a narrow lane sample's NARROW_EDGE_MARGIN in
 -- place of EDGE_MARGIN), before the floor and the edge probe's cap.
 -- floL, floR (m, optional): the floor in place of CENTRE (the full road's
 -- roomFloors: never wider than the road's own room).
-local function sideMags(p, i, hwEi, halfWidth, speedAt, trackMin, ex, limL, limR, rlfL, rlfR, floL, floR)
+local function sideMags(p, i, hwL, hwR, halfWidth, speedAt, trackMin, ex, limL, limR, rlfL, rlfR, floL, floR)
   local fL, fR = floL or M.CENTRE, floR or M.CENTRE
   local magL, magR = fL, fR
-  if p.hwGiven and finite(hwEi) then
+  if p.hwGiven and finite(hwL) and finite(hwR) then
     local v = speedAt and speedAt(p) or nil
     local tk = M.trackAllowance(v, p.k, trackMin)
-    local base = min(hwEi, M.HW_MAX) - halfWidth - M.EDGE_MARGIN - tk
     -- (the terms kept on the sample for the log, 0.4.6: vown's narrow_stop
     -- made event; bhe the narrowed half-width, btk the tracking allowance,
     -- bexL / bexR the extra margins, bcpL / bcpR the edge probe's caps)
-    p.bhe, p.btk, p.bexL, p.bexR, p.bcpL, p.bcpR = min(hwEi, M.HW_MAX), tk, nil, nil, nil, nil
-    local bL, bR = base, base
-    if rlfL then bL = base + rlfL end
-    if rlfR then bR = base + rlfR end
+    p.bhe, p.btk, p.bexL, p.bexR, p.bcpL, p.bcpR = max(hwL, hwR), tk, nil, nil, nil, nil
+    local bL = hwL - halfWidth - M.EDGE_MARGIN - tk + (rlfL or 0)
+    local bR = hwR - halfWidth - M.EDGE_MARGIN - tk + (rlfR or 0)
     if ex then
       -- the extra margins come off before the CENTRE floor; the edge
       -- probe's cap (a magnitude) after it, floored again: the bounds
@@ -525,7 +541,7 @@ end
 -- m, or nil), sideLimit (function(pts, hwE) -> left, right tables, or
 -- nil)}, or nil. kerbs: opts.kerbs (see M.bounds) or nil. The CENTRE floor
 -- is never wider than the road's own room (roomFloors, 0.4.3 C1).
-local function fullBounds(pts, halfWidth, speedAt, trackMin, ex, kerbs)
+local function fullBounds(pts, halfWidth, speedAt, trackMin, ex, kerbs, rhd)
   local n = #pts
   local hwE = narrowed(pts, M.NARROW_REACH)
   local left, right = {}, {}
@@ -535,8 +551,13 @@ local function fullBounds(pts, halfWidth, speedAt, trackMin, ex, kerbs)
     local p = pts[i]
     local fL, fR = roomFloors(p, i, halfWidth, kL, kR, ou)
     -- a kerb face beyond hw (5j-A): the bound's edge term at the face
-    left[i], right[i] = sideMags(p, i, hwE[i], halfWidth, speedAt, trackMin, ex, limL, limR,
-      giveBack(p.reL, hwE[i]), giveBack(p.reR, hwE[i]), fL, fR)
+    local hwC = finite(hwE[i]) and min(hwE[i], M.hwMax(p)) or nil
+    local hwL, hwR, reL, reR = hwC, hwC, p.reL, p.reR
+    if rhd ~= nil and finite(p.lb) and p.lb > 0 and hwC and hwC > M.HW_MAX then
+      if rhd then hwR, reR = M.HW_MAX, nil else hwL, reL = M.HW_MAX, nil end
+    end
+    left[i], right[i] = sideMags(p, i, hwL, hwR, halfWidth, speedAt, trackMin, ex, limL, limR,
+      giveBack(reL, hwL), giveBack(reR, hwR), fL, fR)
     -- the inside of a tight bend (k > 0 bends right: the inside is +)
     local k = finite(p.k) and p.k or 0
     if k ~= 0 then
@@ -982,10 +1003,10 @@ local function laneBounds(pts, halfWidth, speedAt, trackMin, ex, rhd, entry, lx,
       local assumed = not counted and assume and not (finite(lf) and finite(lb))
       if assumed then lf, lb = 1, 1 end
       local narrow, div = false, nil
+      local hwc = min(hwE[i], M.hwMax(p))
       if counted or assumed then
-        local hwc = min(hwE[i], M.HW_MAX)
         local own = 2 * hwc * lf / (lf + lb)
-        div = LANES.divider(lf, lb, hwc, rhd)
+        div = M.divider(lf, lb, hwc, rhd)
         -- counted: narrow when the lane corridor (the divider's and the
         -- edge's margins and the tracking allowance beside the car) does
         -- not fit; on a wider own side the corridor is open as before
@@ -1016,7 +1037,7 @@ local function laneBounds(pts, halfWidth, speedAt, trackMin, ex, rhd, entry, lx,
         if rhd then rL = relief else rR = relief end
         p.narrow = true -- (before sideMags: opts.extraAt reads it, vown edgeOpts 0.4.6)
       end
-      local magL, magR = sideMags(p, i, hwE[i], halfWidth, speedAt, trackMin, ex, limL, limR, rL, rR)
+      local magL, magR = sideMags(p, i, hwc, hwc, halfWidth, speedAt, trackMin, ex, limL, limR, rL, rR)
       lo, hi = -magL, magR
       if narrow then
         p.narrow = true
@@ -1234,9 +1255,9 @@ end
 -- the bounds use: fearless/edge.sideLimits), kerbs = function(pts) ->
 -- left, right (tables of the kerb records' laterals, magnitudes from the raw
 -- route: fearless/edge.kerbLaterals; the full road's room, M.room)} (all
--- optional; without the last four the bounds are unchanged bit for bit, but
--- for the full road's floor: never wider than the road's own room). The lane mode also
--- takes opts.rhd (left-hand traffic), opts.entry (see applyEntry),
+-- optional). With opts.rhd set (true for left-hand traffic), full mode
+-- keeps the old cap on the oncoming side of a counted two-way road.
+-- The lane mode also takes opts.rhd, opts.entry (see applyEntry),
 -- opts.assumeTwoWay, opts.narrowHug and opts.meet (see the header; a meet
 -- without finite inner, sA and sZ is ignored), opts.oncoming (an oncoming
 -- car in range, 0.4.4 P3e: {sA, sZ}, its meeting's stretch, or true, the
@@ -1306,7 +1327,9 @@ function M.bounds(mode, car, opts)
     end
     return function(pts) return laneBounds(pts, halfWidth, speedAt, trackMin, ex, rhd, entry, lx, kerbs, nar) end
   end
-  return function(pts) return fullBounds(pts, halfWidth, speedAt, trackMin, ex, kerbs) end
+  local rhd
+  if type(opts) == "table" and type(opts.rhd) == "boolean" then rhd = opts.rhd end
+  return function(pts) return fullBounds(pts, halfWidth, speedAt, trackMin, ex, kerbs, rhd) end
 end
 
 -- The stage-1 corridor (path.build opts.corridorAt, 0.4.3 C1): per sample

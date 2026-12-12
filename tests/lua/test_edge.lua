@@ -5,6 +5,8 @@ if not package.path:find(COMMON, 1, true) then package.path = COMMON .. package.
 local T = require("testlib")
 local E = require("fearless/edge")
 local L = require("fearless/line")
+local P = require("fearless/path")
+local W = require("fearless/window")
 
 local HW = 4                      -- the roads' half-width (m)
 local EP = HW - L.EDGE_MARGIN     -- the edge point's offset: 3.6 m
@@ -88,6 +90,32 @@ local function reasons(map)
   for _, ev in ipairs(E.drainEvents(map)) do out[ev.side][ev.reason] = (out[ev.side][ev.reason] or 0) + 1 end
   return out
 end
+
+T.test("q135 edge: unpacked lane counts put probes and bounds at the same cap", function()
+  local pts = road(0, 40)
+  for _, p in ipairs(pts) do p.hw, p.lf, p.lb = 7.6, 2, 2 end
+  local lanes = W.packLanes(pts)
+  for _, p in ipairs(pts) do p.lf, p.lb = nil, nil end
+  local unknown = E.newProbe(pts, E.newMap())
+  T.near(unknown.samples[2].e, 5.6, 1e-12, "unknown counts keep the old probe")
+  T.eq(unknown.samples[2].oe, nil, "unknown counts skip the outer survey")
+  W.unpackLanes(pts, lanes)
+
+  local map, pr = probeAll(pts, terrain(function() return 0 end))
+  T.near(pr.samples[2].e, 7.2, 1e-12, "between wire points the probe reaches the outer lane")
+  T.eq(pr.samples[2].oe, nil, "skip the outer survey at the lane cap")
+  local path = P.build(pts)
+  local _, right = E.sideLimits(map, path.pts)
+  T.eq(right[3], math.huge, "the path sample finds the edge probe's verdict")
+  local _, hi = L.bounds("lane", CAR, {sideLimit = function(samples, hwE)
+    return E.sideLimits(map, samples, hwE)
+  end})(path.pts)
+  T.ok(hi[3] > 5.6, "the surveyed lane keeps its extra width")
+
+  for _, p in ipairs(pts) do p.hw = 7 end
+  local belowCap = E.newProbe(pts, E.newMap())
+  T.near(belowCap.samples[2].oe, 7 + E.OUTER_REACH, 1e-12, "survey outside a wide road below its cap")
+end)
 
 T.test("edge classify: flat, a 6 % banked road, a 2 % crown (linear and parabolic) and an 8 % hill are ok", function()
   allOk("flat", probeAll(road(0, 300), terrain(function() return 0 end)))

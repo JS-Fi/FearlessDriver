@@ -156,6 +156,28 @@ T.test("cons: the corridor reaches back to c.from (the car at the decision), nev
   end
 end)
 
+T.test("q135 cons: a pass outside the old width solves and validates on a counted road", function()
+  local nodes = straight(0, 200, 7.6)
+  local c = box(ref(nodes), "right", 95, 105, -1, 4.3)
+  local _, old = build(nodes, {c})
+  T.eq(old.ok, false, "unknown counts retain the old corridor")
+
+  for _, p in ipairs(nodes) do p.lf, p.lb = 2, 2 end
+  local path, res = build(nodes, {c})
+  T.eq(res.ok, true, "the pass fits in the wider corridor")
+  T.eq(path.line.ok, true, "the wider line solves")
+  T.ok(P.project(path, 100, 0).lat < -5.6, "the pass uses the added width")
+  local ok, why = C.validate(path, {c}, CAR)
+  T.eq(ok, true, "the swept body stays within the new cap: " .. tostring(why))
+
+  local clipped = C.localPts(nodes, ref(nodes), 100, 50)
+  T.near(LN.hwMax(clipped[1]), 7.6, 1e-12, "keep the wider cap at the clipped start")
+  T.near(LN.hwMax(clipped[#clipped]), 7.6, 1e-12, "keep the wider cap at the clipped end")
+  for _, p in ipairs(nodes) do p.lf, p.lb = 1, 1 end
+  clipped = C.localPts(nodes, ref(nodes), 100, 50)
+  T.eq(clipped[1].lf, nil, "keep legacy lane entry at a clipped start")
+end)
+
 T.test("cons: full mode wraps line.bounds, a right pass mirrors it, line.bounds unchanged outside", function()
   local nodes = straight(0, 600, 4)
   local rp = ref(nodes)

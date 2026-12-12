@@ -13,7 +13,7 @@
 -- downward rays (the caller's cast, the budget per frame its own): the
 -- route's centre and, on each side, a midpoint and the edge point. The edge
 -- point is the car's outer side at the full bound without the tracking
--- allowance: min(hwE, line.HW_MAX) - line.EDGE_MARGIN to that side, hwE =
+-- allowance: min(hwE, line.hwMax(p)) - line.EDGE_MARGIN to that side, hwE =
 -- line.narrowed's half-width (the one the bounds use). One fixed place per
 -- sample, not the line's: the line does not feed back into the probe. A
 -- sample without a given width (hwGiven false) is not probed: its bound is
@@ -191,7 +191,7 @@ end
 
 -- The surveyed edge beyond hw (0.4.3 5j-A, docs/briefs/v0.4.3-narrow-room.md;
 -- a map from newMap({outer = true}), fearless_vown's): on a sample whose
--- side is ok and whose narrowed half-width hwE is under line.HW_MAX, two
+-- side is ok and whose narrowed half-width hwE is under the cap, two
 -- more downward rays per side at q = (e + o) / 2 and o = hwE + OUTER_REACH
 -- (e: the edge point), read against the chord from the centre through the
 -- edge point (extended): flat (both within EDGE_DZ: "flat" to o; o off or
@@ -456,9 +456,9 @@ end
 
 -- The edge point's offset (m) for a narrowed half-width, or nil (not worth
 -- probing: no given width, or too narrow).
-local function edgeOffset(hwE, given)
+local function edgeOffset(hwE, given, cap)
   if not (given and finite(hwE)) then return nil end
-  local e = min(hwE, LN.HW_MAX) - LN.EDGE_MARGIN
+  local e = min(hwE, cap) - LN.EDGE_MARGIN
   if e < M.EDGE_MIN then return nil end
   return e
 end
@@ -497,8 +497,9 @@ local function resample(pts)
     if type(p) == "table" and finite(p.x) and finite(p.y) then
       local hw = finite(p.hw) and p.hw > 0 and p.hw or nil
       local q = {x = p.x, y = p.y, z = num(p.z, 0), hw = hw, given = hw ~= nil and p.hwGiven ~= false,
-        hwGiven = p.hwGiven, junction = p.junction == true or nil, jlegs = p.jlegs, mxL = finite(p.mxL) and p.mxL or nil,
-        mxR = finite(p.mxR) and p.mxR or nil, sxL = finite(p.sxL) and p.sxL or nil, sxR = finite(p.sxR) and p.sxR or nil}
+        hwGiven = p.hwGiven, lf = p.lf, lb = p.lb, junction = p.junction == true or nil, jlegs = p.jlegs,
+        mxL = finite(p.mxL) and p.mxL or nil, mxR = finite(p.mxR) and p.mxR or nil,
+        sxL = finite(p.sxL) and p.sxL or nil, sxR = finite(p.sxR) and p.sxR or nil}
       local last = src[#src]
       local d = last and sqrt((q.x - last.x) ^ 2 + (q.y - last.y) ^ 2) or 0
       if not last or d > 1e-6 then
@@ -519,8 +520,9 @@ local function resample(pts)
     if a.hw and b.hw then hw = a.hw + (b.hw - a.hw) * t else hw = a.hw or b.hw end
     -- the width between two given ones is given (path.lua's rule)
     local given = (t <= 0 and a.given) or (t >= 1 and b.given) or (a.given and b.given)
+    local lp = t >= 1 and b or a
     out[#out + 1] = {s = s, x = a.x + (b.x - a.x) * t, y = a.y + (b.y - a.y) * t, z = a.z + (b.z - a.z) * t,
-      hw = hw or 0, given = given and hw ~= nil}
+      hw = hw or 0, given = given and hw ~= nil, lf = lp.lf, lb = lp.lb}
     if given and hw then
       local q = out[#out]
       q.mxL, q.mxR = mxBetween(a.mxL, b.mxL, t), mxBetween(a.mxR, b.mxR, t)
@@ -536,9 +538,11 @@ local function resample(pts)
   local hwE = LN.narrowed(out, LN.NARROW_REACH)
   for i = 1, #out do
     local q = out[i]
-    q.e = edgeOffset(hwE[i], q.given)
-    -- the outer survey's offset (5j-A): where the bounds stop short of HW_MAX
-    q.oe = q.e and hwE[i] < LN.HW_MAX and hwE[i] + M.OUTER_REACH or nil
+    local cap = LN.hwMax(q)
+    q.e = edgeOffset(hwE[i], q.given, cap)
+    -- A computed lane cap can round just above the same mapped width.
+    local surveyCap = cap > LN.HW_MAX and cap - 1e-9 or cap
+    q.oe = q.e and hwE[i] < surveyCap and hwE[i] + M.OUTER_REACH or nil
   end
   return out
 end
@@ -946,8 +950,8 @@ end
 -- points' front, but no further than the outer survey's (re-review 11: the
 -- sample before the queue's first waiting entry), so new outer records
 -- ahead of the car rebuild the window as the edge points' do (rebuildDue's
--- coverage). Without a waiting entry (no survey wanted: hw >= HW_MAX, or
--- done) the edge points' front.
+-- coverage). With the survey done or the width at or above the cap,
+-- use the edge points' front.
 local function coverFront(pr)
   local q, f = pr.oq, pr.front
   if f and q and q.head <= q.n then return min(f, q[q.head].p.s - M.STEP) end
@@ -1349,7 +1353,7 @@ function M.sideLimits(map, pts, hwE, flo, car)
   for i = 1, n do
     local l, r = LN.CENTRE, LN.CENTRE
     local p = pts[i]
-    local e = (not empty or fl) and edgeOffset(hwE[i], p.hwGiven ~= false and finite(p.hw)) or nil
+    local e = (not empty or fl) and edgeOffset(hwE[i], p.hwGiven ~= false and finite(p.hw), LN.hwMax(p)) or nil
     if e then
       -- the verdicts at the sample's own edge points (the line's normal
       -- through the raw route's point under it: an ok record's LAT_TOL and

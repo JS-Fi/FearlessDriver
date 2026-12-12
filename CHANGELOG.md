@@ -2,6 +2,10 @@
 
 Semantic versioning; newest first. Development versions are marked with their in-game test status.
 
+## 0.4.27 — 2026-12-12 (alpha, not yet tested in game)
+
+- Wide multi-lane roads (q135): where the map gives the road's lane counts, the line's half-width cap follows them (lanes x 3.6 m / 2 + 0.4 m, at least the old 6 m, at most 9 m) instead of a fixed 6 m. On a 2+2 road (half-width 7.6 m) the car can use its whole own side. Outside passes the oncoming side of a two-way road keeps the old 6 m cap, so the car does not drift into oncoming lanes; passes use the wider room on both sides as before. Without lane counts nothing changes.
+
 ## 0.4.26 — 2026-12-12 (alpha, not yet tested in game)
 
 - Gravel and dirt grip learning (q138): the lateral grip estimate can now rise from evidence, not only from steady driving at the plan's limit. A lateral slide the own AI recovers from raises the estimate toward 90 % of the acceleration it held just before the slide (the median over the last 0.25 s, so a one-frame spike counts for nothing), at most 20 % per bend. A lost slide still cuts it as before; a slide born in a bend overshoot raises nothing. Before, on gravel the plan stayed at about 35–40 % of the grip all night because nothing ever showed it more.

@@ -120,6 +120,47 @@ T.test("line bounds: a road wider than HW_MAX uses HW_MAX; a narrow road keeps C
   T.near(lo[50], -(1.5 - CAR.halfWidth - L.TRACK_LOW), 1e-12, "narrow, room 0.45: the room left")
 end)
 
+T.test("q135 line bounds: lane counts widen the own side and keep the lane divider", function()
+  local function wide(lf, lb)
+    local pts = samples(100, function() return 7.6 end)
+    for _, p in ipairs(pts) do p.lf, p.lb = lf, lb end
+    return pts
+  end
+  local use = 7.6 - CAR.halfWidth - L.EDGE_MARGIN - L.track(nil, 0)
+  local divider = CAR.halfWidth + L.LANE_DIV_MARGIN
+  local lo, hi = L.bounds("lane", CAR)(wide(2, 2))
+  T.ok(hi[20] > 5.6, "right-hand traffic can use the outside lane")
+  T.near(hi[20], use, 1e-12, "right outer bound")
+  T.near(lo[20], divider, 1e-12, "right inner bound keeps the body on the own side")
+  lo, hi = L.bounds("lane", CAR, {rhd = true})(wide(2, 2))
+  T.near(lo[20], -use, 1e-12, "left outer bound")
+  T.near(hi[20], -divider, 1e-12, "left inner bound mirrors the right")
+
+  for _, rhd in ipairs({false, true}) do
+    lo, hi = L.bounds("full", CAR, {rhd = rhd})(wide(2, 2))
+    T.near(rhd and -lo[20] or hi[20], use, 1e-12, "the wider full bound on the own side")
+    T.near(rhd and hi[20] or -lo[20], mag(6), 1e-12, "the existing full bound on the far side")
+    lo, hi = L.bounds("lane", CAR, {rhd = rhd})(wide(3, 1))
+    T.near(rhd and -hi[20] or lo[20], -3 + divider, 1e-12, "an asymmetric divider adds no room toward oncoming")
+  end
+  lo, hi = full(wide(2, 2))
+  T.near(lo[20], -use, 1e-12, "whole road available to a pass")
+  T.near(hi[20], use, 1e-12, "whole road available to a pass")
+
+  local oldL, oldR = full(wide())
+  lo, hi = full(wide(1, 1))
+  T.eq(oldL[20], -mag(6), "unknown counts retain the exact left bound")
+  T.eq(oldR[20], mag(6), "unknown counts retain the exact right bound")
+  T.eq(lo[20], oldL[20], "1+1 retains the left cap")
+  T.eq(hi[20], oldR[20], "1+1 retains the right cap")
+  lo, hi = L.bounds("lane", CAR)(wide(1, 1))
+  T.eq(lo[20], divider, "1+1 retains the inner bound")
+  T.eq(hi[20], mag(6), "1+1 retains the outer bound")
+  T.eq(L.hwMax({lf = 2}), 6, "an incomplete count stays unknown")
+  T.near(L.hwMax({lf = 3, lb = 1}), 7.6, 1e-12, "sum of the directed counts")
+  T.eq(L.hwMax({lf = 3, lb = 2}), 9, "the widest cap")
+end)
+
 T.test("line bounds: samples without a given width get CENTRE, with a taper into them", function()
   -- the width is missing (filled in) over 200..260 m
   local pts = samples(500, function() return 4 end, nil, function(s) return s < 200 or s > 260 end)

@@ -1,7 +1,7 @@
 # Handoff
-Päivitetty: 2026-12-12 · Claude · main = 0.4.26 (3f00a05) · PC = 0.4.25 (synkattu 12.12.)
-GitHub: JS-Fi/FearlessDriver (JULKINEN, GPL-3.0). origin/main = 0.4.21-snapshot. Push ja koodin PC-synkka vain pyynnöstä.
-Ohjattu ajo: jarrut s9
+Päivitetty: 2026-12-12 · Claude · main = 0.4.27 (815d406) · PC = 0.4.25 (synkattu 12.12.)
+GitHub: JS-Fi/FearlessDriver (JULKINEN, GPL-3.0). origin/main = 0.4.26-snapshot f5e6321 (paikallinen haara public); pre-release v0.4.26-dev (testaamaton dev build, zip). Push ja koodin PC-synkka vain pyynnöstä.
+Ohjattu ajo: jarrut s10
 
 ## Työn alla
 OHJATTU AJO "jarrut" (briiffi ~/.claude/state/ohjaa-jarrut.md). Jono 1–5 VALMIS: q133a lead flicker, q133b/c analyysi,
@@ -14,9 +14,12 @@ Asiakas vastasi "Synkkaa PC:lle" → 0.4.25 synkattu PC:lle 12.12. Seuraavaksi a
    (`bash tools/sync_mod.sh --checksum --exclude=.DS_Store`). Sitten asiakkaan ajo: hyväksymistestit 0.4.25 + 0.4.26
    (docs/acceptance-tests.md), sen jälkeen opeta (championi vaihtuu vasta kun crash-positiivisia ≥ 20).
    Worktree .claude/worktrees/agent-a5a3bbc82276af731 (haara q138-gravel-grip, mergetty) jää; poisto vain luvalla.
-2. AVOIN KYSYMYS asiakkaalle: mikä jonosta seuraavaksi. Suositus: q134 seisonta pysäköidyn takana (hiekkayö 71+61 s),
-   sitten myöhäiset kovat jarrut vastaantulijalle (q138 §7.2), q132b. Jono (briiffin kohta 6): q132b (aika väliin vs ttc, pysäköity testi docs/briefs/q132_gap_return.md),
-   q134 (seisovan/kolaroituneen auton ohitus), q135 (line.HW_MAX kaistamäärän mukaan), q137 (kolarinupit opittaviksi,
+2. Asiakas 12.12.: pushattu + release ("testaamaton dev buildi"), ja "Ainakin q135 ja q133c voisi ottaa saman tien työn
+   alle" → q135 (Codex, seniori katselmoi, 7720c33/cd67c4e) MERGATTU 9d56a82. q133c (bcf203f/a06e21c) mergattiin ja
+   PERUTTIIN 29ec25c: Codex-katselmointi 3 Serious (etäisyyspito voi lykätä todellista jarrua), hyöty 8/85 lyhyttä jarrua;
+   kirjattu q133-analyysin §7 loppuun. 0.4.27 VALMIS 815d406 (koko Lua 2746/0). AVOIN KYSYMYS: pushataanko 0.4.27 +
+   pre-release v0.4.27-dev (snapshot: `git commit-tree main^{tree} -p origin/main` + Co-authored-by Claude, haara public,
+   `gh release create ... --target main --prerelease`). Muu jono: q132b, q134 (seisovan/kolaroituneen auton ohitus), q135 (line.HW_MAX kaistamäärän mukaan), q137 (kolarinupit opittaviksi,
    ensin loki), q103 vaihe 3 (alle 100 % rauhallinen puoli, docs/briefs/q103_level.md), q133c vahdin turhat (analyysi §7).
 3. Seuraavan ajon lokista tarkista: `bend_over`-tapahtumat (tasolla > 100), `learn_obs skip=bend_over`, near-skipien mitat
    (e, need, wide, sx) nurmipientareilla, GE `mats`-eventin `cut`/`ms`/`sx` (pientareen hakubudjetti BUDGET_SHOULDER 3000).
@@ -28,7 +31,7 @@ takaisin 100 % sama vauhti; nurmi/sorapientareen ohitus tasaisella, ei ojan/reun
 jarrutus ei heikkene ajon mittaan (abs_evidence); asfaltti kuten 0.4.25; opeta-raportissa uusi taulukko.
 
 ## Laatuportit
-Koko Lua q138-haara 823bd65: 2743/0 (merge acb6f47 koskee vain samoja Lua-tiedostoja). Python 308 OK. Versiotestit 30/0.
+Koko Lua 0.4.27-pohja 29ec25c: 2746/0 (q133c peruttu). Python 308 OK. Versiotestit 30/0.
 Ei luajit-jäämiä.
 
 ## Tiedä tämä nyt

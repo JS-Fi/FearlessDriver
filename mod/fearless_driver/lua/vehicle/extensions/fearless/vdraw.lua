@@ -55,7 +55,7 @@ local P = require("fearless/path")
 local SP = require("fearless/speed")
 local TR = require("fearless/traffic")
 local EDGE = require("fearless/edge")
-local LANES = require("fearless/lanes")
+local LN = require("fearless/line")
 
 local M = {}
 
@@ -163,8 +163,8 @@ end
 -- (fearless/line laneBounds: its lane counts and narrowed half-width), or nil.
 local function dividerAt(p, rhd)
   if not num(p.lhw) then return nil end
-  if p.lanes == "assumed" then return LANES.divider(1, 1, p.lhw, rhd) end
-  return LANES.divider(p.lf, p.lb, p.lhw, rhd)
+  if p.lanes == "assumed" then return LN.divider(1, 1, p.lhw, rhd) end
+  return LN.divider(p.lf, p.lb, p.lhw, rhd)
 end
 
 -- The driving path's samples from about index i0 between s0 and s1, one

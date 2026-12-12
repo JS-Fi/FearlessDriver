@@ -245,7 +245,8 @@ function M.widen(pts, lo, hi, mt, hwE, halfWidth, rhd, w, lo0, hi0, kmL, kmR)
         if rhd then hi[i] = hi0[i] else lo[i] = lo0[i] end
       elseif hi[i] - lo[i] < w - 1e-9 then
         p.mneed = true
-        local reach = finite(hwE[i]) and min(hwE[i], M.HW_MAX) + shoulder - halfWidth or nil
+        local hwc = p.lhw or (finite(hwE[i]) and min(hwE[i], M.HW_MAX))
+        local reach = hwc and hwc + shoulder - halfWidth or nil
         local want = nil
         if reach and mt.candidate then
           want = reach

@@ -188,3 +188,10 @@ The guard's settle hold for fresh tracks (guard.lua ~816, 0.4.4 P2) does not cov
 A candidate fix would mark a jumped track fresh at any distance and hold `crossing` / `off` respawns as well. It touches
 safety-critical code and needs log replays to show the effect, so it is left for later. The brief allows this: fix only
 with a clear general cause. The impact is small: 8 needless brakes of 85, each ~0.2 s.
+
+**q133c tried and rejected (12 Dec 2026).** A distance-based hold for a just-respawned, unconfirmed track (gap beyond
+v*(late + FRESH_S + margin) + v^2/(2*stopA) + 30 m/s * remaining hold + 5 m) was implemented (branch q133c-respawn-hold,
+bcf203f / a06e21c) and reverted after review: the reserve covers the other car's closing only until the hold ends, not
+during the own reaction and braking (a counterexample at 48 m/s, stopA 10, an oncoming car braking in our lane at 185 m
+postpones a needed brake); a dropout or id swap can reopen the hold; a far jumped track kept the old settle hold after
+confirmation. Making the reach safe removes the hold from the logged cases, so the 8 of 85 short brakes stay as they are.

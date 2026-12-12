@@ -1407,7 +1407,6 @@ local VEH = {
   STYLE = require("fearless/style"),
   LM = require("fearless/lanemode"),
   LP = require("fearless/lanepick"),
-  LANES = require("fearless/lanes"),
   -- m: a lane build whose way in needs less is in its lane (st.laneEntry
   -- ends): line's entry.h counts the previous line's whole +-LANE_MIN_W / 2
   -- band, so a line on the lane's bound needs LANE_MIN_W / 2 (+ 0.15 m of tracking)
@@ -2633,7 +2632,7 @@ function VEH.picLineOver(k)
   if q.narrow then
     div = rhd and LN.LANE_NARROW_CROSS or -LN.LANE_NARROW_CROSS
   elseif num(q.hw) and q.hw > 0 then
-    div = VEH.LANES.divider(q.lf, q.lb, min(q.hw, LN.HW_MAX), rhd) or 0
+    div = LN.divider(q.lf, q.lb, min(q.hw, LN.hwMax(q)), rhd) or 0
   end
   local o, m = devAt(path, pq), VEH.PIC.OVER_LINE
   return (rhd and o > div + m) or (not rhd and o < div - m)
@@ -2763,7 +2762,7 @@ function VEH.lanePickRoad(v)
   if not (e and d and num(e.d)) then return nil end
   local n, w = LN.laneWidth(e, d.halfWidth)
   if not n then return nil end
-  local road = {n = n, w = w, hw = e.hw, reach = LN.HW_MAX - d.halfWidth - LN.TRACK_LOW - LN.LANE_KEEP}
+  local road = {n = n, w = w, hw = e.hw, reach = LN.hwMax(e) - d.halfWidth - LN.TRACK_LOW - LN.LANE_KEEP}
   -- the paved outer shoulder from the car on: the innermost centre over the stretch it lasts
   local pts, rhd = st.win and st.win.pts, st.rhd == true
   local k = pts and kinematics()
@@ -3369,7 +3368,7 @@ function VEH.divOver(path, x, y, z, rhd, hint)
   if p.narrow then
     div, has = rhd and LN.LANE_NARROW_CROSS or -LN.LANE_NARROW_CROSS, true
   elseif num(p.hw) and p.hw > 0 then
-    local dv = VEH.LANES.divider(p.lf, p.lb, min(p.hw, LN.HW_MAX), rhd)
+    local dv = LN.divider(p.lf, p.lb, min(p.hw, LN.hwMax(p)), rhd)
     div, has = dv or 0, dv ~= nil
   end
   local o = pq.lat + devAt(path, pq)
@@ -4992,6 +4991,8 @@ end
 function VEH.fullLineFn(trackMin, noFlat)
   local o = edgeOpts(trackMin)
   o.kerbs = VEH.kerbsFn(noFlat)
+  -- An unconstrained line only gains width on the driving side.
+  if not st.consFull then o.rhd = st.rhd == true end
   if o.sideLimit then
     -- a bad edge caps its side at its record, not at CENTRE (0.4.3 C2),
     -- a located face by the bound's own tracking allowance
@@ -8226,8 +8227,8 @@ function VEH.fullLineGate(k, prev)
   local lf, lb = own.lf, own.lb
   if st.twoWay and not (num(lf) and num(lb)) then lf, lb = 1, 1 end
   local rhd = st.rhd == true
-  local hw = min(own.hw, LN.HW_MAX)
-  local div = VEH.LANES.divider(lf, lb, hw, rhd)
+  local hw = min(own.hw, LN.hwMax(own))
+  local div = LN.divider(lf, lb, hw, rhd)
   if not div then return nil end
   local lane = ((rhd and -hw or hw) + div) / 2
   -- Also budget the move from the road centre before releasing a lane hold.
@@ -8455,7 +8456,8 @@ local function markMixed(k, pr, dev, side, s)
   local o = pr.lat + dev
   local rx, ry = pr.ty, -pr.tx
   local sg = side == "right" and 1 or -1
-  local e = min(pr.hw, LN.HW_MAX) - LN.EDGE_MARGIN
+  local p = st.path.pts[pr.i]
+  local e = min(pr.hw, LN.hwMax(p)) - LN.EDGE_MARGIN
   local bx, by = k.rx - o * rx, k.ry - o * ry
   EDGE.record(st.edgeMap, bx + sg * e * rx, by + sg * e * ry, sg * rx, sg * ry, false, "mixed", s, side)
 end
@@ -10940,7 +10942,7 @@ end
 -- sample or without lane counts).
 function VEH.divAt(p, rhd)
   if p.narrow or not (num(p.hw) and p.hw > 0) then return 0 end
-  return VEH.LANES.divider(p.lf, p.lb, min(p.hw, LN.HW_MAX), rhd) or 0
+  return LN.divider(p.lf, p.lb, min(p.hw, LN.hwMax(p)), rhd) or 0
 end
 
 -- (self-tune (a)) meet_sample's own_off, onc_off: the least distance (m)
@@ -15489,7 +15491,7 @@ function VEH.standDivRoom(pr)
       if p.narrow then
         div = rhd and LN.LANE_NARROW_CROSS or -LN.LANE_NARROW_CROSS
       elseif num(p.hw) and p.hw > 0 then
-        div = VEH.LANES.divider(p.lf, p.lb, min(p.hw, LN.HW_MAX), rhd) or 0
+        div = LN.divider(p.lf, p.lb, min(p.hw, LN.hwMax(p)), rhd) or 0
       end
       local o = (num(p.dev) and p.dev or 0) + (num(pr.lat) and pr.lat or 0) + (rhd and -d.halfWidth or d.halfWidth)
       if (rhd and o <= div) or (not rhd and o >= div) then return max(0, p.s - d.front - pr.s) end
@@ -15534,7 +15536,7 @@ function VEH.standArcRoom(k, sb, s)
         if p.narrow then
           div = rhd and LN.LANE_NARROW_CROSS or -LN.LANE_NARROW_CROSS
         elseif num(p.hw) and p.hw > 0 then
-          div = VEH.LANES.divider(p.lf, p.lb, min(p.hw, LN.HW_MAX), rhd) or 0
+          div = LN.divider(p.lf, p.lb, min(p.hw, LN.hwMax(p)), rhd) or 0
         end
         local o = pq.lat + devAt(path, pq)
         if (rhd and o > div) or (not rhd and o < div) then return i * ds end

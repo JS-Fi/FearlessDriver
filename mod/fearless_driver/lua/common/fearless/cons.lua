@@ -57,7 +57,7 @@
 --      to c.from where that lies before it; the window's start for a
 --      c.from before the window) the bounds are at least the 0.3.3 road
 --      corridor +-(hw - halfWidth - line.EDGE_MARGIN) (hw of the sample, given or the window's assumed
---      3 m, capped at line.HW_MAX), also in the centre mode and on an
+--      3 m, capped at line.hwMax(p)), also in the centre mode and on an
 --      unprobed edge (the solved line is ground-probed like in 0.3.3). A
 --      side the edge map (opts.edgeMap, fearless/edge) found bad is not
 --      widened, the inside of a tight bend keeps line's INNER_GAP cap, and
@@ -449,7 +449,7 @@ function M.shoulderGround(map, pts, s0, s1, dir, sh)
     local p = sub[i]
     if p.s >= s0 and p.s <= s1 and p.hwGiven ~= false and finite(p.hw) then
       n = n + 1
-      local hw = min(p.hw, LN.HW_MAX)
+      local hw = min(p.hw, LN.hwMax(p))
       if badAt(map, fr, i, hw, dir) then return false, "ground", p.s end
       local f = flat[i]
       if not f then return false, "survey", p.s end
@@ -522,7 +522,7 @@ function M.apply(pts, lo, hi, list, car, track, opts)
   local bads = {}
   local function wanted(c, side, strip, i, pj)
     local p = pts[i]
-    local hw = min(finite(p.hw) and p.hw > 0 and p.hw or M.HW_DEFAULT, LN.HW_MAX)
+    local hw = min(finite(p.hw) and p.hw > 0 and p.hw or M.HW_DEFAULT, LN.hwMax(p))
     local road = max(hw - half - LN.EDGE_MARGIN, 0)
     local wL, wR = road, road
     if c.way then
@@ -817,8 +817,8 @@ end
 -- A shoulder side without a strip also covers apply's taper outside the
 -- corridor (the bounds there come down from shoulderMax at BOUND_SLOPE).
 -- room: the paved room of a one-way carriageway there (q113, c.way; nil: none).
-local function allowance(regions, side, s, hw, half, room)
-  local allow = min(hw, LN.HW_MAX) + M.EDGE_TOL
+local function allowance(regions, side, s, hw, cap, half, room)
+  local allow = min(hw, cap) + M.EDGE_TOL
   for _, r in ipairs(regions) do
     local s0, s1 = r.s0, r.sZ + r.reach
     if r.c.way and room then allow = max(allow, room + M.EDGE_TOL) end
@@ -838,7 +838,7 @@ local function allowance(regions, side, s, hw, half, room)
     -- a yawed body's corners reach farther: test_vown_pass_fit S, 3.21 for 3.20)
     if finite(r.c.edge) and r.c.edge < 0 and r.side == side then
       local drop = LN.BOUND_SLOPE * max(s0 - s, s - s1, 0)
-      allow = max(allow, min(hw, LN.HW_MAX) + M.SHOULDER_MAX - drop)
+      allow = max(allow, min(hw, cap) + M.SHOULDER_MAX - drop)
     end
   end
   return allow
@@ -901,7 +901,7 @@ function M.validate(path, list, car, opts)
             local a = path.pts[i]
             local room = a.wr
             if lat < 0 then room = a.wl end
-            local allow = allowance(regions, lat < 0 and "left" or "right", cs, hw, half, room)
+            local allow = allowance(regions, lat < 0 and "left" or "right", cs, hw, LN.hwMax(a), half, room)
             if abs(lat) > allow then return false, "edge", {id = r.c.id, s = s, lat = lat, allow = allow} end
           end
         end
@@ -1053,8 +1053,11 @@ function M.localPts(srcPts, path, sCar, reach, back)
     local a, b = src[i], src[i + 1]
     local len = cum[i + 1] - cum[i]
     local t = len > EPS and min(1, max(0, (s - cum[i]) / len)) or 0
+    local lp = t >= 1 and b or a
     local out = {x = a.x + (b.x - a.x) * t, y = a.y + (b.y - a.y) * t,
       z = num(a.z, 0) + (num(b.z, 0) - num(a.z, 0)) * t, hwGiven = a.hwGiven ~= false and b.hwGiven ~= false}
+    -- Keep the wider cap at a clipped end without changing legacy lane entry there.
+    if LN.hwMax(lp) > LN.HW_MAX then out.lf, out.lb = lp.lf, lp.lb end
     if finite(a.hw) and finite(b.hw) then out.hw = a.hw + (b.hw - a.hw) * t else out.hw = a.hw or b.hw end
     if out.hw == nil then out.hwGiven = nil end
     if a.wl and b.wl then out.wl = min(a.wl, b.wl) end

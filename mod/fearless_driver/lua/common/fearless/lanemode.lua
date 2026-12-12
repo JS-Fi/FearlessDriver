@@ -188,7 +188,7 @@ local function narrowAt(path, s)
             end
           end
           if not (qz and finite(zp) and math.abs(qz - zp) > M.NARROW_DZ) then
-            nodes[#nodes + 1] = {s = pr.s, hw = w}
+            nodes[#nodes + 1] = {s = pr.s, hw = min(w, LN.hwMax(q))}
           end
         end
       end
@@ -196,7 +196,7 @@ local function narrowAt(path, s)
     local half = (finite(path.step) and path.step or 2) / 2
     local n = 0
     for _, q in ipairs(nodes) do
-      if q.s >= (a.s or 0) - half and q.s <= (b.s or 0) + half and own * min(q.hw, LN.HW_MAX) / hwc < need - 1e-9 then
+      if q.s >= (a.s or 0) - half and q.s <= (b.s or 0) + half and own * q.hw / hwc < need - 1e-9 then
         n = n + 1
         if n >= M.NARROW_NODES then return true end
       end
@@ -219,7 +219,7 @@ local function narrowAt(path, s)
         return true
       end
       if given then
-        if own * min(raw, LN.HW_MAX) / hwc < need - 1e-9 then
+        if own * min(raw, LN.hwMax(p)) / hwc < need - 1e-9 then
           run = run + 1
           first = run == 1 and p or first
           if run >= M.NARROW_MIN_RUN and supported(first, p, own, need, hwc, i == #pts) then return true end
