@@ -108,12 +108,12 @@
 --   followGap(v, followT) -> m: the wanted bumper gap behind a moving lead
 --        (q117): v followT, followT within FOLLOW_T_MIN .. FOLLOW_T_MAX, at
 --        least FOLLOW_MIN. Everything that sizes the following gap uses it.
---   comfort(gap, v, vL, stopA, style, gMin, D, followT, f) -> target or nil, gStar
+--   comfort(gap, v, vL, stopA, style, gMin, D, followT, f, held) -> target or nil, gStar
 --        the comfort gap (3.6): g* = max(minGap, v headway, boundGap +
 --        style.followSlack v, gMin), boundGap = minGap + v (REACT + obsDelay) +
 --        v^2 / (2 stopA) - vL^2 / (2 leadDecelMax): leadStop's bound as a
 --        bumper gap (the profile brakes for it with stopA); while gap < 2 g*
---        the target speed vL + COMFORT_K (gap - g*) (>= 0), else nil. gMin
+--        the target speed vL + COMFORT_K (gap - g*) (>= 0), else nil (held, q164: while 2.5 g*). gMin
 --        (optional): a larger gap wanted (vown's pass-ready gap); it only raises g*.
 --        D (optional): leadStop's for this lead, default leadDecelMax.
 --        followT, f (optional, q117; f leadStop's, default 1): g* =
@@ -143,7 +143,7 @@ M.LEAD_CRAWL_V1, M.LEAD_CRAWL_V0 = 8, 3
 -- (q117, followGap) s, s, m: the wanted time gap's absolute range and the least gap; WALL_K: the share of the gap
 -- the lead's stopping point keeps (the rest is the comfort target's room before that stop binds: the stop stands
 -- still between two observations, ~0.1 s of travel)
-M.FOLLOW_T_MIN, M.FOLLOW_T_MAX, M.FOLLOW_MIN, M.WALL_K = 0.3, 1.2, 5, 0.5
+M.FOLLOW_T_MIN, M.FOLLOW_T_MAX, M.FOLLOW_MIN, M.WALL_K = 0.3, 2.0, 5, 0.5 -- (q103: 1.2 -> 2.0, the calm side's 1.8 s; no style asks over 1.2)
 -- m/s^2: the braking the reach of a new track's unknown speed is judged with (leadStop, 0.4.8 fix B F4)
 M.UNK_A = 6
 -- (q133a) s: a respawned or jumped track (fearless/traffic tr.spawn) farther than TR.SPAWN_MIN is no lead this long
@@ -155,6 +155,9 @@ M.LEAD_CONFIRM_S = 0.3
 -- (0.4.5 PD review) a prof.lead slower than this share of the own speed is its fixed stop now (ea147eb's)
 M.LEAD_SLOW_K = 0.5
 M.COMFORT_K = 0.3       -- 1/s: the comfort target's gain on the gap error (plan 3.6)
+M.COMFORT_HOLD_DV = 1   -- (q164) m/s over the speed the held target must reach before it ends
+M.COMFORT_HOLD_K = 2.5  -- (q164) the nil gate of the comfort target in g* while it is on (held; 2 g* when it is off)
+M.COMFORT_HOLD_V = 3    -- (q164d) m/s: under this own speed the target is not held (a standing or creeping car)
 M.CLOSE_A, M.CLOSE_K = 2.5, 0.4 -- m/s^2, share of stopA: the braking the approach to a moving lead is planned with (q117)
 M.LEAD_DZ = 3           -- m: a car farther above or below the path is on another level
 -- (0.4.4 P7) m: the lateral clearance (the offset less both half widths)
@@ -177,6 +180,17 @@ M.MIN_A = 0.1           -- m/s^2: the least curtain braking (a molten brake stil
 -- still finds no contact; standing still, never (the wait is kept)
 M.SETTLE_FIXES = 3
 M.SETTLE_TC = 2         -- s
+-- (q142) holdsLane's reach over the lanes' divider for a settled, moving, dimension-known oncoming track
+-- (a 2.28 m car in its lane lies 0.16 m over the centre of a 6.4 m road), its sideways speed under
+-- LANE_TOL_V towards the own side, its speed at least LANE_TOL_MIN_V.
+M.LANE_TOL = 0.3        -- m
+M.LANE_TOL_V = 0.1      -- m/s: its sideways speed towards the own side now (a growing drift: the full envelope at once)
+M.LANE_TOL_MIN_V = 2    -- m/s
+-- (a faster car's late brake is not recovered by the pass planner: vown_lane A, a car braking from 25 m/s)
+M.LANE_TOL_MAX_V = 16   -- m/s
+M.LANE_TOL_ACC = -1     -- m/s^2: a car braking harder than this may be stopping in the lane: the full envelope
+M.LANE_TOL_GAP = 0.35   -- m: the predicted bodies' gap (no uncertainty) the tolerance needs, else the full envelope
+M.LANE_CALM_S = 3       -- s: its sideways speed under LANE_TOL_V that long (traffic tr.calmT, CALM_V)
 M.SETTLE_MARGIN = 0.2   -- s: added to the hold's remaining time in that check
 -- (Codex re-review of P1c) that check's curtain is swept until the own car has
 -- stopped (the hold's wait + v / stopA) plus SETTLE_STOP_PAD, not just the
@@ -669,8 +683,27 @@ function M.check(T, ego, style, opts)
         res.n = res.n + 1
         -- a car standing still does not wander sideways: its box keeps its width
         local po = spd < M.STILL_V and pStill or pOpts
+        local entryD = cls == "oncoming" and ego.oncomingOffset and ego.oncomingOffset(tr, age) or nil
         if po == pOpts and cls == "oncoming" and finite(style.meetLat0) and finite(style.meetLatV) then
           local toward = MT.holdsLane(tr, T.rhd == true, style.meetLatV)
+          -- (q142) a wide car in its own lane whose body reaches LANE_TOL over the divider: the same envelope
+          -- for a settled, measured, moving track observed within the fresh time (its real age, not the
+          -- clamped one), calm for LANE_CALM_S (tr.calmT restarts with any gap in the observations), its
+          -- sideways speed now under LANE_TOL_V (any growing drift: the full envelope at once), and whose
+          -- predicted body (no uncertainty) keeps LANE_TOL_GAP to the own planned body; else the full envelope
+          if not toward and spd >= M.LANE_TOL_MIN_V and spd <= M.LANE_TOL_MAX_V and tr.dimsKnown == true
+            and (tr.dFix or 0) >= M.SETTLE_FIXES and finite(T.clock) and finite(tr.t) and finite(tr.calmT)
+            and T.clock - tr.t <= TR.FRESH_S and not (tr.velBad or tr.vUnk or tr.dirBad)
+            and (tr.accel or 0) > M.LANE_TOL_ACC and tr.t - tr.calmT >= M.LANE_CALM_S then
+            toward = MT.holdsLane(tr, T.rhd == true, M.LANE_TOL_V, M.LANE_TOL)
+            if toward then
+              local body = {lat0 = 0, latRate = 0}
+              local bb = {}
+              local function bodyAt(t) return TR.predict(T, tr, t + age, bb, body) end
+              local own = entryD and boxer(path, dims, info.sOf, entryD) or planned
+              if TR.sweep(own, bodyAt, 0, H, {pad = M.LANE_TOL_GAP}) then toward = nil end
+            end
+          end
           if toward then
             po = {lat0 = style.meetLat0, latRate = (style.meetLatRate or 0) + max(0, toward)}
           end
@@ -803,7 +836,6 @@ function M.check(T, ego, style, opts)
         -- time they cannot touch; vRel only makes the sweep cheaper)
         local grow = TR.UNC_LON * vo + (po.latRate or TR.UNC_LAT_RATE) + M.VREL_ADD
         sOpts.vRel = M.VREL_K * (info.vMax + vo) + grow
-        local entryD = cls == "oncoming" and ego.oncomingOffset and ego.oncomingOffset(tr, age) or nil
         -- Sweep the entire space between the planned line and the measured offset.
         local approach = entryD and boxer(path, dims, info.sOf, entryD) or planned
         local ahead = dx * cy0 + dy * sy0 >= 0
@@ -868,6 +900,18 @@ function M.check(T, ego, style, opts)
 end
 
 local LEADS = {lead = true, stopped = true, parked = true}
+-- (q158) A slow car on the road whose velocity heading is past LEAD_DEG (a creeping car drifting sideways into the
+-- corridor reads "crossing") is a lead as well: the class must not flap lead <-> crossing next to the corridor.
+M.LEAD_SLOW_V = 3 -- m/s
+-- (q167) Such a car moving out of the corridor at least this fast (m/s) and clear of it before the own front arrives
+-- is no lead (a car turning off on the far side).
+M.CROSS_OUT_V = 0.2
+local function isLead(tr)
+  local cls = tr.class
+  if LEADS[cls] then return true end
+  return cls == "crossing" and tr.onRoad == true and finite(tr.speed) and tr.speed < M.LEAD_SLOW_V
+    and not (tr.velBad or tr.vUnk)
+end
 local LEAD_COS = cos(math.rad(TR.LEAD_DEG))
 
 function M.leadDecel(tr, leadA, style)
@@ -904,7 +948,7 @@ function M.leadStop(T, path, ego, style, skip, hold)
     -- skip[id]: true skips a parked car (a parked car's pass, 10.4), "pass"
     -- any car (an overtake's passed cars, 10.5)
     local sk = type(skip) == "table" and skip[id]
-    if LEADS[tr.class] and not ((tr.class == "parked" and sk) or sk == "pass") then
+    if isLead(tr) and not ((tr.class == "parked" and sk) or sk == "pass") then
       local c = P.project(path, tr.x, tr.y, ego.hint, tr.z)
       -- (0.4.8 fix B, F4) a new track's unknown speed (fearless/traffic tr.vUnk, a respawn's v 0) beyond the
       -- own stop's reach plus its wait: skipped until its next samples tell (nearer: a standing car's stop);
@@ -925,13 +969,19 @@ function M.leadStop(T, path, ego, style, skip, hold)
       local wid, len = tr.wid or 1.9, tr.len or 4.5
       local ahead = c.s > egoFront and c.s < path.length - 1e-3
       local within = ahead and (held or abs(c.lat) < (wid / 2 + hwOwn) + side)
+      local centreIn = ahead and abs(c.lat) < (wid / 2 + hwOwn) + side
       -- (Codex third review, P1j) a car at an angle: its body (the oriented
       -- rect) against the own body's corridor, not its centre's offset; its
       -- nearest corner along the path is its rear (bodyS)
       local bodyS, bodyGap
       local still = tr.class ~= "parked" and (tr.cosPsi or 1) > LEAD_COS and not tr.vUnk and not tr.velBad
         and finite(tr.speed) and tr.speed < TR.STILL_V
-      if ahead and ((still and within) or (not within and abs(c.lat) < hwOwn + side + (len + wid) / 2)) then
+      -- (q167) a held slow crossing car whose centre has left the corridor (a car ahead turning off across the road):
+      -- its body is judged like an unheld one's, the hold not keeping it
+      local turnOut = held and not still and not centreIn and tr.class == "crossing"
+      local reach = abs(c.lat) < hwOwn + side + (len + wid) / 2
+      if turnOut and not reach then within = false end
+      if ahead and ((still and within) or ((not within or turnOut) and reach)) then
         local hx, hy = cos(tr.byaw or 0), sin(tr.byaw or 0)
         local lo, hi
         for k = 1, 4 do
@@ -944,6 +994,14 @@ function M.leadStop(T, path, ego, style, skip, hold)
         bodyGap = max(lo, -hi, 0) - hwOwn
         within = (still and held) or bodyGap < side
         if not within then bodyS = nil end
+        -- (q167) a slow "crossing" lead (isLead, q158) whose body only reaches into the corridor and moves out of
+        -- it (a car turning off on the far side): no lead when it clears the corridor before the own front gets there
+        if within and not centreIn and tr.class == "crossing" and finite(tr.vx) and finite(tr.vy) then
+          local vOut = (tr.vx * c.ty - tr.vy * c.tx) * (c.lat >= 0 and 1 or -1)
+          if vOut >= M.CROSS_OUT_V and (side - bodyGap) / vOut < (bodyS - egoFront) / max(v, 1) then
+            within, bodyS = false, nil
+          end
+        end
       end
       if within then
         local pz = select(3, placeAt(path, c.s))
@@ -1010,7 +1068,25 @@ function M.slotV(gap, v, vL, slot, aL)
   return min(v0, max(vL + dv, vStop)), follow
 end
 
-function M.comfort(gap, v, vL, stopA, style, gMin, D, followT, f)
+-- (q164) Whether the comfort target applies: gap under 2 g*; held (the lead's target is on), under 2.5 g* or while the target
+-- vL + COMFORT_K (gap - g*) is not yet COMFORT_HOLD_DV over the speed (a following car's target meets its speed there: leaving
+-- by the gap alone put the target back to nil, then to 8 m/s under the speed again at 2 g*).
+-- (q164d) Not held under a creeping speed (own speed under COMFORT_HOLD_V): the car stands at about 2 g* behind a standing
+-- lead, and the held band (2 g* and beyond, while the target is under v + COMFORT_HOLD_DV) kept a small positive target
+-- (0.5-2.5 m/s, K (gap - g*) decaying with the gap) instead of nil: the car crept up to the lead for seconds and stopped
+-- closer (7.2 m, not 8.8 m on main), inside the stuck back-off's reach (BO.DIR_FACE), and VEH.waitStep (the profile's end
+-- at the lead, or a comfort target under PARK_SPEED) raised TRAFFIC_WAIT late or not at all. The pumping q164 fixes is
+-- the pedals' steps of several m/s at speed; at a creep the target edge is a fraction of a m/s.
+function M.comfortOn(gap, g, v, vL, held)
+  if not finite(gap) then return false end
+  if gap < 2 * g then return true end
+  return held == true and v >= M.COMFORT_HOLD_V and (gap < M.COMFORT_HOLD_K * g or vL + M.COMFORT_K * (gap - g) < v + M.COMFORT_HOLD_DV)
+end
+
+-- (q164) held: the target of this lead is on (the caller's last one was not nil). The nil gate is then 2.5 g* instead of
+-- 2 g*: braking lowers v and g*, which put the gap back over 2 g*, nil, free throttle, g* up again, brake (a limit cycle
+-- on the edge, PC log 13.12. 22:08: 8 m/s steps between the pedals every 0.2 s behind a standing lead).
+function M.comfort(gap, v, vL, stopA, style, gMin, D, followT, f, held)
   style = type(style) == "table" and style or {}
   v, vL = max(v or 0, 0), max(vL or 0, 0)
   local a = finite(stopA) and max(stopA, M.MIN_A) or 7
@@ -1025,7 +1101,7 @@ function M.comfort(gap, v, vL, stopA, style, gMin, D, followT, f)
     f = max(f, 0)
     g = soft + (g - soft) * f
     if finite(gMin) then g = max(g, gMin) end
-    if not finite(gap) or gap >= 2 * g then return nil, g end
+    if not finite(gap) or not M.comfortOn(gap, g, v, vL, held) then return nil, g end
     local gE = gT + max(0, vL * vL * (1 / (2 * a) - 1 / (2 * Dmax)))
     if finite(gMin) then gE = max(gE, gMin) end
     local x = gap - gE
@@ -1034,7 +1110,7 @@ function M.comfort(gap, v, vL, stopA, style, gMin, D, followT, f)
     return max(0, vL + dv + (M.COMFORT_K * (gap - gHard) - dv) * f), g
   end
   if finite(gMin) then g = max(g, gMin) end
-  if not finite(gap) or gap >= 2 * g then return nil, g end
+  if not finite(gap) or not M.comfortOn(gap, g, v, vL, held) then return nil, g end
   return max(0, vL + M.COMFORT_K * (gap - g)), g
 end
 

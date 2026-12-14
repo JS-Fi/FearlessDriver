@@ -338,7 +338,7 @@ T.test("menu settings on the car: own run at level 120 %, obstacles off and the 
   H.stepUntil(game, function(g) return H.vown(g).plan() and H.vown(g).plan().v > 0 end, 300)
   T.near(H.vown(game).plan().f, 0.7, 1e-9, "f = 0.70: the level does not touch the limit share")
   T.eq(H.vown(game).debugState().level, 120, "the car's level")
-  T.eq(H.vown(game).debugState().explore.p, 0.33, "experiments from the level")
+  T.eq(H.vown(game).debugState().explore.p, 0.6, "experiments from the level (120 %: 0.6 since q162, was 0.5)")
   T.eq(rawget(game.venv, "fearless_vobstacle").debugState().enabled, false, "no obstacle scan")
   T.eq(vdraw(game).isEnabled(), true, "line on in the car")
   local d = drawProxy(game)

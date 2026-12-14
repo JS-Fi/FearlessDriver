@@ -49,7 +49,7 @@ local function drive(o)
     game.venv.package.loaded["fearless/passnet_weights"] = {format = 2, open = o.open}
   end
   local line, back = route(game), route(game, true)
-  local cars = {{id = 601, path = line, s0 = 200, speed = 8, offset = radius / 2, len = 4.5, wid = 1.9}}
+  local cars = {{id = 601, path = line, s0 = o.s0 or 200, speed = 8, offset = radius / 2, len = 4.5, wid = 1.9}}
   if o.onc then
     cars[2] = {id = 650, path = back, s0 = 3000 - o.onc, speed = 18, offset = radius / 2, len = 4.5, wid = 1.9}
   end
@@ -69,7 +69,26 @@ local function drive(o)
   H.startOwn(game)
   local V = H.vown(game).debugVeh()
   if not o.trust then V.STYLE.fearless.sightTrust = false end
+  if o.firstClear then
+    -- (the far plan counts as clear in the lead's first planning round only: its side flip finds both sides, the others
+    -- see the world as it is)
+    local round, real, rounds = V.passRound, V.nearClear, 0
+    V.passRound = function(...)
+      rounds = rounds + 1
+      return round(...)
+    end
+    V.nearClear = function(plan) return rounds == 1 or real(plan) end
+  end
   if o.hook then o.hook(V) end
+  if o.skipT then
+    -- (the survey of the ground beside the road needs time: no planning round before skipT s, so the lead's first round
+    -- finds the near side's ground known)
+    local round = V.passRound
+    V.passRound = function(...)
+      if game.t < o.skipT then return false end
+      return round(...)
+    end
+  end
   local r = {game = game, V = V, calls = function() return calls end}
   while game.t < (o.maxS or 30) do
     H.step(game)
@@ -206,17 +225,18 @@ T.test("options: arm draw follows the lead's policy table, also for a plan witho
 end)
 
 T.test("options: flip far -> near over the shoulder when the near plan holds, p and cand logged", function()
-  local r = drive({p = 0.2, u = 0.1, d = 0, paved = 3, trust = true})
+  -- (the first round already finds the far plan clear and the near plan held: the flip applies, not a redraw)
+  local r = drive({p = 0.2, u = 0.1, d = 0, paved = 3, trust = true, skipT = 6, firstClear = true})
   T.eq(r.calls() >= 2, true)
-  T.ok(r.start, "a pass started")
-  T.eq(r.start.mode, "near", "the flip took the shoulder")
-  local d = r.decs[#r.decs]
+  local d = r.decs[1]
   T.eq(d.arm, "draw")
   T.eq(d.opt.src, "draw")
-  T.eq(d.opt.side, "near")
+  T.eq(d.opt.side, "near", "the flip took the shoulder")
   T.eq(d.opt.knob, "side")
   T.near(d.opt.p, 0.1, 1e-12)
   T.eq(d.opt.void, nil)
+  T.eq(d.opt.voidWhy, nil)
+  T.eq(r.V.passExplore(601).side, "near", "the side is stored")
   T.deepEq(d.cand, {"far", "near"}, "both sides held")
   T.eq(d.opt.k, nil, "no sight scale on a side flip")
 end)
@@ -224,7 +244,7 @@ end)
 -- (q131 review F3) The side taken in the first round the flip applies is kept by the policy.
 T.test("options: the flipped side is sticky while the sight oscillates around nearClear", function()
   local clear, notClear = false, 0
-  local r = drive({p = 0.2, u = 0.1, d = 0, paved = 3, trust = true, hook = function(V)
+  local r = drive({p = 0.2, u = 0.1, d = 0, paved = 3, trust = true, skipT = 6, firstClear = true, hook = function(V)
     local real, round, accept, refused = V.nearClear, V.passRound, V.passAccept, 0
     V.NEAR_RETRY_T = 0 -- the near side is asked again every round
     V.passRound = function(...)
@@ -259,7 +279,7 @@ end)
 
 T.test("options: a stored side whose plan does not hold this round is void, the default drives", function()
   local refuse
-  local r = drive({p = 0.2, u = 0.1, d = 0, paved = 3, trust = true, hook = function(V)
+  local r = drive({p = 0.2, u = 0.1, d = 0, paved = 3, trust = true, skipT = 6, firstClear = true, hook = function(V)
     local ask = V.passNearAsk
     V.passNearAsk = function(...)
       if refuse then return nil end
@@ -279,18 +299,88 @@ T.test("options: a stored side whose plan does not hold this round is void, the 
   T.eq(refuse, true)
   local last = r.decs[#r.decs]
   T.eq(last.opt.void, true, "the stored side missing: void")
+  T.eq(last.opt.voidWhy, "lost")
+  T.eq(r.V.passExplore(601).knob, "side", "no redraw once a side is stored")
   T.eq(last.opt.side, "far", "the default side drives")
 end)
 
-T.test("options: the flip is void when the near plan refuses, the default side drives", function()
+-- (q153) A flip that is infeasible in its first round is drawn again as the k knob (the lead's later rounds), its own
+-- round void; a k value of the k set with p = e.p / (#open - 1) / nk.
+T.test("options: a flip void in its first round redraws as the k knob for the lead's later rounds (q153)", function()
   local r = drive({p = 0.2, u = 0.1, d = 0, paved = false})
+  local first, later = r.decs[1], r.decs[#r.decs]
+  T.ok(#r.decs >= 2, "decision rows")
+  T.eq(first.arm, "draw")
+  T.eq(first.opt.side, "far", "the default side drives")
+  T.eq(first.opt.void, true)
+  T.eq(first.opt.voidWhy, "redraw")
+  T.deepEq(first.cand, {"far"})
+  local pol = r.V.passExplore(601)
+  T.eq(pol.knob, "k")
+  T.eq(pol.flip, nil)
+  T.eq(pol.redraw, "side")
+  T.eq(pol.side, nil)
+  T.eq(pol.k, 0.6, "the third rng call (0.9) picks the second k value")
+  T.near(pol.p, 0.2 / (2 - 1) / 2, 1e-12)
+  T.eq(later.arm, "draw")
+  T.eq(later.opt.knob, "k")
+  T.eq(later.opt.k, 0.6)
+  T.near(later.opt.p, 0.1, 1e-12)
+  T.eq(later.opt.void, nil)
+  T.eq(later.opt.voidWhy, nil)
+end)
+
+T.test("options: a flip void in its first round stays void when k is not open (q153)", function()
+  local r = drive({p = 0.2, u = 0.1, d = 0, paved = false, open = {"side"}})
   local d = r.decs[#r.decs]
   T.ok(d, "decision rows")
   T.eq(d.arm, "draw")
   T.eq(d.opt.side, "far")
   T.eq(d.opt.knob, "side")
   T.eq(d.opt.void, true)
+  T.eq(d.opt.voidWhy, "no_near", "the near plan refused")
   T.deepEq(d.cand, {"far"})
+  for _, row in ipairs(r.decs) do
+    T.eq(row.opt.void, true)
+    T.eq(row.opt.knob, "side", "no later round redraws")
+  end
+  T.eq(r.V.passExplore(601).flip, true)
+  T.eq(r.V.passExplore(601).redraw, nil)
+end)
+
+-- (q153) The near plan is the default (the oncoming planner gives nothing) and the far plan does not exist: wanted far.
+local function noFar(V)
+  local plan = V.PS.plan
+  V.PS.plan = function(...)
+    local p, why, gain = plan(...)
+    if p and p.mode == "oncoming" then return nil, "oncoming", gain end
+    return p, why, gain
+  end
+end
+
+T.test("options: a flip to the far side that no far plan serves redraws as k, void redraw (q153)", function()
+  local r = drive({p = 0.2, u = 0.1, d = 0, paved = 3, trust = true, skipT = 6, hook = noFar})
+  local first = r.decs[1]
+  T.eq(first.x.mode, "near")
+  T.eq(first.opt.void, true)
+  T.eq(first.opt.voidWhy, "redraw")
+  local later
+  for _, row in ipairs(r.decs) do
+    if row.opt.void ~= true then later = later or row end
+  end
+  T.ok(later, "a later round is a valid k row")
+  T.eq(later.opt.knob, "k")
+  T.near(later.opt.p, 0.1, 1e-12)
+end)
+
+T.test("options: no far plan and k not open: void no_far, the policy unchanged (q153)", function()
+  local r = drive({p = 0.2, u = 0.1, d = 0, paved = 3, trust = true, skipT = 6, open = {"side"}, hook = noFar})
+  T.ok(#r.decs >= 1, "decision rows")
+  for _, row in ipairs(r.decs) do
+    T.eq(row.opt.void, true)
+    T.eq(row.opt.voidWhy, "no_far")
+    T.eq(row.opt.knob, "side")
+  end
 end)
 
 T.test("options: the same lead without a flip (k draw) keeps the default side and logs k", function()
@@ -308,21 +398,14 @@ T.test("options: the same lead without a flip (k draw) keeps the default side an
 end)
 
 T.test("options: flip near -> far takes the oncoming plan back when today's choice is near", function()
-  local r = drive({p = 0.2, u = 0.1, d = 0, paved = 3, onc = 400, maxS = 20, trust = true})
-  local first, both
-  for _, row in ipairs(r.decs) do
-    first = first or row
-    if #row.cand == 2 and not both then both = row end
-  end
-  -- (before the near plan holds: the far plan alone, a flip to the near side is void)
-  T.eq(first.opt.side, "far")
-  T.eq(first.opt.void, true)
-  T.deepEq(first.cand, {"far"})
-  T.ok(both, "a round where both plans held")
-  T.eq(both.opt.side, "far", "the far plan taken back")
-  T.eq(both.opt.knob, "side")
-  T.eq(both.opt.void, nil)
-  T.deepEq(both.cand, {"far", "near"})
+  local r = drive({p = 0.2, u = 0.1, d = 0, paved = 3, onc = 400, maxS = 20, trust = true, skipT = 6})
+  local first = r.decs[1]
+  -- (the first round already finds both plans: the flip to the far side holds, no redraw)
+  T.eq(first.opt.side, "far", "the far plan taken back")
+  T.eq(first.opt.knob, "side")
+  T.eq(first.opt.void, nil)
+  T.eq(first.opt.voidWhy, nil)
+  T.deepEq(first.cand, {"far", "near"})
   T.eq(r.start and r.start.mode, "oncoming", "the pass starts on the far side")
   -- the same traffic without the draw: today's choice is the near side
   local rule = drive({paved = 3, onc = 400, maxS = 20, trust = true})
@@ -347,6 +430,8 @@ T.test("options: a lanes plan is void under a flip", function()
   T.eq(d.x.mode, "lanes")
   T.eq(d.opt.side, "lanes")
   T.eq(d.opt.void, true)
+  T.eq(d.opt.voidWhy, "lanes")
+  T.eq(r.V.passExplore(601).knob, "side", "a lanes plan is not redrawn")
   T.deepEq(d.cand, {"lanes"})
   T.eq(d.arm, "draw")
 end)
@@ -355,7 +440,9 @@ T.test("options: a draw's second rng call leaves the flex draw the same sequence
   local V, st = unit({"side", "k"}, {0.1, 0.9, 0.3})
   st.traffic = {tracks = {[11] = {gen = 1}}}
   V.passExplore(11)
-  local flex = V.passFlexDraw(11)
+  T.eq(V.passFlexDraw(11, {10}), nil, "(q151) one length fits: no draw")
+  T.eq(st.explore.n, 2, "no rng call without a choice")
+  local flex = V.passFlexDraw(11, {10, 35, 60})
   T.eq(st.explore.n, 3, "the policy's two calls, then the flex draw's one")
   T.eq(flex.want, V.PASS_FLEX[1 + math.floor(0.3 / (V.PASS_FLEX_P / #V.PASS_FLEX))])
 end)

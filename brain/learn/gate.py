@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import math
 import random
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from .features import Scaling, derive, row_input
 from .model import HEADS, Head, Model, prediction
-from .report import readiness
+from .report import BINARY_HEADS, Calibration, calibration, readiness
 from .train import Row, Training, _loss, episode, episode_weights, labels, train
 
 # Candidate check
@@ -20,7 +20,12 @@ WORSE_LIMIT = 1.05  # worse = log loss above champion's x this
 
 # Trial verdict
 COST_CRASH = 30.0  # s per crash
-COST_NEAR = 5.0  # s per near miss
+COST_NEAR = 5.0  # s per fully severe near miss (a boolean near with no surrogates, see ``near_severity``)
+# q137c: the near miss is continuous. Each q155 encounter surrogate maps linearly to a severity in [0, 1]: at or
+# beyond the "full" value 1, at or beyond the "zero" value 0. The cost is COST_NEAR times the worst of the three.
+ONC_FULL_T, ONC_ZERO_T = 0.3, 1.5  # s, smallest oncoming time at a return (onc_min)
+TTC_FULL_T, TTC_ZERO_T = 0.5, 2.0  # s, smallest time to reach the lead while following (ttc_min)
+BRAKE_FULL_A, BRAKE_ZERO_A = -8.0, -4.0  # m/s^2, hardest own braking (a_min, negative)
 COST_ABORT = 3.0  # s per aborted start
 BOOTSTRAP = 2000
 SEED = 131
@@ -80,6 +85,9 @@ class Candidate:
     positives: dict[str, int] = field(default_factory=dict)
     crash_dropped: int = 0
     wait_means: tuple[float | None, float | None, float | None] = (None, None, None)
+    transplanted: tuple[str, ...] = ()  # heads taken from the champion (the hybrid candidate), the rest are new
+    # per binary head: (candidate, champion or None) calibration on the held-out rows; reported only, no gate reads it
+    calibration: dict[str, tuple[Calibration, Calibration | None]] = field(default_factory=dict)
 
 
 def _score_candidate(base: Candidate, candidate: Model, champion: Model | None, rows: list[Row]) -> None:
@@ -102,6 +110,10 @@ def _score_candidate(base: Candidate, candidate: Model, champion: Model | None, 
         if champion is not None:
             base.champ_loss[name] = (weighted_mean([_loss(name, value, raw) for value, raw in zip(y, champ_raw)]),
                                      len(used))
+        if name in BINARY_HEADS:
+            base.calibration[name] = (
+                calibration([prediction(name, raw) for raw in cand_raw], actual, weights),
+                calibration([prediction(name, raw) for raw in champ_raw], actual, weights) if champion else None)
         if name in GATED_HEADS:
             base.positives[name] = actual.count(1.0)
         if name == "crash":
@@ -117,6 +129,30 @@ def head_losses(model: Model, rows: list[Row]) -> dict[str, tuple[float | None, 
     base = Candidate(True, "")
     _score_candidate(base, model, None, rows)
     return base.cand_loss
+
+
+def hybrid_obstacle(champion: Model, candidate: Model) -> str | None:
+    """Why the champion's crash head cannot be moved into a model of the candidate's version, or None if it can.
+
+    A head reads the standardised inputs, so it carries over only where those inputs mean the same: the same model
+    feature version, or an mfv 1 champion under an mfv 2 candidate (the first ten inputs are identical there and the
+    transplanted head weighs the three added ability inputs with 0). mfv 3 adds the option inputs and lets the sight
+    terms drop out for the near and lanes modes, so a crash head from an older version is not the same function there.
+    """
+    head = champion.heads["crash"]
+    if head.kind != "lin":
+        return "the champion's crash head is not fitted"
+    if champion.mfv == candidate.mfv or (champion.mfv == 1 and candidate.mfv == 2):
+        return None if len(head.w) == len(champion.scaling.mean) else "the champion's crash head does not match its inputs"
+    return f"the champion's model feature version {champion.mfv} is not compatible with the candidate's {candidate.mfv}"
+
+
+def hybrid_model(champion: Model, trained: Model) -> Model:
+    """``trained`` (fitted under the champion's scaling) with the champion's crash head."""
+    head = champion.heads["crash"]
+    extra = len(trained.scaling.mean) - len(head.w)
+    return Model(trained.scaling, {**trained.heads, "crash": replace(head, w=tuple(head.w) + (0.0,) * extra)},
+                 trained.mfv)
 
 
 def check_candidate(rows: list[Row], champion: Model | None, champion_cutoff: str | None = None,
@@ -154,10 +190,24 @@ def check_candidate(rows: list[Row], champion: Model | None, champion_cutoff: st
     if champion is None:
         base.reason = "no champion: the readiness thresholds are met"
         return base
-    if champion.heads["crash"].kind != "const" and result.model.heads["crash"].kind == "const":
+    constant = result.model.heads["crash"].kind == "const"
+    champion_fitted = champion.heads["crash"].kind != "const"
+    # The champion's crash head scores better on the held-out sessions (or the candidate has none): the candidate
+    # takes it and keeps its own other heads, refitted under the champion's scaling, and that is what is judged.
+    better = (base.positives["crash"] and base.champ_loss["crash"][0] is not None
+              and base.cand_loss["crash"][0] is not None and base.champ_loss["crash"][0] < base.cand_loss["crash"][0])
+    obstacle = None
+    if champion_fitted and (constant or better):
+        obstacle = hybrid_obstacle(champion, result.model)
+        if obstacle is None:
+            fitted = train(train_rows, result.model.mfv, prefix=champion.scaling)
+            hybrid = replace(fitted, model=hybrid_model(champion, fitted.model))
+            base = Candidate(True, "", hybrid, train_sessions, held_sessions, cutoff, transplanted=("crash",))
+            _score_candidate(base, hybrid.model, champion, held_rows)
+    if constant and champion_fitted and not base.transplanted:
         # Too few crashes to fit a crash head: a constant risk cannot tell dangerous passes apart, the champion can.
         base.accepted, base.reason = False, "the candidate's crash head is a constant (too few crashes to fit), " \
-                                            "the champion's is fitted"
+                                            f"the champion's is fitted (no hybrid: {obstacle})"
         return base
     worse, compared = [], 0
     for name in GATED_HEADS:
@@ -177,18 +227,50 @@ def check_candidate(rows: list[Row], champion: Model | None, champion_cutoff: st
                       + ", ".join(worse)
     else:
         base.reason = "candidate is not clearly worse than the champion on the held-out sessions"
+    if base.transplanted and base.accepted:
+        base.reason = "hybrid: the champion's crash head with newly trained near, done and wait heads; " + base.reason
     return base
 
 
 # --- trial verdict -----------------------------------------------------------------------------------------------
 
 
+def _num(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return float(value)
+
+
+def _ramp(value: float | None, full: float, zero: float) -> float | None:
+    """Linear severity: 1 at ``full``, 0 at ``zero`` (either direction), clamped; None for a missing value."""
+    if value is None:
+        return None
+    return min(1.0, max(0.0, (zero - value) / (zero - full)))
+
+
+def near_severity(row: dict[str, Any]) -> float:
+    """How near a miss an encounter was, 0..1: the worst of the oncoming-time, time-to-collision and braking severities.
+
+    Missing surrogates contribute nothing; when all three are missing (a log from before q155) the old boolean
+    ``near`` decides (1 or 0), so old data keeps its meaning.
+    """
+    parts = (_ramp(_num(row.get("onc_min")), ONC_FULL_T, ONC_ZERO_T),
+             _ramp(_num(row.get("ttc_min")), TTC_FULL_T, TTC_ZERO_T),
+             _ramp(_num(row.get("a_min")), BRAKE_FULL_A, BRAKE_ZERO_A))
+    known = [p for p in parts if p is not None]
+    return max(known) if known else float(bool(row.get("near")))
+
+
 def encounter_cost(row: dict[str, Any]) -> float:
-    """Seconds lost in one encounter: time behind + 30 per crash + 5 per near miss + 3 per abort."""
+    """Seconds lost in one encounter: time behind + 30 per crash + up to 5 for how near a miss + 3 per abort.
+
+    The crash and the near cost are combined by max, not sum: a collision is the nearest miss there is, so a crash
+    row costs COST_CRASH (never less than a miss) and the near cost is not added on top of it.
+    """
     behind = row.get("behind")
     aborts = row.get("aborts")
     return ((float(behind) if isinstance(behind, (int, float)) and not isinstance(behind, bool) else 0.0)
-            + COST_CRASH * bool(row.get("crash")) + COST_NEAR * bool(row.get("near"))
+            + max(COST_CRASH * bool(row.get("crash")), COST_NEAR * near_severity(row))
             + COST_ABORT * (aborts if isinstance(aborts, int) and not isinstance(aborts, bool) else 0))
 
 

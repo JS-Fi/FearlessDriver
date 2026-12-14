@@ -627,7 +627,8 @@ end
 -- a finished key starts again. False for bad arguments or no scanning.
 -- opts.swept: the swept-width probe of a shoulder (opts.sweptL / sweptR: per
 -- side), opts.kerb its low kerb chords, opts.refStep a road line's ground
--- reference every refStep (fearless/probe newGround).
+-- reference every refStep, opts.crawl / opts.over the crawl and its over mode
+-- (fearless/probe newGround).
 function M.groundProbe(runId, key, line, opts)
   if not st or st.runId ~= runId or not st.enabled or key == nil then return false end
   local old = st.grounds[key]
@@ -635,7 +636,7 @@ function M.groundProbe(runId, key, line, opts)
   local o = type(opts) == "table" and opts or {}
   local gp = PR.newGround(line, st.halfWidth, {rng = st.rng, swept = o.swept, sweptL = o.sweptL, sweptR = o.sweptR,
     kerb = o.kerb == true or nil, scanSwept = o.scanSwept == true or nil, refStep = o.refStep,
-    crawl = o.crawl})
+    crawl = o.crawl, over = o.over}) -- (q134c)
   if not gp then return false end
   if not old then st.groundOrder[#st.groundOrder + 1] = key end
   st.grounds[key] = gp

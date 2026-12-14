@@ -119,17 +119,19 @@ T.test("vown explore (q109): fixed pass length shares and one draw per lead gene
   st.traffic = {tracks = {[601] = {gen = 1}}}
   local counts = {}
   for i = 601, 660 do
-    local draw = V.passFlexDraw(i)
+    local draw = V.passFlexDraw(i, {10, 35, 60})
     local key = draw.want or "rule"
     counts[key] = (counts[key] or 0) + 1
     T.eq(draw.p, draw.want and 1 / 6 or 0.5)
   end
   T.deepEq(counts, {[10] = 10, [35] = 10, [60] = 10, rule = 30})
-  V.passFlexDraw(601)
+  V.passFlexDraw(601, {10})
   T.eq(calls, 62, "returning to the same lead does not draw again")
   st.traffic.tracks[601].gen = 2
-  V.passFlexDraw(601)
-  T.eq(calls, 63, "a new generation draws again")
+  T.eq(V.passFlexDraw(601, {10}), nil, "(q151) a new generation with one fitting length draws nothing")
+  T.eq(calls, 62)
+  V.passFlexDraw(601, {10, 35})
+  T.eq(calls, 63, "a new generation draws again once a choice exists")
 end)
 
 T.test("vown explore (q109): 60 m survives the acceptance rebuild and reaches the outcome", function()
@@ -173,14 +175,15 @@ T.test("vown explore (q109): a 60 m draw falls back at the window limit and afte
   H.startOwn(game)
   local st, V = H.vown(game).debugState(), H.vown(game).debugVeh()
   local plan = {id = 601, vL = 15, sRet = 100, ids = {601}}
-  local draw = {want = 60, p = 1 / 6}
+  local draw = {gen = V.trackGen(601), want = 60, p = 1 / 6}
+  st.explore = {passFlex = {[601] = draw}, p = 0, meetings = {}, rng = function() return 0.9 end}
   local function choose(length)
     st.win = {length = length}
     plan.long = V.passLong(plan, 5, 35) or nil
-    V.passFlexPlan(plan, 5, true, draw)
+    V.passFlexPlan(plan, 5, true, 601)
   end
   choose(164.99)
-  local fallback = {want = 60, p = 1 / 6, fit = {10, 35}, got = 35}
+  local fallback = {want = 60, p = 1 / 6, fit = {10, 35}, got = 35, void = "lost"}
   T.deepEq(plan.flex, fallback)
   local events = {}
   local c = {send = function(name, _, row) events[name] = row end}
@@ -191,7 +194,7 @@ T.test("vown explore (q109): a 60 m draw falls back at the window limit and afte
   T.eq(V.passLongNo(plan), "pass_long")
   choose(165)
   T.eq(plan.long, nil, "the refusal prevents another long line")
-  T.deepEq(plan.flex, {want = 60, p = 1 / 6, fit = {10}, got = 10})
+  T.deepEq(plan.flex, {want = 60, p = 1 / 6, fit = {10}, got = 10, void = "lost"})
   V.passDecision(c, {phase = "skip", why = "window", id = 601}, plan, 20)
   T.deepEq(events.dec.flex, plan.flex, "a changed fit is logged with the same wait reason")
   V.passDecisionRunEnd(c)
@@ -204,6 +207,109 @@ T.test("vown explore (q109): a 60 m draw falls back at the window limit and afte
   retry.attempt = 2
   choose(165)
   T.eq(plan.flex.got, 60, "the even retry can use the long line again")
+end)
+
+T.test("vown explore (q151): the length is drawn lazily among the lengths that fit, then held", function()
+  local game = straight(3.5, 20, "-+")
+  H.startOwn(game)
+  local st, V = H.vown(game).debugState(), H.vown(game).debugVeh()
+  local calls = 0
+  st.explore = {passFlex = {}, rng = function() calls = calls + 1 return 0.3 end}
+  local plan = {id = 601, vL = 15, sRet = 100, ids = {601}}
+  local function round(length)
+    st.win = {length = length}
+    plan.long = V.passLong(plan, 5, 35) or nil
+    V.passFlexPlan(plan, 5, true, 601)
+    return plan.flex
+  end
+  local first = round(100)
+  T.deepEq(first, {fit = {10}, got = 10, void = "no_fit"}, "one length fits: no draw")
+  T.eq(calls, 0)
+  local second = round(164.99)
+  T.eq(calls, 1, "the first round with a choice draws")
+  T.deepEq(second, {want = 35, p = 1 / 4, fit = {10, 35}, got = 35})
+  local third = round(165)
+  T.eq(calls, 1, "held")
+  T.deepEq(third, {want = 35, p = 1 / 4, fit = {10, 35, 60}, got = 35})
+  local lost = round(100)
+  T.deepEq(lost, {want = 35, p = 1 / 4, fit = {10}, got = 10, void = "lost"}, "a held want that no longer fits")
+  T.eq(calls, 1)
+  plan.long = nil
+  V.passFlexPlan(plan, 5, false, 601, nil, "gap")
+  T.eq(plan.flex.freeWhy, "gap", "a gap pass's row carries why it is not free")
+  T.eq(plan.flex.got, 10)
+end)
+
+T.test("vown explore (q151): the oncoming car's timed meeting beyond the line frees the long spare", function()
+  local game = straight(3.5, 20, "-+")
+  H.startOwn(game)
+  local st, V = H.vown(game).debugState(), H.vown(game).debugVeh()
+  st.dims = {front = 2, rear = 2}
+  st.t = 100
+  st.traffic = {tracks = {[900] = {class = "oncoming", t = 100}}}
+  local car = {s = 1000, v = 20, hl = 2.25}
+  V.passCar = function(id) return id == 900 and car or nil end
+  local p = {s = 0, sRet = 100, tPass = 5, ramp = 20, vEnd = 25}
+  T.ok(V.passOncFar(p, 5, 60, 20), "a car 1000 m ahead meets the car far beyond the 60 m line")
+  car.s = 200
+  T.ok(not V.passOncFar(p, 5, 10, 20), "a car 200 m ahead meets it before the line's end")
+  car.s = 1000
+  p.tPass = 40
+  T.ok(not V.passOncFar(p, 5, 10, 20), "a slow return (the profile's late tPass) is not far")
+  p.tPass = 5
+  p.vEnd = nil
+  T.ok(not V.passOncFar(p, 5, 10, 20), "a plan without its timing is not far")
+  p.vEnd = 25
+  st.traffic.tracks[900].t = 99.5
+  T.ok(not V.passOncFar(p, 5, 10, 20), "a stale track is not far")
+  st.traffic.tracks[900].t = 99.8
+  car.s = 700
+  T.ok(V.passOncFar(p, 5, 10, 20), "a fresh enough track is used")
+  st.traffic.tracks[900].velBad = true
+  T.ok(not V.passOncFar(p, 5, 10, 20), "an unreliable velocity is not far")
+  st.traffic.tracks[900].velBad = nil
+  car.s = -1
+  T.ok(not V.passOncFar(p, 5, 10, 20), "a car beside the own car is not far")
+  car.s = -10
+  T.ok(not V.passOncFar(p, 5, 10, 20), "no car ahead found: not far")
+  st.traffic.tracks[901] = {class = "oncoming", t = 100}
+  local far = {s = 1000, v = 20, hl = 2.25}
+  V.passCar = function(id) return id == 900 and car or far end
+  T.ok(V.passOncFar(p, 5, 10, 20), "a car fully behind is skipped, the far one decides")
+  st.traffic.tracks[900].t = 90
+  T.ok(V.passOncFar(p, 5, 10, 20), "a car fully behind with an old track is skipped too")
+  st.traffic.tracks[900].t = 100
+  st.traffic.tracks[901] = nil
+  V.passCar = function() return car end
+  car.s = 1000
+  st.traffic.tracks[900].class = "lead"
+  T.ok(not V.passOncFar(p, 5, 10, 20), "no oncoming car found is not far")
+end)
+
+T.test("vown explore (q151): free fails with its reason in the flex row", function()
+  local function whyOf(game)
+    local why
+    for _, e in ipairs(H.events(game, "dec")) do
+      local f = e.rec.kind == "pass" and e.rec.flex
+      if f and f.freeWhy then why = f.freeWhy end
+    end
+    return why
+  end
+  local near = straight(3.5, 20, "-+")
+  FT.install(near, {{id = 601, path = route(near), s0 = 80, speed = 15, offset = 1.75, len = 4.5, wid = 1.9},
+    {id = 602, path = route(near, true), s0 = 1150, speed = 18, offset = 1.75, len = 4.5, wid = 1.9}})
+  start(near, 1, 0, 0.9)
+  H.vown(near).debugVeh().sightScan = function() return 500 end
+  for _ = 1, 400 do H.step(near) if whyOf(near) then break end end
+  T.eq(whyOf(near), "onc", "an oncoming car 350 m ahead meets the own car inside the line")
+  -- two cars 28 m apart at 11 m/s: the group pass keeps its gap returns in alts; a gap return's own row says "gap"
+  local gap = straight(3.5, 20, "-+")
+  FT.install(gap, {{id = 601, path = route(gap), s0 = 80, speed = 11, offset = 1.75, len = 4.5, wid = 1.9},
+    {id = 603, path = route(gap), s0 = 108, speed = 11, offset = 1.75, len = 4.5, wid = 1.9}})
+  start(gap, 1, 0, 0.9)
+  H.vown(gap).debugVeh().sightScan = function() return 500 end
+  for _ = 1, 400 do H.step(gap) if whyOf(gap) then break end end
+  T.eq(whyOf(gap), "alts", "the group pass over a queue with gap returns")
 end)
 
 T.test("vown explore (q109): without data mode the pass keeps the rule plan and omits flex", function()

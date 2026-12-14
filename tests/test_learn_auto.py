@@ -13,8 +13,9 @@ from pathlib import Path
 
 from brain.learn import luatable
 from brain.learn.auto import RULES_FILE, Current, Decision, main, render
-from brain.learn.gate import (MAX_TRIAL_SESSIONS, check_candidate, head_losses, model_from_table, split_sessions,
-                              tally, trial_verdict)
+from brain.learn.features import Scaling
+from brain.learn.gate import (MAX_TRIAL_SESSIONS, check_candidate, head_losses, hybrid_model, hybrid_obstacle,
+                              model_from_table, split_sessions, tally, trial_verdict)
 from brain.learn.model import Head
 from brain.learn.registry import Registry, atomic_write, commit_pending, found_model, sha256, write_pending
 from brain.learn.train import train
@@ -166,14 +167,69 @@ class GateTests(unittest.TestCase):
                         manifest={}, dry_run=True)
         self.assertIn("| 60 | 0 | 1 | inconclusive |", output)
         self.assertIn("| wait | log-scale squared error |", output)
+        self.assertIn("## Calibration", output)
+        for name in ("crash", "near", "done"):
+            self.assertIn(f"| {name} | candidate |", output)
+            self.assertIn(f"| {name} | champion |", output)
+        self.assertNotIn("| wait | candidate |", output)
+        self.assertEqual(sum(b.n for b in result.calibration["crash"][0].bins), 60)
 
-    def test_a_constant_crash_head_does_not_replace_a_fitted_one(self) -> None:
-        self.assertNotEqual(TRAINED.model.heads["crash"].kind, "const")
+    def test_a_constant_crash_head_takes_the_fitted_champions_crash_head(self) -> None:
+        champion = train([r for r in ROWS if r["session"] in SESSIONS[:6]]).model
+        self.assertEqual(champion.heads["crash"].kind, "lin")
         rows = [r | {"hit": 0} for r in ROWS]
-        result = check_candidate(rows, TRAINED.model)
-        self.assertEqual(result.training.model.heads["crash"].kind, "const")
+        result = check_candidate(rows, champion)
+        self.assertTrue(result.accepted, result.reason)
+        self.assertEqual(result.transplanted, ("crash",))
+        self.assertTrue(result.reason.startswith("hybrid:"))
+        hybrid = result.training.model
+        self.assertEqual(hybrid.heads["crash"], champion.heads["crash"])
+        self.assertEqual(hybrid.scaling, champion.scaling)  # the head reads the champion's standardised inputs
+        self.assertNotEqual(hybrid.heads["done"], champion.heads["done"])
+        # the exported file carries the champion's crash weights byte for byte
+        crash = luatable.parse(hybrid.lua(drive=True))["heads"]["crash"]
+        self.assertEqual(crash, luatable.parse(champion.lua())["heads"]["crash"])
+        # and the held-out crash score is the champion's own
+        self.assertEqual(result.cand_loss["crash"], result.champ_loss["crash"])
+
+    def test_the_champions_better_fitted_crash_head_is_taken_too(self) -> None:
+        # the candidate's crash head is fitted, but a champion fitted on the newest sessions is better there
+        champion = train(ROWS).model  # has seen the held-out sessions
+        rows = ROWS
+        plain = train([r for r in rows if r["session"] in SESSIONS[:8]]).model
+        held = [r for r in rows if r["session"] in SESSIONS[8:]]
+        self.assertLess(head_losses(champion, held)["crash"][0], head_losses(plain, held)["crash"][0])
+        result = check_candidate(rows, champion)
+        self.assertEqual(result.transplanted, ("crash",))
+        self.assertEqual(result.training.model.heads["crash"], champion.heads["crash"])
+
+    def test_an_mfv_one_champion_crash_head_fits_an_mfv_two_model_with_zero_ability_weights(self) -> None:
+        champion = TRAINED.model
+        self.assertIsNone(hybrid_obstacle(champion, replace(champion, mfv=2)))
+        wide = Scaling(*(tuple(getattr(champion.scaling, key)) + (0.0,) * 3 for key in ("mean", "sd", "lo", "hi")))
+        trained = replace(champion, scaling=wide, mfv=2)
+        hybrid = hybrid_model(champion, trained)
+        self.assertEqual(hybrid.heads["crash"].w, champion.heads["crash"].w + (0.0, 0.0, 0.0))
+        self.assertEqual(hybrid.heads["crash"].b, champion.heads["crash"].b)
+
+    def test_an_incompatible_mfv_keeps_the_old_refusal(self) -> None:
+        rows = [r | {"hit": 0} for r in ROWS]
+        champion = replace(TRAINED.model, mfv=2)  # the candidate trains as mfv 1
+        self.assertIn("not compatible", hybrid_obstacle(champion, TRAINED.model))
+        self.assertIn("not compatible", hybrid_obstacle(replace(champion, mfv=3), replace(champion, mfv=2)))
+        result = check_candidate(rows, champion)
         self.assertFalse(result.accepted)
+        self.assertEqual(result.transplanted, ())
         self.assertIn("crash head is a constant", result.reason)
+        self.assertIn("no hybrid: the champion's model feature version 2", result.reason)
+
+    def test_a_constant_champion_crash_head_is_not_transplanted(self) -> None:
+        champion = replace(TRAINED.model, heads=TRAINED.model.heads | {"crash": Head("const", -3.0)})
+        self.assertIn("not fitted", hybrid_obstacle(champion, champion))
+        result = check_candidate([r | {"hit": 0} for r in ROWS], champion)
+        self.assertEqual(result.transplanted, ())
+        self.assertTrue(result.accepted, result.reason)
+        self.assertEqual(result.training.model.heads["crash"].kind, "const")
 
     def test_not_enough_data_is_unchanged_with_the_reason(self) -> None:
         few = synthetic_rows(SESSIONS[:4], per=10)
@@ -315,6 +371,24 @@ class AutoTests(unittest.TestCase):
         self.assertIn("rows used", text)
         self.assertIn('"dropped_rows": 3', text)
         self.assertIn("| crash |", text)
+
+    def test_hybrid_challenger_records_its_parentage_and_the_report_says_where_each_head_came_from(self) -> None:
+        rows = [r | {"hit": 0} for r in ROWS]
+        write_jsonl(self.data / "rows.jsonl", rows)
+        champion_lua = train([r for r in ROWS if r["session"] in SESSIONS[:6]]).model.lua(drive=True)
+        self.current.write_text(champion_lua)
+        self.assertEqual(self.decide(), 0)
+        champion_id = sha256(champion_lua)[:12]
+        pending = self.pending()
+        challenger = pending["state"]["challenger"]
+        meta = pending["models"][challenger]["meta"]
+        self.assertEqual((meta["origin"], meta["parent"], meta["heads_from"]), ("hybrid", champion_id,
+                                                                                {"crash": champion_id}))
+        out = luatable.parse(self.out.read_text())
+        self.assertEqual(out["chall"]["heads"]["crash"], out["champ"]["heads"]["crash"])
+        self.assertIn(f"crash: champion {champion_id}; near/done/wait: new", self.report.read_text())
+        self.assertEqual(run("commit", str(self.out) + ".state.json"), 0)
+        self.assertEqual(Registry(self.models).meta(challenger)["heads_from"], {"crash": champion_id})
 
     def test_dry_run_writes_only_the_report(self) -> None:
         self.assertEqual(self.decide("--dry-run"), 0)

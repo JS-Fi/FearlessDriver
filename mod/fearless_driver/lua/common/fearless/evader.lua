@@ -65,8 +65,13 @@
 -- constraints' passing sides flipped (c.flip: the car passes the old
 -- obstacle on its other side); level >= 2 lets a shoulder candidate's
 -- corners exceed the shoulder allowance by CN.EDGE_EXTRA (cons.edgeExtra;
--- the swept ground probe still decides the ground); level >= 3 reserved
--- (VEH.escalate's crawl over a low obstacle).
+-- the swept ground probe still decides the ground); level >= 3 (q156)
+-- raises that extra to CN.EDGE_EXTRA3 and (q134c, docs/briefs/q134c_over.md)
+-- tries each failed candidate once more as an "over" twin (c.over, suffix "o"):
+-- the movable (static) constraints become over copies the solve ignores for
+-- clearance (CN: no cut, no keep-clear) at the squeeze speed (their vCap), the
+-- solution's ground probe is the swept crawl probe with opts.over = M.OVER_MAX
+-- (the most obstacle top driven over), and a vehicle is never one of them.
 -- io: probe(key, line, opts) -> bool (opts.swept, opts.kerb, opts.refStep: probe.newGround's),
 -- result(key) -> nil | {state, ok, reason}, cancel(key), send(fields) (the
 -- "evade" log message).
@@ -104,6 +109,7 @@ M.COMMIT_LAT_PASS = 0.6
 -- behind the lead the line out is at the grip's limit and the car's speed was 0.1 m/s over it at 20 m/s ("speed",
 -- the pass held until the car had dropped back 25 m); the driving profile sheds that in the first metres.
 M.SPEED_SLACK_PASS = 0.2
+M.OVER_MAX = 0.5      -- m (q134c): the tallest obstacle top an over twin drives over (the ground probe's opts.over)
 M.COMMIT_MARGIN = 0.5 -- m: the line's start must lie this far ahead of the rear axle
 M.BRAKE_HEADROOM = 1.15 -- the braking to the entry speed planned with this headroom
 M.SKIP_GAP = 0.3      -- m around the footprint in which a cluster is the passed obstacle
@@ -379,7 +385,9 @@ local function constraintFor(ctx, probe, c)
     cons.flipOk = ok or nil
   end
   -- (q134b) a standstill's shoulder candidate: corners a little beyond the allowance
-  if cons and c.shoulder and M.escLevel(ctx) >= 2 then cons.edgeExtra = CN.EDGE_EXTRA end
+  if cons and c.shoulder and M.escLevel(ctx) >= 2 then
+    cons.edgeExtra = M.escLevel(ctx) >= 3 and CN.EDGE_EXTRA3 or CN.EDGE_EXTRA
+  end
   if cons and crawl then
     cons.crawl, cons.kerbProbe = true, c.shoulder
     -- Reserve the centre margin in the solve. The yawed body's corners
@@ -528,6 +536,9 @@ end
 -- A side opened with no road room (cons kerbProbe) adds the low kerb chords
 -- (probe KERB_H): its own kind (PF fix 2).
 local function probeKind(c, cons)
+  -- (q134c) an over solution's own kind: its result depends on the obstacle top limit and on the
+  -- line's swept widths (ctx.sweep), so it never matches another kind's cached result
+  if c and c.over then return "over:" .. tostring(M.OVER_MAX) end
   if cons and cons.queueSqueeze then return cons.wideRight and "queue_wide" or "queue" end
   if not (c and c.shoulder) then return "road" end
   return "shoulder:" .. tostring(CN.SWEPT_PAD) .. (cons and cons.kerbProbe and ":kerb" or "")
@@ -535,6 +546,11 @@ end
 
 -- io.probe's opts for candidate c (its constraint cons).
 local function probeOpts(c, cons)
+  -- (q134c) an over twin: the swept crawl probe (the car crawls over the obstacle) that lets a hit
+  -- up to M.OVER_MAX high pass (probe opts.over); a road candidate's too, whatever its side
+  if c and c.over then
+    return {swept = 0, kerb = true, scanSwept = true, crawl = true, over = M.OVER_MAX}
+  end
   if not (c and c.shoulder) then return {refStep = M.REF_STEP} end
   return {swept = CN.SWEPT_PAD, kerb = cons and cons.kerbProbe == true or nil,
     scanSwept = cons and cons.crawl or nil}
@@ -795,7 +811,7 @@ end
 local function why(cur, c, reason)
   local w = cur.why
   if not w then return end
-  w[#w + 1] = (c.side or "?") .. (c.shoulder and "s" or "") .. (c.squeeze and "q" or "") .. (c.flip and "f" or "") .. ":" .. tostring(reason)
+  w[#w + 1] = (c.side or "?") .. (c.shoulder and "s" or "") .. (c.squeeze and "q" or "") .. (c.flip and "f" or "") .. (c.over and "o" or "") .. ":" .. tostring(reason)
 end
 
 local function reasons(cur)
@@ -919,10 +935,20 @@ local function flippable(ctx)
   return false
 end
 
+-- (q134c) Whether an over twin exists: a movable active constraint to drive over, and the squeeze
+-- speed it is driven over at (squeezeOf: none, no over twin).
+local function overable(ctx)
+  if not squeezeOf(ctx) then return false end
+  for _, x in ipairs(ctx.list or {}) do
+    if movable(ctx, x) then return true end
+  end
+  return false
+end
+
 -- A gap candidate's gap; with kinds also its kind (squeeze, shoulder).
 local function gapKey(c, kinds)
   local k = string.format("%.3f:%.3f", c.lo, c.hi)
-  if kinds then k = k .. (c.squeeze and "q" or "") .. (c.shoulder and "s" or "") .. (c.flip and "f" or "") end
+  if kinds then k = k .. (c.squeeze and "q" or "") .. (c.shoulder and "s" or "") .. (c.flip and "f" or "") .. (c.over and "o" or "") end
   return k
 end
 
@@ -945,7 +971,8 @@ end
 local function twin(c, kind)
   local t = {}
   for k, x in pairs(c) do t[k] = x end
-  if kind == "squeeze" then t.squeeze = true elseif kind == "flip" then t.flip = true else t.shoulder = true end
+  if kind == "squeeze" then t.squeeze = true elseif kind == "flip" then t.flip = true
+  elseif kind == "over" then t.over = true else t.shoulder = true end
   return t
 end
 
@@ -955,9 +982,13 @@ end
 local function addTwins(cur, ctx, probe, work, c, reason)
   if ctx.obs.queueSqueeze then return end
   if not M.TWIN_FAIL[reason] then return end
+  -- (q134c) an over twin is the last resort of its gap: no further twins of it
+  if c.over then return end
   if not c.squeeze and squeezeOf(ctx) then addCand(cur, ctx, probe, work, twin(c, "squeeze")) end
   -- (q134b) a standstill's escalation: the old obstacle passed on its other side
   if not c.flip and M.escLevel(ctx) >= 1 and flippable(ctx) then addCand(cur, ctx, probe, work, twin(c, "flip")) end
+  -- (q134c) level 3: the movable (static) constraints driven over at the squeeze speed
+  if not c.over and M.escLevel(ctx) >= 3 and overable(ctx) then addCand(cur, ctx, probe, work, twin(c, "over")) end
   if not c.shoulder then
     local own = ownRun(probe)
     local passLeft = (own.lo + own.hi) / 2 >= (c.lo + c.hi) / 2
@@ -1017,10 +1048,30 @@ local function planSolve(cur, ctx, work, probe)
     local list = {}
     local esc = M.escLevel(ctx) >= 1
     -- (q134b review) the escalation level this solution needs (commitOrReplan drops it once the level is lower):
-    -- 1 = a narrowed or flipped old constraint, 2 = the shoulder's edge extra
-    local need = cons.edgeExtra and 2 or 0
-    for _, x in ipairs(ctx.list or {}) do
+    -- 1 = a narrowed or flipped old constraint, 2 = the shoulder's edge extra, 3 = its level-3 extra (q156)
+    local need = cons.edgeExtra and (cons.edgeExtra > CN.EDGE_EXTRA and 3 or 2) or 0
+    local sqv = c.over and squeezeOf(ctx)
+    -- (q134c review 3) an over candidate needs level 3 even when no movable constraint is left to copy
+    if c.over then need = 3 end
+    for _, x0 in ipairs(ctx.list or {}) do
+      local x = x0
+      if x.over and not c.over then
+        -- (q134c review 4) a committed over run's copy in the next decision's list: a plain constraint
+        -- again (a solve that is not an over twin keeps clear of it)
+        x = {}
+        for k, v in pairs(x0) do x[k] = v end
+        x.over = nil
+      end
       local t = esc and escalated(ctx, x, c.flip) or x
+      if sqv and movable(ctx, x) then
+        -- (q134c) driven over: a copy cons ignores for clearance, its speed capped at the squeeze's
+        -- (the escalated copy's narrowed margin and cap stay; the lower cap wins)
+        local o = {}
+        for k, v in pairs(t) do o[k] = v end
+        o.over, o.vCap = true, min(t.vCap or huge, sqv.v)
+        t = o
+        need = 3
+      end
       if t ~= x then need = max(need, 1) end
       list[#list + 1] = t
     end
@@ -1029,14 +1080,27 @@ local function planSolve(cur, ctx, work, probe)
     if path then
       local sF = P.project(path, cons.front.x, cons.front.y).s
       local sB = P.project(path, cons.back.x, cons.back.y).s
-      local start = carS(ctx, path) + (cons.crawl and 0 or M.COMMIT_MARGIN)
+      -- (q134c) an over solution's probe starts at the rear axle like a crawl's: the car stands at the
+      -- obstacle it drives over, and its swept probe (over) judges the ground under the car as well
+      local start = carS(ctx, path) + ((cons.crawl or c.over) and 0 or M.COMMIT_MARGIN)
       local line, len = probeLine(path, start, probeEnd(path, sB, ctx.car, cons))
       if line then
         if cons.crawl and c.shoulder and ctx.sweep then ctx.sweep(line) end
+        -- (q134c) the over probe is the swept crawl probe: it needs the line's swept widths too
+        if c.over and ctx.sweep then ctx.sweep(line) end
         work.queue = work.queue + len * (c.shoulder and M.RAYS_PER_M_SWEPT or M.RAYS_PER_M)
         -- a squeeze's speed cap (cons vCap) on the solution's profile and envelope
         local popts = ctx.popts(c.shoulder)
         local caps = CN.caps(path, list, ctx.car)
+        -- (q134c review 2) the over probe lets any low obstacle on the line pass, not only the listed ones:
+        -- the whole over line at the squeeze speed
+        if c.over then
+          local sq = squeezeOf(ctx)
+          if sq then
+            caps = caps or {}
+            caps[#caps + 1] = {-1e9, 1e9, sq.v}
+          end
+        end
         if caps then
           local po = {}
           for k, x in pairs(popts) do po[k] = x end
@@ -1065,7 +1129,7 @@ local function planSolve(cur, ctx, work, probe)
           if pr and finite(pr.s) then dev = devOn(ctx.win, pr.s) end
         end
         local o = type(ctx.obs) == "table" and ctx.obs or {}
-        cur.emptyInfo = {cand = (c.side or "?") .. (c.shoulder and "s" or "") .. (c.squeeze and "q" or "") .. (c.flip and "f" or ""),
+        cur.emptyInfo = {cand = (c.side or "?") .. (c.shoulder and "s" or "") .. (c.squeeze and "q" or "") .. (c.flip and "f" or "") .. (c.over and "o" or ""),
           i = sinfo.i, s = sinfo.s, lo = sinfo.lo, hi = sinfo.hi, hw = sinfo.hw, bad = sinfo.bad,
           badS = sinfo.badS, hwL = work.hwL, hwR = work.hwR, faceLo = sinfo.faceLo, gapLo = sinfo.gapLo,
           faceHi = sinfo.faceHi, gapHi = sinfo.gapHi, dev = dev, leadD = o.leadD, devIn = o.devIn}
@@ -1198,6 +1262,8 @@ local function planFinish(ev, ctx, io, probe)
   -- resort comes after every feasible pass.
   table.sort(list, function(a, b)
     if (a.lastResort == true) ~= (b.lastResort == true) then return b.lastResort == true end
+    -- (q134c) driving over an obstacle comes after every pass that leaves it alone
+    if (a.c.over == true) ~= (b.c.over == true) then return b.c.over == true end
     if (a.c.shoulder == true) ~= (b.c.shoulder == true) then return b.c.shoulder == true end
     if abs(a.t - b.t) >= M.TIE then return a.t < b.t end
     local oa, ob = abs(a.c.off), abs(b.c.off)
@@ -1219,7 +1285,9 @@ local function planFinish(ev, ctx, io, probe)
   end
   for _, sl in ipairs(list) do
     local shift, e, nB
-    if not sl.cons.crawl then
+    -- (q134c) an over solution's result depends on the line's swept widths (ctx.sweep) like a crawl's: no
+    -- cached, shifted or remembered result for it, every decision probes its own line
+    if not sl.cons.crawl and not sl.c.over then
       sl.cached, shift, e, nB = cachedResult(cur.cache, sl.line, probeKind(sl.c, sl.cons), cur.retry and sl or nil,
         ctx.win, sNear, ctx.divDist and divOk or nil)
     end
@@ -1227,7 +1295,7 @@ local function planFinish(ev, ctx, io, probe)
     sl.between = nB
     -- (0.4.6 L part 4) the new solve only farther out than a moved probed
     -- line: that line itself (M.lineShift), validated as any line
-    if not sl.cons.crawl and not sl.cached and cur.retry and not sl.lastResort and probeKind(sl.c, sl.cons) == "road" then
+    if not sl.cons.crawl and not sl.c.over and not sl.cached and cur.retry and not sl.lastResort and probeKind(sl.c, sl.cons) == "road" then
       shiftLine(ev, ctx, cur, sl, sNear, react, ctx.divDist and divOk or nil)
     end
     -- a line taken moved along the road probes itself meanwhile (one at a
@@ -1389,6 +1457,8 @@ local function commitOrReplan(ev, ctx, io, probe, sl)
   local shoulder = false
   for _, c in ipairs(sl.list) do shoulder = shoulder or c.shoulder == true end
   local rec = {id = cur.id, path = sl.path, list = sl.list, cons = cons, side = sl.c.side, off = sl.c.off,
+    -- (q134c review 2) an over run's speed cap on the whole driving path while it lasts (fearless_vown)
+    overV = sl.c.over and squeezeOf(ctx) and squeezeOf(ctx).v or nil,
     shoulder = shoulder, aNeed = min(cap, need * M.BRAKE_HEADROOM), footprint = cons.footprint,
     s1 = {x = cons.front.x, y = cons.front.y}, clock = ctx.obs.t, minClear = old and old.minClear or huge,
     maxErr = old and old.maxErr or 0, tPass = sl.t, popts = sl.popts, probeEnd = sl.line[#sl.line],
@@ -1423,6 +1493,9 @@ local function commitOrReplan(ev, ctx, io, probe, sl)
     probe_age = probe.age, cons = #sl.list, t_pass = sl.t, alt = sl.alt, decide_v = ctx.v,
     retries = cur.attempt, margin = fi and fi.margin, path_ms = cur.ms, frame_ms = cur.frameMs,
     commit_ms = commitMs, last_resort = lastResort or nil, reasons = reasons(cur), squeeze = sl.c.squeeze,
+    -- (q134c) a solution driven over the movable obstacles: the escalation level it needed and the highest
+    -- obstacle top the ground probe measured (nil when the probe does not report one)
+    over = sl.c.over or nil, esc_need = sl.escNeed, over_top = sl.c.over and sl.cached and round2(sl.cached.top) or nil,
     shift_d = round2(sl.shift), shift_age = round2(sl.shiftAge), confirm = sl.okAt and round2((ev.clock or 0) - sl.okAt),
     shift_between = sl.between, div_t = sl.shift and round2(sl.divT) or nil, bg_t = sl.shift and round2(bgExpect(ev,
     ctx.dt)) or nil, shift_line = sl.shiftLine})
@@ -1503,7 +1576,7 @@ local function step(ev, ctx, io)
         if res and res.state == "probing" then return nil end
         res = res or {state = "done", ok = false, reason = "ground"}
         cd.cached = res
-        if not cd.cons.crawl then
+        if not cd.cons.crawl and not cd.c.over then
           remember(cur.cache, {line = cd.line, res = res, kind = probeKind(cd.c, cd.cons),
             front = cd.cons.front, back = cd.cons.back, off = cd.c.off}, ev.clock)
         end
@@ -1523,7 +1596,7 @@ local function step(ev, ctx, io)
         cur.groundInfo, cur.groundWhy = res.at, cur.reason
         if res.hit and (not cur.scanHit or res.hit.s < cur.scanHit.s) then
           cur.scanHit = res.hit
-          cur.scanStart = cd.cons.crawl and 0 or M.COMMIT_MARGIN
+          cur.scanStart = (cd.cons.crawl or cd.c.over) and 0 or M.COMMIT_MARGIN
         end
       end
       why(cur, cd.c, cur.reason)

@@ -37,13 +37,13 @@
 --     of the run) are saved when their run, car and key match the start,
 --     never after the run's `profile_frozen` (damage);
 --   * the self-tuning thresholds (fearless_tunestore, docs/self-tune-plan.md 9):
---     the own run's meet_sample / stand_sample events are classified
+--     the own run's meet_sample / stand_sample / knob_sample events are classified
 --     (fearless/tune classify) and recorded; the own run's start carries the
 --     applied values as opts.tune (a value changes only at the next start);
 local M = {}
 M.dependencies = {"fearless_util", "fearless_log", "fearless_profiles", "fearless_profiler", "fearless_tunestore"}
 
-local MOD_VERSION = "0.4.29"
+local MOD_VERSION = "0.4.39"
 local LOG_TAG = "fearless"
 local NOTICE_CATEGORY = "fearless"
 local NOTICE_TTL = 5
@@ -2032,7 +2032,7 @@ function M.tuneOption()
   return ", tune = " .. lit, {what = "start", applied = applied, tuned = vals.tuned}
 end
 
--- A meet_sample / stand_sample of the own driver's run into the tuning store
+-- A meet_sample / stand_sample / knob_sample of the own driver's run into the tuning store
 -- (key "*"); the classification is fearless/tune's. The game AI's runs and
 -- the shadow watch (w_* events never get here) tune nothing.
 function M.tuneSample(kind, msg)
@@ -2367,6 +2367,88 @@ function M.dm.setDestination(keep)
   return ok and res ~= nil, ok and res or nil
 end
 
+-- (q144) The game's current GPS destination as a string (the last target of
+-- core_groundMarkers.endWP: a node name or a position); nil without one. datamode compares
+-- it before and after the teleport to see whether someone set another destination meanwhile.
+function M.dm.destKey()
+  local ok, key = pcall(function()
+    local gm = G("core_groundMarkers")
+    local list = gm and gm.endWP
+    local t = type(list) == "table" and list[#list] or nil
+    if t == nil then return nil end
+    if type(t) == "string" then return t end
+    if t.x ~= nil and t.y ~= nil then return string.format("%.1f|%.1f", t.x, t.y) end
+    return tostring(t)
+  end)
+  return ok and key or nil
+end
+
+-- (q144) The planned GPS route's goal (its last point: Earth's end point too) before the
+-- release may drop the route: {pos = {x, y, z}, wp = node name, stamp, key = destKey()}; nil without one.
+function M.dm.routeGoal()
+  local ok, out = pcall(function()
+    local path = routePath()
+    local q = path and path[#path]
+    local p = q and q.pos
+    if not p then return nil end
+    return {pos = {p.x, p.y, p.z}, wp = q.wp, stamp = M.dm.routeStamp(), key = M.dm.destKey()}
+  end)
+  if not ok then logMsg("E", "data mode route goal failed: " .. errText(out)) return nil end
+  return out
+end
+
+-- The distance (m) of pos ({x, y, z}) from the planned route's lines (segments), also up to
+-- behindM behind its first point along the first segment (the game cuts the route at the car,
+-- which stood beyond the teleport point); nil without a route.
+function M.dm.routeOff(pos, behindM)
+  local ok, best = pcall(function()
+    local path = routePath()
+    if not (path and type(pos) == "table") then return nil end
+    local best = math.huge
+    local function seg(a, b, lo)
+      local abx, aby = b.x - a.x, b.y - a.y
+      local l2 = abx * abx + aby * aby
+      local t = l2 > 1e-9 and ((pos[1] - a.x) * abx + (pos[2] - a.y) * aby) / l2 or 0
+      t = math.min(math.max(t, lo), 1)
+      local dx, dy = a.x + abx * t - pos[1], a.y + aby * t - pos[2]
+      best = math.min(best, sqrt(dx * dx + dy * dy))
+    end
+    for i = 1, #path - 1 do
+      local a, b = path[i].pos, path[i + 1].pos
+      if a and b then
+        local lo = 0
+        if i == 1 then
+          local l = sqrt((b.x - a.x) ^ 2 + (b.y - a.y) ^ 2)
+          lo = l > 1e-6 and -(behindM or 0) / l or 0
+        end
+        seg(a, b, lo)
+      end
+    end
+    if #path == 1 and path[1].pos then
+      local p = path[1].pos
+      best = sqrt((p.x - pos[1]) ^ 2 + (p.y - pos[2]) ^ 2)
+    end
+    return best < math.huge and best or nil
+  end)
+  if not ok then logMsg("E", "data mode route offset failed: " .. errText(best)) return nil end
+  return best
+end
+
+-- The GPS destination = the position {x, y, z} (the remembered goal; core_groundMarkers.setPath
+-- takes a position as the big map's click does, docs/api-notes.md 4b); the game plans the route
+-- from the car to it. Returns whether the call went through.
+function M.dm.setGoal(pos)
+  M.hold.last = nil -- (q110: the new route is taken at once)
+  local ok, res = pcall(function()
+    local gm, v3 = G("core_groundMarkers"), G("vec3")
+    if not (gm and v3 and type(pos) == "table" and pos[1] and pos[2]) then return nil end
+    gm.setPath(v3(pos[1], pos[2], pos[3] or 0), {clearPathOnReachingTarget = false})
+    return true
+  end)
+  if not ok then logMsg("E", "data mode goal set failed: " .. errText(res)) end
+  return ok and res == true, nil
+end
+
 -- A free pose on the planned GPS route at least forwardM along it beyond the route
 -- point nearest to pos ({x, y, z}), else forwardM + FORWARD_STEP_M ... up to
 -- FORWARD_MAX_M: on a route point with ground below it, facing along the route, not
@@ -2540,6 +2622,10 @@ function M.dm.instance()
       occupied = dm.occupied,
       teleport = dm.teleport,
       setDestination = dm.setDestination,
+      routeGoal = dm.routeGoal,
+      routeOff = dm.routeOff,
+      setGoal = dm.setGoal,
+      destKey = dm.destKey,
       hasRoute = function() return routePath() ~= nil end,
       routeBack = dm.routeBack,
       routeAhead = dm.routeAhead,
@@ -2939,7 +3025,7 @@ local function applyRunMessage(kind, msg)
     msgEvent("line", msg)
   else
     msgEvent(tostring(kind), msg)
-    if kind == "meet_sample" or kind == "stand_sample" then M.tuneSample(kind, msg) end
+    if kind == "meet_sample" or kind == "stand_sample" or kind == "knob_sample" then M.tuneSample(kind, msg) end
   end
 end
 

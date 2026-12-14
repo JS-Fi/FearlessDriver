@@ -259,6 +259,46 @@ T.test("own evasion #1: a pole in the road's middle -> passes without stopping a
   T.ok(stt == nil or stt.path == stt.win, "the driving path is the window again")
 end)
 
+-- (q137b) the shadow crash knob's sample: one knob_sample per evade, clean or contact by the damage rise between
+-- the start and the done (the fake car has no damage model: the test sets beamstate.damage itself).
+local function knobPole(bump)
+  local world = R.newWorld()
+  R.addPole(world, {x = 0, y = 200, r = 0.15, z0 = 0, z1 = 1.5})
+  local game = newGame({world = world, speed = 20})
+  local bs = game.venv.beamstate
+  bs.damage = 0
+  start(game, "r1", straight(500), 500)
+  local bumped = false
+  evadeRun(game, "r1", world, 90, {onStep = function(g)
+    if bump and not bumped and phases(g):find("start", 1, true) then
+      bumped, bs.damage = true, bump
+    end
+  end})
+  local out = {}
+  for _, m in ipairs(game.vmsgs) do if m.kind == "knob_sample" then out[#out + 1] = m end end
+  return game, out
+end
+
+T.test("own evasion (q137b): a clean evade past a pole sends one knob_sample evade_margin clean", function()
+  local game, out = knobPole(nil)
+  T.eq(phases(game), "probe plan start done returned", "the evade log: " .. trail(game))
+  T.eq(#out, 1, "one sample: " .. trail(game))
+  local sm = out[1] or {}
+  T.eq(sm.knob, "evade_margin", "the evade's knob")
+  T.eq(sm.outcome, "clean", "no damage")
+  T.eq(sm.id, evades(game)[3].id, "the obstacle's id")
+  T.eq(sm.dmg, 0, "the rise")
+  T.ok(sm.min_clear and sm.min_clear >= 0.3, "the clearance: " .. tostring(sm.min_clear))
+  T.ok(sm.t and sm.t > 0, "the evade's duration")
+end)
+
+T.test("own evasion (q137b): a damage rise of HIT_DAMAGE during the evade makes it a contact sample", function()
+  local game, out = knobPole(80)
+  T.eq(#out, 1, "one sample: " .. trail(game))
+  T.eq(out[1] and out[1].outcome, "contact", "the rise counts against the margin")
+  T.eq(out[1] and out[1].dmg, 80, "the rise")
+end)
+
 T.test("own evasion #2: a box across the whole road + a flat shoulder -> passes over the shoulder", function()
   local world = R.newWorld()
   R.addBox(world, {min = {x = -HW, y = 200, z = 0}, max = {x = HW, y = 201, z = 1}})

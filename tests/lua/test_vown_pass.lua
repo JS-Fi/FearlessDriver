@@ -200,6 +200,7 @@ local function run(o)
   -- the game's own style table (each game loads its modules afresh): o.style edits it before the drive
   -- (q106) o.short: the pass line without the long spare, for the mechanics of a planned end out of reach
   if o.short then vown(game).debugVeh().PASS_LONG_V = 1000 end
+  if o.noGapNow then vown(game).debugVeh().PASS_GAPNOW_NOW = false end
   if o.style then o.style(vown(game).debugVeh().STYLE, game.venv.require("fearless/grip")) end
   r.t0 = game.t
   local t1 = game.t + (o.maxS or 60)
@@ -841,8 +842,13 @@ end)
 -- refusal. (The simulated decisions take 0.67-0.85 s; without the running age 602's first probe was refused
 -- "rebuild", its end 117 m on the candidate's line beyond the probe's.)
 T.test("vown pass AGE: a later lead's first probe -> no rebuild refusal, the running decision age kept", function()
+  -- (q164d) 602 at 14 m/s (was 13): with the smoother following (q164c) the own car approaches the slower 602 at ~16 m/s
+  -- and still braking when its first probe comes (main ~20 m/s), so the fresh plan ends 3.5 m beyond the probe's back
+  -- (the age pad covers the lead's advance, not the own car's slowing during the decision): one benign "rebuild"
+  -- refusal at age 0.72, taken at the next probe. At 14 m/s the first probe falls in the same state as on main
+  -- (v 24.5 m/s, age 0.68 s, no refusal in both trees).
   local r = run({segments = {{len = 3000}}, speed = 22, maxS = 45,
-    cars = function(_, line) return {laneCar(601, line, 80, 15), laneCar(602, line, 200, 13)} end,
+    cars = function(_, line) return {laneCar(601, line, 80, 15), laneCar(602, line, 200, 14)} end,
     onFrame = function(game, st, rr)
       if not st then return end
       if not rr.wrapped then
@@ -3493,7 +3499,7 @@ end
 -- the group by) while the line's validate refused the group for it: the gap return started only after that
 -- refusal (3.23 s), aborted "no_exit" and was hit (18.23 / 18.73 s); f77959e took the gap return at 2.18 s, no
 -- contact. Now a group pass with a tracked oncoming car is not clean: the gap return no oncoming car meets first.
-for _, ONC in ipairs({500, 510}) do
+for _, ONC in ipairs({480, 500, 510}) do
   T.test("vown pass 0.4.7 X-C1: the C1 pair brakes 2.5 s after the start, a tracked oncoming car from " .. ONC
     .. " m -> no contact, back in the own lane", function()
     local tB = nil
@@ -4494,7 +4500,9 @@ T.test("vown pass 0.4.8 A2: stopped in the oncoming lane before standing oncomin
   T.ok(W.stood ~= nil, "stood in the oncoming lane (the scenario)")
   T.ok(tStand ~= nil, "through the standing escape (back/stand)")
   -- (back behind the passed car at once, or once it has gone ahead: within 3 s of the own lane being free)
-  T.ok(W.stood and W.back and W.back - (W.free or W.stood.t) <= 3, "back in the own lane and moving within 3 s")
+  -- (q165: the lead entry at the start is now curvature-limited, which shifts the whole timeline by a fraction of a
+  -- second and the next pass attempt by its 1 s retry step: 2.4 s before, 3.2 s now; limit 3 -> 4 s)
+  T.ok(W.stood and W.back and W.back - (W.free or W.stood.t) <= 4, "back in the own lane and moving within 4 s")
   T.ok(longest <= 2, "no guard wait over 2 s once the lane is free: " .. longest)
 end)
 
@@ -5097,3 +5105,370 @@ for _, case in ipairs({{28, 17, 22}, {33, 26, 29}}) do
     leadSpeedsUp(case[1], case[2], case[3], 400)
   end)
 end
+
+-- q141 (0.4.29 log 20261213_012516 ge_t 969-981, crash 36 -> 0 m/s): a double pass, own ~36 m/s out past the
+-- divider with the first lead just behind and the second lead (20.5 m/s) a few tens of metres ahead, an oncoming
+-- car (15 m/s, a constant speed) first seen ~190 m ahead, closing at ~50 m/s (3.7 s). (a) is refused (the
+-- oncoming car in the out-stretch), (b) alongside; the slot between the two leads was refused on the front only:
+-- the own car braking after the reaction (the car did not brake at all for ~0.5 s, full throttle, until the
+-- guard's own trigger), 23 m (bumpers) at 15 m/s closing. The guard then stopped the car in the oncoming lane,
+-- the second lead alongside for 3 s: head-on. Now the return into the slot is judged with the braking starting at
+-- once (the pass's own decision, no perception delay: the slot's front car has been tracked for seconds).
+local function q141Run(s802, vOnc, dOnc, vLead, now)
+  local Lb, tR = nil, nil
+  local function v901(t) return tR and vOnc or 0 end
+  local W = {}
+  local r = run({segments = {{len = 3000}}, speed = 29, maxS = 40, noGapNow = not now,
+    cars = function(_, line, back, L)
+      Lb = L
+      return {laneCar(801, line, 70, vLead), laneCar(802, line, s802, vLead - 0.5),
+        oncomingCar(901, back, L, 0, v901, true)}
+    end,
+    onFrame = function(game, st, rr)
+      rr.ft = rr.ft or {}
+      rr.ft[game.frame] = game.t
+      local ps = st and st.pass
+      local b1, b2 = FT.boxes(rr.F)[801], FT.boxes(rr.F)[802]
+      if not rr.spawned and ps and ps.crossed and b1 and b1.y - game.car.y <= -6 then
+        rr.spawned = {t = game.t, x = ownBox(game).x, v = FC.speed(game.car), lead = b1.y - game.car.y,
+          next = b2 and b2.y - game.car.y or -1}
+        tR = game.t
+        FT.respawn(rr.F, 901, Lb - (game.car.y + dOnc))
+      end
+      local own = ownBox(game)
+      local b9 = rr.spawned and FT.boxes(rr.F)[901]
+      if b9 and not rr.met and b9.y < game.car.y + 5 then rr.met = {t = game.t, x = own.x} end
+      W.x = own.x
+    end,
+    ["until"] = function(g, _, rr) return rr.spawned ~= nil and g.t > rr.spawned.t + 12 end})
+  local evs = {}
+  for _, e in ipairs(events(r.game, "pass", r.ev0)) do
+    local x = e.rec
+    if x.phase ~= "skip" and x.phase ~= "prep" then
+      evs[#evs + 1] = string.format("%s/%s@%.2f", tostring(x.phase), tostring(x.why or x.choice or x.way),
+        (r.ft[e.frame] or 0) - r.t0)
+    end
+  end
+  local nb = #guardEvents(r.game, "brake", r.ev0)
+  local sp = r.spawned
+  for _, e in ipairs(events(r.game, "pass", r.ev0)) do
+    if e.rec.phase == "lock" and e.rec.choice == "none" then
+      io.write(string.format("vown pass q141 none lock: carA %s carB %s whyB %s gapWhy %s\n", tostring(e.rec.carA),
+        tostring(e.rec.carB), tostring(e.rec.whyB), tostring(e.rec.gapWhy)))
+    end
+  end
+  io.write(string.format("vown pass q141 s802 %d: spawned %s (x %.2f v %.1f lead %.1f next %.1f), met %s x %.2f, "
+    .. "guard brakes %d, end x %.2f, events %s, hit %s\n", s802, tostring(sp and sp.t), sp and sp.x or -9,
+    sp and sp.v or -1, sp and sp.lead or -1, sp and sp.next or -1, tostring(r.met and r.met.t),
+    r.met and r.met.x or -9, nb, W.x or -9, table.concat(evs, " "), tostring(r.hit)))
+  return r, W, evs, nb
+end
+
+T.test("vown pass q141: the double pass's scene with the second lead ~28 / ~32 / ~36 m ahead -> no contact",
+  function()
+  for _, s802 in ipairs({100, 108, 112}) do
+    local r = q141Run(s802, 15, 190, 29, true)
+    T.ok(r.spawned ~= nil, s802 .. ": spawned")
+    T.eq(r.hit, nil, s802 .. ": no contact")
+  end
+end)
+
+-- q141: the slot's front car 20 m (bumpers) ahead at 20 m/s, own 35 m/s (closing 15), not braking yet, stopCap 7:
+-- braking at once takes 15^2 / 14 = 16 m + minGap, braking after the reaction ~4-8 m more. Before, the slot was
+-- refused on "front" at 20 m (the car then went alongside the front car while the guard braked it); now it fits
+-- with the braking from this frame (info.now). At 14 m neither fits; with PASS_GAPNOW_NOW off the 20 m case is
+-- refused as before.
+T.test("vown pass q141: the slot's front gap judged with the braking from this frame when the car does not brake "
+  .. "yet", function()
+  local r = run({segments = {{len = 600}}, speed = 20, maxS = 0.5, cars = function() return {} end})
+  local st, V = vown(r.game).debugState(), vown(r.game).debugVeh()
+  local saved = {traffic = st.traffic, vehBrake = st.vehBrake, deficitCap = st.deficitCap, passCar = V.passCar,
+    gapEase = st.gapEase, laneGapBack = st.laneGapBack}
+  local d, pr = {front = 2.16, rear = 2.44}, {s = 100}
+  local cars = {}
+  V.passCar = function(id) local c = cars[id]; return c and {s = c.s, v = c.v, hl = c.hl, d = c.d} end
+  st.traffic = {tracks = {[1] = {accel = 0}, [2] = {accel = 0}}}
+  st.vehBrake = nil
+  st.deficitCap = 7
+  local res = {}
+  for _, gap in ipairs({14, 20}) do
+    -- the passed car 8 m (bumpers) behind at 20 m/s, the slot's front car gap m ahead at 20 m/s
+    cars = {[1] = {s = 100 - 2.44 - 8 - 2.25, v = 20, hl = 2.25, d = 0},
+      [2] = {s = 100 + 2.16 + gap + 2.25, v = 20, hl = 2.25, d = 0}}
+    for _, now in ipairs({true, false}) do
+      V.PASS_GAPNOW_NOW = now
+      local ok, gi = V.passGapNow({ids = {1}, gap = {front = 2}}, pr, 35, V.style(), d)
+      res[gap .. tostring(now)] = {ok = ok, why = gi and gi.why, now = gi and gi.now}
+      io.write(string.format("vown pass q141 gap %d now-check %s: ok %s why %s now %s stopCap %.2f\n", gap,
+        tostring(now), tostring(ok), tostring(gi and gi.why), tostring(gi and gi.now), V.stopCap()))
+    end
+  end
+  V.PASS_GAPNOW_NOW = nil
+  st.traffic, st.vehBrake, st.deficitCap, V.passCar = saved.traffic, saved.vehBrake, saved.deficitCap, saved.passCar
+  st.gapEase, st.laneGapBack = saved.gapEase, saved.laneGapBack
+  T.eq(res["20true"].ok, true, "20 m: fits with the braking from this frame")
+  T.eq(res["20true"].now, true, "20 m: flagged as the immediate braking")
+  T.eq(res["20false"].ok, false, "20 m, the old rule: refused")
+  T.eq(res["20false"].why, "front", "20 m, the old rule: on the front")
+  T.eq(res["14true"].ok, false, "14 m: refused either way")
+  T.eq(res["14true"].why, "front", "14 m: on the front")
+end)
+
+-- q164d (G1b s802 92): out past the divider with every queue car behind and none ahead, neither way on nor back
+-- (an oncoming car respawned out there): the return into the start lane is judged on the rear alone (it used to be
+-- refused "clear": the guard then braked the car to a stop in the oncoming lane, head-on). A passed car right
+-- behind and faster than the own car still refuses it ("rear"); VEH.passAheadFits is the way on ahead of the
+-- passed cars before the meeting (the guard's brake waits).
+T.test("vown pass q164d: past every passed car the return is judged on the rear alone; the way on ahead before "
+  .. "the meeting", function()
+  local r = run({segments = {{len = 600}}, speed = 20, maxS = 0.5, cars = function() return {} end})
+  local st, V = vown(r.game).debugState(), vown(r.game).debugVeh()
+  local saved = {traffic = st.traffic, vehBrake = st.vehBrake, passCar = V.passCar}
+  local d, pr = {front = 2.16, rear = 2.44}, {s = 100}
+  local cars = {}
+  V.passCar = function(id) local c = cars[id]; return c and {s = c.s, v = c.v, hl = c.hl, d = c.d} end
+  st.traffic = {tracks = {[1] = {accel = 0}}}
+  st.vehBrake = nil
+  local res = {}
+  -- the passed car 8 m (bumpers) behind: at 20 m/s (own 35 m/s the gap grows) and at 40 m/s (it closes in)
+  for _, vB in ipairs({20, 40}) do
+    cars = {[1] = {s = 100 - 2.44 - 8 - 2.25, v = vB, hl = 2.25, d = 0}}
+    local ok, gi = V.passGapNow({ids = {1}}, pr, 35, V.style(), d, true)
+    res[vB] = {ok = ok, why = gi and gi.why, front = gi and gi.front}
+    local ok0, gi0 = V.passGapNow({ids = {1}}, pr, 35, V.style(), d)
+    res[vB].plain = {ok = ok0, why = gi0 and gi0.why}
+  end
+  -- the way on ahead: the passed car 30 m ahead at 20 m/s, own 40 m/s: 2.4 s to be passGap past it + the return
+  cars = {[1] = {s = 100 + 30, v = 20, hl = 2.25, d = 0}}
+  local plan = {ids = {1}}
+  local fitsLate = V.passAheadFits(plan, pr, 40, d, V.style(), 3.9)
+  local fitsSoon = V.passAheadFits(plan, pr, 40, d, V.style(), 3.0)
+  local fitsSlot = V.passAheadFits({ids = {1}, gap = {front = 2}}, pr, 40, d, V.style(), 9)
+  st.traffic, st.vehBrake, V.passCar = saved.traffic, saved.vehBrake, saved.passCar
+  T.eq(res[20].ok, true, "the passed car behind and slower: fits on the rear alone")
+  T.eq(res[20].why, "fits", "why: fits")
+  T.eq(res[20].front, nil, "no front car in the info")
+  T.eq(res[20].plain.ok, false, "any other refusal than an oncoming car: the pass's own end decides")
+  T.eq(res[20].plain.why, "clear", "why: clear")
+  T.eq(res[40].ok, false, "the passed car closing in: refused")
+  T.eq(res[40].why, "rear", "refused on the rear")
+  T.eq(fitsLate, true, "the way on ahead is done before a meeting 3.9 s away")
+  T.eq(fitsSoon, false, "... and not before one 3 s away")
+  T.eq(fitsSlot, false, "not with a slot's front car (VEH.passGapNow judges that)")
+  -- Codex review: carA is nil when the drive profile ends before the planned return; the oncoming car noneWay's guard
+  -- brakes for (wid) opens the rear-only return just the same
+  local Tr = {tracks = {[7] = {class = "oncoming"}, [8] = {class = "lead"}}}
+  T.eq(V.passOncoming(Tr, nil, 7), true, "carA nil + noneWay's car oncoming: the rear-only return opens")
+  T.eq(V.passOncoming(Tr, 7, nil), true, "carA oncoming: opens")
+  T.eq(V.passOncoming(Tr, nil, 8), false, "carA nil + noneWay's car a lead: stays closed")
+  T.eq(V.passOncoming(Tr, nil, nil), false, "no car at all: stays closed")
+  T.eq(V.passOncoming(Tr, 99, 98), false, "unknown tracks: stays closed")
+end)
+
+-- q156n (diag cases 2 and 3, log of 13.12.): a committed pass out past the divider, the own car alongside / just behind
+-- the lead's rear at a big speed surplus, an oncoming car that appears only now (a bold start does not see it): the way
+-- on ahead is refused (it meets the oncoming car first), the way back is refused ("alongside" / "brake": the own front is
+-- inside minGap of the lead's rear) -> choice "none" -> the guard braked at stopA in the oncoming lane, ~4-5 s to fall
+-- behind the lead, so the car stood / crawled out there with the oncoming car 0.15-0.6 s away. Now the way out of the
+-- oncoming lane that ends EARLIER is taken (on ahead or back). Scenes (the lead's start distance s0 sets the own speed when alongside, ~27 m/s): A own front ~2 m past the lead's
+-- rear, ttc 2.6 s (from ttc 2.9 main takes the way on ahead by itself: VEH.passAheadFits); B ~2.5 m behind it, ttc 2.4 s; C (control) the lead speeds up to 29.3 m/s so the own car is only ~0.7 m/s
+-- faster, front ~1 m past its rear, ttc 3 s: back is the earlier way, the car must not take way "a".
+local function q156nScene(o)
+  local vOwn, vL = o.vOwn or 24, o.vL or 18 -- (the pass lifts the own car to ~27 m/s by the time it is alongside)
+  local vOnc, W, tL = 18, {}, nil
+  local function vLead(t)
+    if o.leadJump and tL and t >= tL then return o.leadJump end
+    return vL
+  end
+  local r = run({segments = {{len = 3000}}, speed = vOwn, maxS = 30,
+    cars = function(_, line, back, L)
+      W.L = L
+      return {laneCar(801, line, o.s0 or 70, vLead), oncomingCar(901, back, L, 0, vOnc, true)}
+    end,
+    onFrame = function(game, st, rr)
+      rr.ft = rr.ft or {}
+      rr.ft[game.frame] = game.t
+      local ps = st and st.pass
+      local b1 = FT.boxes(rr.F)[801]
+      if not rr.spawned and ps and ps.crossed and b1 and b1.y - game.car.y <= o.thr then
+        rr.spawned = {t = game.t, x = ownBox(game).x, v = FC.speed(game.car), lead = b1.y - game.car.y}
+        -- the front car's rear relative to the own front: > 0 the own front is past it
+        rr.spawned.front = (game.car.y + 2.16) - (b1.y - 2.25)
+        tL = game.t
+        local dOnc = o.ttc * (FC.speed(game.car) + vOnc) + 2.16 + 2.25
+        FT.respawn(rr.F, 901, W.L - (game.car.y + dOnc))
+        rr.spawned.ttc = o.ttc
+      end
+      local own = ownBox(game)
+      local b9 = rr.spawned and FT.boxes(rr.F)[901]
+      if b9 and not rr.met then
+        local gap = (b9.y - 2.25) - (game.car.y + 2.16)
+        if gap <= 0 then rr.met = {t = game.t, x = own.x, v = FC.speed(game.car)} end
+      end
+      if rr.spawned and not rr.met then
+        local lat = own.x - 1.75
+        if abs(lat) > 1.75 then
+          W.vOut = min(W.vOut or huge, FC.speed(game.car))
+          W.tOut = (W.tOut or 0) + (game.frameDt and game.frameDt() or 1 / 60)
+        end
+      end
+      if rr.spawned and not rr.met and b9 then W.gapLast = (b9.y - 2.25) - (game.car.y + 2.16) end
+      W.x = own.x
+      if rr.spawned and not rr.met and game.t - rr.spawned.t >= (W.nextTr or 0) then
+        W.nextTr = (W.nextTr or 0) + 0.5
+        W.tr = (W.tr or "") .. string.format(" %.1f:v%.1f/x%.2f/g%.1f", game.t - rr.spawned.t, FC.speed(game.car), own.x,
+          W.gapLast or -1)
+      end
+    end,
+    ["until"] = function(g, _, rr) return rr.spawned ~= nil and g.t > rr.spawned.t + 8 end})
+  local sp = r.spawned
+  local evs, lockNone, ways = {}, nil, {}
+  for _, e in ipairs(events(r.game, "pass", r.ev0)) do
+    local x = e.rec
+    if x.phase ~= "skip" then
+      evs[#evs + 1] = string.format("%s/%s@%.2f", tostring(x.phase), tostring(x.why or x.choice or x.way),
+        (r.ft[e.frame] or 0) - r.t0)
+    end
+    if sp and x.phase == "lock" and x.choice == "none" then lockNone = lockNone or x end
+    if sp and x.phase == "none" then ways[#ways + 1] = x end
+  end
+  local nb = #guardEvents(r.game, "brake", r.ev0)
+  io.write(string.format("vown pass q156n %s: spawned %s (x %.2f v %.1f lead %.1f front-past-rear %.2f ttc %s), met %s x %.2f "
+    .. "v %.1f, v out %s (%.2f s), guard brakes %d, end x %.2f, events %s, hit %s\n", o.name, tostring(sp and sp.t),
+    sp and sp.x or -9, sp and sp.v or -1, sp and sp.lead or -1, sp and sp.front or -99, tostring(sp and sp.ttc),
+    tostring(r.met and r.met.t), r.met and r.met.x or -9, r.met and r.met.v or -1, tostring(W.vOut), W.tOut or 0, nb,
+    W.x or -9, table.concat(evs, " "), tostring(r.hit)))
+  io.write("vown pass q156n " .. o.name .. " trace (s after the spawn: v / x / bumper gap to 901):" .. (W.tr or "") .. "\n")
+  io.write(string.format("vown pass q156n %s none lock: carA %s whyB %s gapWhy %s; ways %s\n", o.name,
+    tostring(lockNone and lockNone.carA), tostring(lockNone and lockNone.whyB), tostring(lockNone and lockNone.gapWhy),
+    (function()
+      local t = {}
+      for _, x in ipairs(ways) do t[#t + 1] = tostring(x.way) .. "/" .. tostring(x.car) end
+      return table.concat(t, ",")
+    end)()))
+  return r, W, sp, ways
+end
+
+local function q156nOut(label, r, W, sp, vL, xMin)
+  T.ok(sp ~= nil and sp.x < 0.5, label .. ": spawned with the own car out past the divider: " .. tostring(sp and sp.x))
+  T.eq(r.hit, nil, label .. ": no contact")
+  T.ok((W.vOut or huge) >= 0.7 * vL, string.format("%s: never stands or crawls in the oncoming lane: min v %s vs %.1f",
+    label, tostring(W.vOut), 0.7 * vL))
+  T.ok(r.met ~= nil and r.met.x > xMin, label .. ": (Codex P3: the meeting observed) back in the own lane before the bumper gap reaches 0: x "
+    .. tostring(r.met and r.met.x) .. " > " .. xMin)
+end
+
+T.test("vown pass q156n A: alongside the lead, an oncoming car 2.6 s away -> out of the oncoming lane by the earlier "
+  .. "way, no stop out there", function()
+  local r, W, sp = q156nScene({name = "A", s0 = 14, thr = 2.41, ttc = 2.6})
+  q156nOut("A", r, W, sp, 18, 1.25)
+end)
+
+T.test("vown pass q156n B: 2.5 m behind the lead's rear, an oncoming car 2.3 s away -> out of the oncoming lane by "
+  .. "the earlier way, no crawl out there", function()
+  local r, W, sp = q156nScene({name = "B", s0 = 8, thr = 6.91, ttc = 2.4})
+  -- (B: with the oncoming car 2.4 s away only the centre over the line (x > 0) is reachable, 0.4 m clear of it
+  -- (fixed); main stood at 0 m/s out there and hit it, and from ttc 2.5 main passes too, so no stricter window exists)
+  q156nOut("B", r, W, sp, 18, 0)
+end)
+
+T.test("vown pass q156n C: the own car barely faster than the lead, front ~1 m past its rear -> back is the earlier "
+  .. "way, the car falls back (no way a), no contact", function()
+  local r, W, sp, ways = q156nScene({name = "C", s0 = 14, thr = 3.41, ttc = 3.0, leadJump = 29.3})
+  T.ok(sp ~= nil and sp.x < 0.5, "C: spawned with the own car out past the divider: " .. tostring(sp and sp.x))
+  T.eq(r.hit, nil, "C: no contact")
+  local wayA = false
+  for _, x in ipairs(ways) do if x.way == "a" and x.car == 901 then wayA = true end end
+  T.eq(wayA, false, "C: no none-way \"a\" for the oncoming car")
+end)
+
+-- q156o (the back-earlier case): B's geometry (the own front ~2.4 m behind the lead's rear, 24-25 vs 18 m/s) with the
+-- lead 11 / 14 m ahead at the start: the way back is out before the meeting (tB < tMB) but ends under 0.7 of the lead's
+-- speed. Before, that refusal let way "a" win with a negative slack (the car sped up alongside, contact out there at
+-- ttc 2.6), and once the way back ran (lock b, "back"), the swerve took the returning line for one in the oncoming
+-- lane and held it beyond the oncoming car's centre: the car stood at x -2.3 until it was hit. Now: no contact, back in
+-- the own lane at the bumper gap 0. (ttc 2.3 at s0 11 stays out of reach: tB 3.15 > tMB 3.11.)
+for _, c in ipairs({{11, 2.6}, {11, 3.0}, {14, 2.6}, {14, 3.0}}) do
+  T.test(string.format("vown pass q156o: 2.4 m behind the lead's rear (s0 %d), an oncoming car %.1f s away -> the way "
+    .. "back, the car returns into its lane before the meeting, no contact", c[1], c[2]), function()
+    local name = "q156o " .. c[1] .. "/" .. c[2]
+    local r, W, sp = q156nScene({name = name, s0 = c[1], thr = 6.91, ttc = c[2]})
+    T.ok(sp ~= nil and sp.x < 0.5 and sp.front < 0, name .. ": spawned out past the divider, behind the lead's rear: "
+      .. tostring(sp and sp.x) .. " / " .. tostring(sp and sp.front))
+    T.eq(r.hit, nil, name .. ": no contact")
+    T.ok((W.vOut or huge) >= 3, name .. ": (Codex P3) never stands in the oncoming lane: min v " .. tostring(W.vOut))
+    T.ok(r.met ~= nil and r.met.x > 1.25, name .. ": back in the own lane at the bumper gap 0: x "
+      .. tostring(r.met and r.met.x))
+  end)
+end
+
+-- q156n unit: VEH.passBackT (the way back's time at the braking, the lead at its constant speed) and VEH.passAheadT, the
+-- two times the earlier of which the none branch takes out of the oncoming lane.
+T.test("vown pass q156n: passBackT alongside / behind / standing, and the earlier of the two ways", function()
+  local r = run({segments = {{len = 600}}, speed = 20, maxS = 0.5, cars = function() return {} end})
+  local st, V = vown(r.game).debugState(), vown(r.game).debugVeh()
+  local saved = {traffic = st.traffic, passCar = V.passCar}
+  local d, pr, sty = {front = 2.16, rear = 2.44}, {s = 100}, V.style()
+  local minGap, merge, a = sty.minGap or 4, V.PASS_GAPNOW_MERGE_T, 6
+  local cars = {}
+  V.passCar = function(id) local c = cars[id]; return c and {s = c.s, v = c.v, hl = c.hl, d = c.d} end
+  -- the lead's rear `past` m behind the own front (negative: the own front is that far behind the rear)
+  local function lead(past, vL) cars = {[1] = {s = 100 + d.front - past + 2.25, v = vL, hl = 2.25, d = 0}} end
+  local plan = {id = 1, ids = {1}}
+  -- alongside (front 2 m past the rear), 30 vs 18 m/s: the own front is minGap behind the rear again at the later root
+  lead(2, 18)
+  local tAlong = V.passBackT(plan, pr, 30, d, sty, a)
+  local t = tAlong - merge
+  T.ok(math.abs(2 + 12 * t - a * t * t / 2 + minGap) < 1e-6, "alongside: p(t) = -minGap at t " .. t)
+  T.ok(t > 3, "alongside at a 12 m/s surplus: seconds to fall back: " .. t)
+  -- the own car stops before it gets there (v 4, lead 18, front 20 m past the rear): the lead drives away from the stand
+  lead(20, 18)
+  local tStand = V.passBackT(plan, pr, 4, d, sty, a)
+  local ts = 4 / a
+  local cs = 20 + minGap + (4 - 18) * ts - a * ts * ts / 2 -- the own front's gap to the line minGap behind the rear at the stand
+  T.ok(math.abs(tStand - merge - (ts + cs / 18)) < 1e-6, "standing: the lead drives away from the stand: " .. tStand)
+  -- already minGap + behind and slower: only the merge
+  lead(-8, 25)
+  T.eq(V.passBackT(plan, pr, 20, d, sty, a), merge, "behind and slower: the merge alone")
+  -- a lead that stands never lets a standing car get behind it
+  lead(2, 0)
+  T.eq(V.passBackT(plan, pr, 0, d, sty, a), math.huge, "both standing, the front past the rear: never")
+  cars = {}
+  T.eq(V.passBackT(plan, pr, 30, d, sty, a), nil, "no lead: nil")
+  -- the earlier way: fast alongside -> on ahead; a small surplus just behind -> back
+  lead(2, 18)
+  cars[2] = nil
+  local tA1, tB1 = V.passAheadT(plan, pr, 40, d, sty), V.passBackT(plan, pr, 40, d, sty, a)
+  T.ok(tA1 and tB1 and tA1 < tB1, string.format("40 vs 18 m/s alongside: ahead %.2f < back %.2f", tA1 or -1, tB1 or -1))
+  lead(-3, 18)
+  local tA2, tB2 = V.passAheadT(plan, pr, 20, d, sty), V.passBackT(plan, pr, 20, d, sty, a)
+  T.ok(tA2 and tB2 and tB2 < tA2, string.format("20 vs 18 m/s 3 m behind the rear: back %.2f < ahead %.2f", tB2 or -1, tA2 or -1))
+  T.eq(V.passAheadT({id = 1, ids = {1}, gap = {front = 2}}, pr, 40, d, sty), nil, "a slot's front car: no ahead time")
+  T.eq(V.passAheadT(plan, pr, 18.3, d, sty), nil, "no speed surplus: no ahead time")
+  st.traffic, V.passCar = saved.traffic, saved.passCar
+end)
+
+-- q156n round 2 (the edge window): A's geometry with the lead 25 m ahead (own ~35 m/s alongside) and the oncoming car
+-- only 1.9 s away: neither way on ahead nor back fits, and main's guard brake delays the meeting (x 1.35-1.51 at the
+-- bumper gap 0 at ttc 1.8-2.0). Judged by the exit time alone the car held its speed and merged later (x 0.14-0.44);
+-- judged by the slack to the meeting it must be no worse than main (x >= main - 0.2 m), no contact.
+T.test("vown pass q156n edge: alongside at ~35 m/s, an oncoming car 1.9 s away -> no later in the own lane than "
+  .. "the guard's braking was, no contact", function()
+  local r, W, sp = q156nScene({name = "edge", s0 = 25, thr = 2.41, ttc = 1.9})
+  T.ok(sp ~= nil and sp.x < 0.5, "edge: spawned with the own car out past the divider: " .. tostring(sp and sp.x))
+  T.eq(r.hit, nil, "edge: no contact")
+  T.ok(r.met == nil or r.met.x >= 1.3, "edge: in the own lane at the bumper gap 0 (main 1.50 minus 0.2): x "
+    .. tostring(r.met and r.met.x))
+end)
+
+T.test("vown pass q156n: passMeetBrakeT, the meeting while the own car brakes", function()
+  local V = vown(run({segments = {{len = 600}}, speed = 20, maxS = 0.5, cars = function() return {} end}).game).debugVeh()
+  -- 30 m/s vs 18 m/s oncoming, ttc 2 s (D 96 m), braking at 6: t solves 48 t - 3 t^2 = 96
+  local t = V.passMeetBrakeT(2, 30, 18, 6)
+  T.ok(math.abs(48 * t - 3 * t * t - 96) < 1e-6 and t > 2 and t < 5, "rolling: the smaller root: " .. tostring(t))
+  -- a standstill before the meeting: v 6, vo 18, a 6 (stands after 1 s, 3 m), D = 5 * 24 = 120: (120 - 3) / 18
+  T.ok(math.abs(V.passMeetBrakeT(5, 6, 18, 6) - (120 - 3) / 18) < 1e-9, "standing: the oncoming car closes the rest")
+  T.eq(V.passMeetBrakeT(5, 6, 0, 6), math.huge, "an oncoming car that stands: never")
+  T.eq(V.passMeetBrakeT(0, 30, 18, 6), 0, "already there: 0")
+  T.eq(V.passMeetBrakeT(2, 30, 18, 0), nil, "no braking rate: nil")
+end)

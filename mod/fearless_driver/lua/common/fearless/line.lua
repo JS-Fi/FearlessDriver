@@ -296,13 +296,19 @@ end
 -- The bound magnitudes b may grow by at most slope per m of s, both ways.
 -- A flat extent fully proven at i need not taper back into a bound that
 -- was unwidened solely because its reach crossed the back of the window.
-local function limitSlope(pts, b, slope, shortBack, flatKey)
+-- (steep: a swerve's samples, q140a, between two of them the bound moves at MEET.SWERVE_SLOPE)
+local function limitSlope(pts, b, slope, shortBack, flatKey, steep)
+  local fast = steep and MEET.SWERVE_SLOPE
   for i = 2, #pts do
     if not (shortBack and shortBack[i - 1] and pts[i][flatKey]) then
-      b[i] = min(b[i], b[i - 1] + slope * (pts[i].s - pts[i - 1].s))
+      local sl = fast and pts[i].swerve and pts[i - 1].swerve and max(slope, fast) or slope
+      b[i] = min(b[i], b[i - 1] + sl * (pts[i].s - pts[i - 1].s))
     end
   end
-  for i = #pts - 1, 1, -1 do b[i] = min(b[i], b[i + 1] + slope * (pts[i + 1].s - pts[i].s)) end
+  for i = #pts - 1, 1, -1 do
+    local sl = fast and pts[i].swerve and pts[i + 1].swerve and max(slope, fast) or slope
+    b[i] = min(b[i], b[i + 1] + sl * (pts[i + 1].s - pts[i].s))
+  end
 end
 
 M.narrowed = narrowed
@@ -970,6 +976,7 @@ local function laneBounds(pts, halfWidth, speedAt, trackMin, ex, rhd, entry, lx,
   if ou then kL, kR = innerKerbs(pts, kL, ou.kL), innerKerbs(pts, kR, ou.kR) end
   local rmL, rmR = {}, {}
   local assume, hug, mt = lx and lx.assume, lx and lx.hug, lx and lx.meet
+  local swv = lx and lx.swerve
   local onc, oncS = lx and lx.onc, lx and lx.oncS
   local dv = {} -- (a sample's divider, for onc's and oncS's cap)
   local ln = lx and lx.lane
@@ -984,7 +991,7 @@ local function laneBounds(pts, halfWidth, speedAt, trackMin, ex, rhd, entry, lx,
     local lf, lb = p.lf, p.lb
     p.narrow, p.blocked, p.blockMargin, p.blockCorr, p.blockEntry = nil, nil, nil, nil, nil
     p.fxL, p.fxR = nil, nil
-    p.meet, p.mroad, p.mneed, p.mwide, p.medge = nil, nil, nil, nil, nil
+    p.meet, p.mroad, p.mneed, p.mwide, p.medge, p.swerve = nil, nil, nil, nil, nil, nil
     p.lown, p.lneed, p.lanes, p.lhw = nil, nil, nil, nil
     local _, xL, xR
     rmL[i], rmR[i], _, _, _, _, xL, xR = M.room(p, halfWidth, kL and kL[i], kR and kR[i])
@@ -1084,13 +1091,15 @@ local function laneBounds(pts, halfWidth, speedAt, trackMin, ex, rhd, entry, lx,
       -- the outer bound (a closed one stays closed: blocked below)
       if rhd then hi = min(hi, lo + M.LANE_MIN_W) else lo = max(lo, hi - M.LANE_MIN_W) end
     end
+    -- an oncoming car in the own line's band on a wide road (opts.swerve, meet.swerve): the free side
+    if swv and not p.narrow then lo, hi = MEET.swerveRaise(p, lo, hi, swv, rmL[i], rmR[i], M.LANE_MIN_W) end
     -- the meeting's stretch: the inner bound beside the oncoming car
     if mt then left0[i], right0[i] = -lo, hi end
     if mt and p.narrow then lo, hi = MEET.raise(p, lo, hi, mt, rhd) end
     left[i], right[i] = -lo, hi
   end
-  limitSlope(pts, left, M.BOUND_SLOPE)
-  limitSlope(pts, right, M.BOUND_SLOPE)
+  limitSlope(pts, left, M.BOUND_SLOPE, nil, nil, swv ~= nil)
+  limitSlope(pts, right, M.BOUND_SLOPE, nil, nil, swv ~= nil)
   local lo0, hi0 = nil, nil -- (a meeting: the road's own bounds, the inner one not raised)
   if mt then
     limitSlope(pts, left0, M.BOUND_SLOPE)
@@ -1144,8 +1153,8 @@ local function laneBounds(pts, halfWidth, speedAt, trackMin, ex, rhd, entry, lx,
     -- clean meeting a late cap: the narrow decision stays the narrow test's)
     local q = pts[i]
     local qs = rawS(q)
-    local hard = onc and qs >= onc.sA and qs <= onc.sZ
-    local soft = (hard and q.narrow and not mt) or (not hard and oncS and qs >= oncS.sA and qs <= oncS.sZ)
+    local hard = onc and qs >= onc.sA and qs <= onc.sZ and not q.swerve
+    local soft = (hard and q.narrow and not mt) or (not hard and not q.swerve and oncS and qs >= oncS.sA and qs <= oncS.sZ)
     local capped = false -- (the oncoming car's cap raised the inner bound: blockCorr below)
     if hard and not q.narrow and dv[i] and not q.mwide and qs > hold then
       if rhd and hi[i] > dv[i] - halfWidth then
@@ -1307,10 +1316,13 @@ function M.bounds(mode, car, opts)
       or (type(oc) == "table" and finite(oc.sA) and finite(oc.sZ) and {sA = oc.sA, sZ = oc.sZ}) or nil
     local ocS = type(opts) == "table" and opts.oncStopped or nil
     local oncS = type(ocS) == "table" and finite(ocS.sA) and finite(ocS.sZ) and {sA = ocS.sA, sZ = ocS.sZ} or nil
-    if type(opts) == "table" and (opts.assumeTwoWay == true or opts.narrowHug == true or mt or onc or oncS
+    local sw = type(opts) == "table" and type(opts.swerve) == "table" and opts.swerve or nil
+    if sw and not ((sw.pref == "neg" or sw.pref == "pos") and type(sw.b) == "table" and type(sw.b.neg) == "table"
+      and type(sw.b.pos) == "table" and finite(sw.sA) and finite(sw.sZ) and finite(sw.openA)) then sw = nil end
+    if type(opts) == "table" and (opts.assumeTwoWay == true or opts.narrowHug == true or mt or onc or oncS or sw
       or type(opts.lane) == "table") then
       lx = {assume = opts.assumeTwoWay == true, hug = opts.narrowHug == true, meet = mt, onc = onc or nil,
-        oncS = oncS, lane = type(opts.lane) == "table" and opts.lane or nil}
+        oncS = oncS, swerve = sw, lane = type(opts.lane) == "table" and opts.lane or nil}
     end
     -- the narrow test's own speed and tracking (opts.speedLocal,
     -- opts.trackLocal: the local planned speed and the p95 at it; either

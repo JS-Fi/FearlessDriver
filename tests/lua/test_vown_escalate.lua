@@ -92,17 +92,85 @@ T.test("escalate: any own movement resets it, a moving blocker or another blocke
   st.t = st.t + 0.5
   scene(st, 0, 2)
   T.eq(VEH.escalate(c, still, OBS), nil, "a moving blocker: reset")
-  -- a blocker change
+  -- a blocker that is not near is none the car waits behind: no level, no reset (q140)
   scene(st, 100)
   T.eq(runFor(VEH, st, c, 12, still), 1, "level 1")
-  local other = {id = "park9", track = 7, d = 12.5, lat = 0.4}
+  local far = {id = "park9", track = 7, d = 40, lat = 0.4}
   st.t = st.t + 0.5
-  T.eq(VEH.escalate(c, still, other), nil, "another blocker: reset")
-  -- no calls for longer than ESCALATE_GAP (the probe let it go)
-  runFor(VEH, st, c, 12, still, other)
-  st.t = st.t + VEH.ESCALATE_GAP + 1
+  T.eq(VEH.escalate(c, still, far), nil, "a far blocker: no level")
+  st.t = st.t + 0.5
   scene(st, 100)
-  T.eq(VEH.escalate(c, still, other), nil, "a gap in the calls: reset")
+  T.eq(VEH.escalate(c, still, OBS).level, 1, "and the near one's clock went on")
+  -- another blocker (another track that began to stand late): its own stillFor limits the level
+  st.traffic.tracks[9] = {speed = 0, stillFor = 3}
+  local other = {id = "park9", track = 9, d = 12.5, lat = 0.4}
+  st.t = st.t + 0.5
+  T.eq(VEH.escalate(c, still, other), nil, "a blocker that stood for 3 s only: no level")
+end)
+
+-- (q140) The 0.4.29 drive (ge_t 253-314): the pass planner and the parked probe passed the standing car 24662
+-- between them and the probe reported nothing for seconds at a time (or the car beyond, 24754), which reset
+-- the clock: level 1 came after 22 s instead of 10, level 2 was lost again.
+T.test("escalate q140: a lapse of the probe or another car's turn does not reset the clock, the car's movement does", function()
+  local VEH, st, c, sent = unit()
+  local still = {u = 0, speed = 0}
+  st.t = 100
+  scene(st, 100)
+  st.traffic.tracks[9] = {speed = 0, stillFor = 100}
+  local far = {id = "park9", track = 9, d = 39.5, lat = -2.4}
+  VEH.escalate(c, still, OBS)
+  -- 5 s of the near car, then a 4 s lapse (the pass plan owns it: no obstacle, escMotion alone), a turn of the
+  -- far car, a 3 s lapse, the near car again
+  T.eq(runFor(VEH, st, c, 5, still), 0, "stuckWait + 3 s")
+  for _ = 1, 8 do st.t = st.t + 0.5 VEH.escMotion(still) end
+  st.t = st.t + 0.5
+  T.eq(VEH.escalate(c, still, far), nil, "the far car: no level")
+  for _ = 1, 6 do st.t = st.t + 0.5 VEH.escMotion(still) end
+  T.eq(runFor(VEH, st, c, 4, still), 1, "level 1 at stuckWait + 8 s from the first report, not from the lapse")
+  T.eq(runFor(VEH, st, c, 7.5, still), 2, "level 2 at +15 s")
+  local levels = {}
+  for _, e in ipairs(sent) do if e.kind == "evade_escalate" then levels[#levels + 1] = e.f.level end end
+  T.eq(table.concat(levels, ","), "1,2", "one event per rise")
+  -- the car's own movement in a frame without any probe report still ends it
+  st.t = st.t + 0.5
+  VEH.escMotion({u = 0.6, speed = 0.6})
+  T.eq(st.esc, nil, "movement without a probe call")
+  scene(st, 100)
+  st.t = st.t + 0.5
+  T.eq(VEH.escalate(c, still, OBS), nil, "counted from the new standstill")
+end)
+
+-- (q140 review) A blocker that left in a probe lapse ends its wait: a new near blocker standing long
+-- does not inherit the old clock; one replacing a still-standing blocker continues it.
+T.test("escalate q140 review: a new blocker after the old one left starts a new clock", function()
+  local VEH, st, c = unit()
+  local still = {u = 0, speed = 0}
+  st.t = 100
+  scene(st, 100)
+  VEH.escalate(c, still, OBS)
+  T.eq(runFor(VEH, st, c, 20, still), 2, "level 2 behind car 7")
+  -- car 7 drives off during a lapse; car 9 (standing for 100 s) is reported next
+  for _ = 1, 4 do st.t = st.t + 0.5 VEH.escMotion(still) end
+  scene(st, 0, 5)
+  st.traffic.tracks[9] = {speed = 0, stillFor = 100}
+  local nine = {id = "park9", track = 9, d = 14, lat = 0.4}
+  st.t = st.t + 0.5
+  T.eq(VEH.escalate(c, still, nine), nil, "no inherited level")
+  T.eq(runFor(VEH, st, c, 5, still, nine), 0, "stuckWait + 3 s from car 9's first report")
+  T.eq(runFor(VEH, st, c, 6, still, nine), 1, "level 1 at stuckWait + 8 s of car 9")
+  -- a missing obstacle or distance neither errs nor resets
+  T.eq(VEH.escalate(c, still, nil), nil, "no obstacle")
+  T.eq(VEH.escalate(c, still, {id = "x", track = 9}), nil, "no distance")
+  T.eq(runFor(VEH, st, c, 0.5, still, nine), 1, "the clock went on")
+end)
+
+-- (q140 review) VEH.recover starts the wait anew.
+T.test("escalate q140 review: the escalation clock is cleared on the same run's recovery", function()
+  local src = io.open("mod/fearless_driver/lua/vehicle/extensions/fearless/vown.lua"):read("*a")
+  local body = src:match("function VEH%.recover%(c, k%)(.-)\nend\n")
+  T.ok(body and body:find("st%.esc = nil") ~= nil, "VEH.recover clears st.esc")
+  local tick = src:match("function VEH%.tick%(r, c%)(.-)projectionHold")
+  T.ok(tick and tick:find("VEH%.escMotion%(k%)") ~= nil, "escMotion runs before the projection hold's early return")
 end)
 
 T.test("escalate: only a static obstacle's constraint is movable (never a car's)", function()

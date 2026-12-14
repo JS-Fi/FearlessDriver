@@ -218,7 +218,7 @@ local function reportCars(c, ego)
     end
     local pr = tr.pr ~= nil
     cars[i] = {id = tr.id, s = pr and r2(tr.ds) or nil, d = pr and r2(tr.d) or nil, hw = pr and r2(tr.hw) or nil,
-      v = r2(tr.speed), dir = dir, class = tr.class, wid = r2(tr.wid), widKnown = d.wid ~= nil, len = r2(d.len)}
+      v = r2(tr.speed), stall = tr.vStall and 1 or nil, dir = dir, class = tr.class, wid = r2(tr.wid), widKnown = d.wid ~= nil, len = r2(d.len)}
   end
   local e = T.ego
   local own = e and {s = r2(e.s), d = r2(e.d), hw = r2(e.hw)} or nil
@@ -276,7 +276,9 @@ function M.tick(runId, c, ego)
   local okC = pcall(function()
     -- (a bad read keeps the tracks it did not see: no LOST_S drop while the
     -- picture is bad, P6b 5; a whole failure updates none of them)
-    if not whole then TR.track(st.T, list, st.clock, bad and {keep = true} or nil) end
+    -- (q143 review: a whole failure still runs the keep expiry, no track sticks for good)
+    if not whole then TR.track(st.T, list, st.clock, bad and {keep = true} or nil)
+    else TR.track(st.T, {}, st.clock, {keep = true}) end
     TR.project(st.T, st.centre, ego, st.rhd)
     TR.classify(st.T)
     local centre, own = st.T.centre, st.T.ego

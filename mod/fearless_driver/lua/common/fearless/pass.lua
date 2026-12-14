@@ -200,6 +200,8 @@
 --        BACK_NOW_A), the return starting now is tried (sRet = the own front, its ramp at
 --        ego's speed, the braking on the sweep's profile; no caps: the
 --        following bound brakes in the lane): ok -> info.now = true.
+--        opts.preferNow (fearless_vown, q132b): an accepted way back is replaced by the return now (info.now,
+--        info.pref; info.bound: it meets the following bound at the own speed now, else it is soft as above).
 --        opts.hard (fearless_vown "none" behind the lead: 0.4.8 A F2): the
 --        return now's sweep conflict does not refuse it (info.hard, vid: the
 --        car), the return gap's checks do; ok -> margin -huge, soft.
@@ -1417,6 +1419,21 @@ function M.backTrack(T, path, ego, plan, style, now, opts)
   if a > 0 and not soft and not softNow
     and leadMargin(g, v0, vL, a, stopA, bs, GD.REACT + (style.obsDelay or 0)) < 0 then
     aNow = stopA
+  end
+  -- (q132b) opts.preferNow (fearless_vown's model: the way back's own time out of the oncoming lane and the way on
+  -- ahead of the lead both end too close to the oncoming car): the return now replaces an accepted way back. It
+  -- is info.bound when it meets the following bound at the own speed now with the braking aNow in the lane; else
+  -- it is a soft return (info.soft, margin -huge, the bound's need and gap kept) that the caller takes only when
+  -- its model says the accepted way back is lost anyway.
+  if opts.preferNow and ok and not soft and v0 > vL then
+    local ok2, m2, s2, i2 = backWay(T, path, ego, plan, style, now, opts, dims, minGap, v0, aNow, aNeed, 0, f0, v0,
+      vRet, stopA, bs)
+    if ok2 and not i2.hard then
+      i2.now, i2.pref, i2.caps = true, true, {}
+      i2.bound = g >= needNow and leadMargin(g, v0, vL, aNow, stopA, bs, GD.REACT + (style.obsDelay or 0)) >= 0
+      if not i2.bound then soft = {why = "bound", id = plan.id, aNeed = aNeed, gap = g, need = needNow} end
+      ok, margin, sRet, info = ok2, m2, s2, i2
+    end
   end
   -- (0.4.8 fix A F1, the customer's 23:15: d4 A3.1) any need up to stopA (the "brake" refusal above), not only
   -- up to BACK_NOW_A 2.5: a need of ~5 m/s^2 behind the lead out past the divider, an oncoming car met before

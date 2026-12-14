@@ -17,7 +17,7 @@
 --        guard's growth over the time to the meeting) + o.gap (style.meetGap)
 --        + o.halfWidth (the own car's); rhd mirrored. o = {d, len, wid,
 --        dpsi, rhd, halfWidth, lat0, rate, t, gap}.
---   holdsLane(tr, rhd, latV) -> vTowards | nil
+--   holdsLane(tr, rhd, latV, tol) -> vTowards | nil
 --        does a tracked oncoming car (fearless/traffic: tr.pr its projection
 --        with tx, ty, lf, lb, hw; tr.d, len, wid, byaw or dpsi, vx, vy) hold
 --        its lane (0.4.3 L1)? Its near side (nearSide) lies on its own side of
@@ -25,7 +25,8 @@
 --        and its sideways speed towards the own side (vTowards: the lateral
 --        velocity vx ty - vy tx, right-positive; rhd: its negative) is under
 --        latV: vTowards (may be negative: moving away), else nil. nil also
---        without the numbers or latV.
+--        without the numbers or latV. tol (optional, default 0): the near side
+--        may lie up to tol over the divider (a wide car in its own lane).
 --   raise(p, lo, hi, mt, rhd) -> lo, hi
 --        line.bounds' per-sample step (lane mode, a narrow sample p): on the
 --        meeting's stretch [mt.sA, mt.sZ] the inner bound becomes at least
@@ -138,7 +139,7 @@ function M.nearSide(d, len, wid, dpsi, rhd)
   return d + ext
 end
 
-function M.holdsLane(tr, rhd, latV)
+function M.holdsLane(tr, rhd, latV, tol)
   local pr = type(tr) == "table" and tr.pr
   if not (pr and finite(latV) and finite(pr.tx) and finite(pr.ty) and finite(tr.vx) and finite(tr.vy)) then
     return nil
@@ -152,9 +153,11 @@ function M.holdsLane(tr, rhd, latV)
   local vd = tr.vx * pr.ty - tr.vy * pr.tx
   local toward = rhd and -vd or vd
   if toward >= latV then return nil end
+  -- (tol: its near side may lie this far over the divider, a wide car in its lane)
+  local over = finite(tol) and tol > 0 and tol or 0
   if rhd then
-    if near < div then return nil end
-  elseif near > div then
+    if near < div - over then return nil end
+  elseif near > div + over then
     return nil
   end
   return toward
@@ -165,6 +168,96 @@ function M.inner(o)
   local pad = (o.lat0 or 0) + (o.rate or 0) * max(o.t or 0, 0) + (o.gap or 0) + o.halfWidth
   if o.rhd then return side - pad end
   return side + pad
+end
+
+-- swerve(o) -> {neg = bound, pos = bound}, pref | nil
+--   The own line's free sides beside an oncoming car whose lateral band
+--   overlaps the own line (q140a: a car that turned round at a junction
+--   and drives at us in our lane; offsets right-positive). o = {d (the
+--   car's), len, wid, dpsi, ownD (the own line's offset at the meeting),
+--   halfWidth, pad (the clearance the body keeps to the car: uncertainty +
+--   style.meetGap), hold (extra m the overlap test allows, default 0), rhd}.
+--   nil when the own band, the pad included, clears the car's band. Else the
+--   highest offset of a line passing on the left ("neg": the car's left side
+--   less pad and halfWidth) and the lowest of one passing on the right
+--   ("pos": its right side plus both); pref the side the own line reaches
+--   with the shorter shift, the lane the car vacated (rhd: "neg") when they
+--   are within SWERVE_TIE.
+-- The bounds of a swerve's samples (p.swerve) move this steeply (m sideways per m of s) in place of
+-- line.BOUND_SLOPE: the line's own shift is the least-curvature one the band leaves, so a steeper bound ramp only
+-- puts the free side's cap close to the meeting and lets the line take all the room before it (1:15 put the
+-- ramp's 3 m over 45 m and the line left the car's place too late).
+M.SWERVE_SLOPE = 1 / 6
+M.SWERVE_TIE = 0.5 -- m: shifts this close are equal; the vacated lane then
+function M.swerve(o)
+  local a = finite(o.dpsi) and o.dpsi or 0
+  local ext = o.wid / 2 * abs(cos(a)) + o.len / 2 * abs(sin(a))
+  local pad = (o.pad or 0) + o.halfWidth
+  if abs(o.d - o.ownD) >= ext + pad + (o.hold or 0) then return nil end
+  local neg, pos = o.d - ext - pad, o.d + ext + pad
+  -- the side needing the shorter shift of the own line (a car on the centre line is passed on the own side);
+  -- about equal shifts: the lane the car vacated
+  local sn, sp = o.ownD - neg, pos - o.ownD
+  local vac = o.rhd and "pos" or "neg"
+  local pref = vac
+  if sn + M.SWERVE_TIE < sp then pref = "neg" elseif sp + M.SWERVE_TIE < sn then pref = "pos" end
+  return {neg = neg, pos = pos}, pref
+end
+
+-- swerveRaise(p, lo, hi, sw, rmL, rmR, w) -> lo, hi
+--   line.bounds' per-sample step (lane mode, a sample not narrow) for a
+--   swerve sw = {pref, b = {neg = {full, least}, pos = {full, least}} (the
+--   bounds of meet.swerve with the full pad and with the least), sA, sZ,
+--   openA}: on [openA, sZ] the lane bound of the side passed on is open to
+--   the road's own room (rmL, rmR: magnitudes or nil); on [sA, sZ] the free
+--   side's bound is the car's. The preferred side first, each with the full
+--   pad and then the least; a corridor narrower than w on every one is no
+--   swerve: the bounds stay as they were (the car keeps its lane, vown's
+--   guard is the last resort). Marks p.swerve on the open samples.
+function M.swerveRaise(p, lo, hi, sw, rmL, rmR, w)
+  local s = p.sr or p.s
+  if not (finite(s) and s >= sw.openA and s <= sw.sZ) then return lo, hi end
+  local other = sw.pref == "neg" and "pos" or "neg"
+  for _, side in ipairs({sw.pref, other}) do
+    local l2, h2 = lo, hi
+    if side == "neg" then
+      if rmL then l2 = -rmL end
+    elseif rmR then
+      h2 = rmR
+    end
+    if s < sw.sA then
+      -- (before the cap: the opening alone, on the preferred side)
+      if side == sw.pref then
+        p.swerve = true
+        return l2, h2
+      end
+    else
+      local bs = sw.b[side]
+      for i, b in ipairs(bs) do
+        local l3, h3 = l2, h2
+        if side == "neg" then h3 = min(h3, b) else l3 = max(l3, b) end
+        if h3 - l3 >= w then
+          p.swerve = true
+          return l3, h3
+        end
+        -- (the full pad does not fit in the road's room: as far out as the room allows, a corridor of 2 w (else w; the
+        -- line only runs along its near bound, the rest keeps it off the road's edge), so long as it is no nearer the
+        -- car than the least pad. The guard's box grows with the time, the least pad alone is inside it and the guard
+        -- brakes for a line the road could have put further out)
+        if i == 1 and bs[2] then
+          for _, mul in ipairs({2, 1}) do
+            local c = side == "neg" and l2 + mul * w or h2 - mul * w
+            if (side == "neg" and c <= bs[2]) or (side ~= "neg" and c >= bs[2]) then
+              p.swerve = true
+              if side == "neg" then return l2, c end
+              return c, h2
+            end
+          end
+        end
+      end
+    end
+  end
+  return lo, hi
 end
 
 function M.raise(p, lo, hi, mt, rhd)

@@ -24,7 +24,7 @@ from .gate import (Candidate, Verdict, check_candidate, model_from_table, tally,
 from .model import HEADS
 from .registry import (DEFAULT_MODELS, Registry, atomic_write, commit_pending, found_model, new_meta, sha256,
                        write_pending)
-from .report import switch_line
+from .report import CALIBRATION_BINS, switch_line
 from .train import Row, filter_rows, version
 
 MIN_MOD = "0.4.21"  # as brain.learn's default: older mods' rows are not training data
@@ -231,8 +231,9 @@ def judge_candidate(cur: Current, plan: Plan, rows: list[Row], newest: str) -> D
                         "the same training sessions give the same model", candidate=cand)
     model_id = table["id"]
     plan.add(new_meta(model_id, lua, mfv=cand.training.model.mfv, train_sessions=cand.train_sessions,
-                      eval_cutoff=cand.cutoff, parent=cur.champion, status="challenger", origin="trained",
-                      table_id=model_id), lua)
+                      eval_cutoff=cand.cutoff, parent=cur.champion, status="challenger",
+                      origin="hybrid" if cand.transplanted else "trained", table_id=model_id,
+                      heads_from={name: cur.champion for name in cand.transplanted} if cur.champion else None), lua)
     out = luatable.write({"format": 2, **({"champ": plan.table(cur.champion)} if cur.champion else {}),
                           "chall": table})
     new_state = {"champion": cur.champion, "challenger": model_id, "pc_sha256": sha256(out),
@@ -242,6 +243,22 @@ def judge_candidate(cur: Current, plan: Plan, rows: list[Row], newest: str) -> D
 
 def _num(value: float | None, digits: int = 4) -> str:
     return "n/a" if value is None else f"{value:.{digits}g}"
+
+
+def _calibration_lines(cand: Candidate) -> list[str]:
+    """The held-out reliability tables (report only: the candidate check does not read them)."""
+    edges = [f"{i / CALIBRATION_BINS:.1f}-{(i + 1) / CALIBRATION_BINS:.1f}" for i in range(CALIBRATION_BINS)]
+    lines = ["", "## Calibration (held-out rows, episode-weighted; report only)", "",
+             "Bin cells: rows, mean predicted, observed rate.", "",
+             "| head | model | Brier | ECE | " + " | ".join(edges) + " |", "|---|---|---|---|" + "---|" * len(edges)]
+    for name, pair in cand.calibration.items():
+        for model, cal in zip(("candidate", "champion"), pair):
+            if cal is None:
+                continue
+            cells = [f"{b.n}, {b.mean_p:.3f}, {b.rate:.3f}" if b.mean_p is not None and b.rate is not None else "—"
+                     for b in cal.bins]
+            lines.append(f"| {name} | {model} | {_num(cal.brier)} | {_num(cal.ece)} | {' | '.join(cells)} |")
+    return lines
 
 
 def render(decision: Decision, cur: Current, *, rows_total: int, rows_used: int, sessions: int, enc_rows: int,
@@ -258,6 +275,10 @@ def render(decision: Decision, cur: Current, *, rows_total: int, rows_used: int,
     cand = decision.candidate
     if cand is not None and cand.training is not None:
         lines.append("- " + switch_line(cand.training))
+        if cand.transplanted:
+            own = [name for name in HEADS if name not in cand.transplanted]
+            lines.append(f"- heads: {', '.join(cand.transplanted)}: champion {cur.champion}; "
+                         f"{'/'.join(own)}: new (refitted under the champion's scaling)")
     if cand is not None and cand.cand_loss:
         lines += ["", f"## Held-out scores (cutoff {cand.cutoff}, held-out sessions {len(cand.held_sessions)}, "
                       f"training sessions {len(cand.train_sessions)})", "",
@@ -278,6 +299,8 @@ def render(decision: Decision, cur: Current, *, rows_total: int, rows_used: int,
         candidate_wait, champion_wait, actual_wait = cand.wait_means
         lines += ["", f"- Mean wait (episode-weighted): candidate {_num(candidate_wait)} s, "
                       f"champion {_num(champion_wait)} s, actual {_num(actual_wait)} s"]
+    if cand is not None and cand.calibration:
+        lines += _calibration_lines(cand)
     v = decision.verdict
     if v is not None:
         lines += ["", f"## Trial ({v.sessions} sessions: {', '.join(decision.trial_sessions) or 'none'})", "",

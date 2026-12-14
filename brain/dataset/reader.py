@@ -1,7 +1,7 @@
 """Streaming read of one game log for the AI decision events.
 
 One pass, line by line: ``dec`` / ``dec_out`` / ``meet_sample`` records, the shadow log's ``w_meet`` records, the ``meet`` drop-"fits" records (the
-needless-stop test), the weather (``wx`` events), the owner's ``mark`` events, the data-collection mode's ``data_recover`` events and the car identity (``profile`` events). Bad lines are counted, never fatal.
+needless-stop test), the weather (``wx`` events), the owner's ``mark`` events, the per-run ``crash_knobs`` record (q137), the data-collection mode's ``data_recover`` events and the car identity (``profile`` events). Bad lines are counted, never fatal.
 """
 
 from __future__ import annotations
@@ -44,6 +44,8 @@ class RawLog:
     # the car's full-throttle envelope: every ``power`` / ``w_power`` record (ge_t, veh_id, speeds, accelerations)
     powers: list[tuple[float, Any, list[float], list[float]]] = field(default_factory=list)
     dec_wx: list[dict[str, Any] | None] = field(default_factory=list)
+    # q137: the crash knobs in force per run (run id -> the latest ``crash_knobs`` record); context only, no row column yet
+    knobs: dict[Any, dict[str, Any]] = field(default_factory=dict)
     rejects: Counter = field(default_factory=Counter)
 
     @property
@@ -135,6 +137,8 @@ def read_log(path: Path) -> RawLog:
             elif ev == "cross":
                 if (t := _opt_num(rec.get("ge_t"))) is not None and rec.get("id") is not None:
                     log.crosses.append((t, rec["id"]))
+            elif ev == "crash_knobs":
+                log.knobs[rid] = rec
             elif ev == "mark":
                 log.marks.append(rec)
             elif ev == "data_recover":

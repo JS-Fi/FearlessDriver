@@ -1,42 +1,41 @@
 # Handoff
-Päivitetty: 2026-12-12 · Claude · main = 0.4.29 (0497f5e, paikallinen) · PC = 0.4.25 (synkattu 12.12.)
-GitHub: JS-Fi/FearlessDriver (JULKINEN, GPL-3.0). origin/main = 0.4.27-snapshot 3731863 (haara public); pre-releaset v0.4.26-dev ja v0.4.27-dev (testaamattomia dev buildeja). 0.4.28 ja 0.4.29 EI pushattu. Push ja koodin PC-synkka vain pyynnöstä.
-Ohjattu ajo: jarrut s14
+Päivitetty: 2026-12-14 (s49) · Claude · main = 0.4.39 (c3b79d30) + docs · PC = 0.4.36 (synkka odottaa)
+GitHub: JS-Fi/FearlessDriver (JULKINEN, GPL-3.0). origin/main = 0.4.29-snapshot 7ccf12c. Push vain pyynnöstä (0.4.30–0.4.39 ei vastattu).
+Ohjattu ajo: jarrut s49
 
 ## Työn alla
-OHJATTU AJO "jarrut" (briiffi ~/.claude/state/ohjaa-jarrut.md). q134 → 0.4.28, q134b → 0.4.29 VALMIS (paikallinen).
-Odottaa asiakasta: push/release 0.4.28+0.4.29 ja PC-synkka (ei vielä vastattu).
+Ei mitään: 0.4.39 valmis (q165b + q156n + q156o). Odottaa asiakkaan vastausta (KYSYMYS s49).
+
+## Hyväksymistestiohje asiakkaalle (0.4.39, suomeksi)
+1. Kaistanvaihdot ja ohitukseen lähtö/paluu kaksikaistaisella tiellä → ohjaus liukuu sisään ja ulos pehmeästi; ei äkillistä
+   rattinykäisyä eikä nopeaa vasen–oikea–vasen-linjanvaihtoa sekunnin parin sisällä.
+2. Ohitus alkaa läheltä nopeasti lähestyttävän auton takaa ja vastaantuleva ilmestyy pian → auto joko viimeistelee ohituksen
+   tai pudottautuu ohitettavan taakse ajoissa; se ei koskaan jarruta pysähdyksiin tai ryömi vastaantulevien kaistalla.
+3. Samassa tilanteessa paluun aikana → auto ohjaa suoraan omalle kaistalle, ei kaarra kohti tien ulkoreunaa.
+4. 0.4.38:n kohdat 1–2 (ei polkimien pumppausta hitaan takana, ei pysähdystä vastaantulevien kaistalle) → ennallaan.
+Lokitarkistus synkan + ajon jälkeen: scratchpad/diag_lanechg/cl.py (lane_entry/pass_out mediaani ≤ 3.5 m/s², ei yli 6),
+polkimien vaihdot; header mod_version = 0.4.39.
 
 ## Tarkka jatkokohta
-1. 0.4.29 VALMIS: q134b seisontaeskalaatio (asiakas "Yes, all 3"), merge 8be90e0 + 25bad90 + korjaukset 0c6f01f/0497f5e,
-   versio 8e1e38b. Taso 1 (+8 s yli stuckWaitin): vanhan staattisen esteen marginaali squeeze-gapiin + squeezeV, flip
-   (toinen puoli) vain jos mitattu (flipOk) ja linja pysyy omalla puoliskolla (VEH.flipCrosses kaikissa päätöksissä);
-   taso 2 (+15 s): piennarvara +0,4 m (CN.EDGE_EXTRA), maaluotain päättää. Loki `evade_escalate`. Commitissa esc_reset.
-   Codex: 3 kierrosta, kaikki Serious suljettu. Koko Lua 2768/0, Python OK.
-   Taso 3 (ryömi ≤ 0,5 m esteen yli) EI tehty: tutka ei mittaa esteen korkeutta (säteet 0,5/1,0 m) → jonoon q134c.
-2. 0.4.28: q134 poikittainen seisova auto = "same"-este (32ba192) + crossYields (risteyksen väistettävä/pysäköity).
-3. Push + release (v0.4.28-dev/v0.4.29-dev, snapshot `git commit-tree main^{tree} -p origin/main` + Co-authored-by
-   Claude, haara public, `git push origin public:main`, `gh release create … --target main --prerelease`) vain luvalla.
-   Synkka PC:lle kun asiakas kotona ja lupaa (`bash tools/sync_mod.sh --checksum --exclude=.DS_Store`), sitten ajo:
-   hyväksymistestit 0.4.25–0.4.29 (docs/acceptance-tests.md), sen jälkeen opeta.
-4. Muu jono: q134c (esteen korkeusmittaus → ryömintä), q132b, q137 (kolarinupit opittaviksi, ensin loki), q103 vaihe 3
-   (docs/briefs/q103_level.md), q133c vahdin turhat (analyysi §7), teleportin jälkeinen lane_entry (lost_control ×3, GE recover).
-   Seuraavan ajon lokista: evade_escalate, flip_divider/esc_reset, bend_over, near-skipien mitat, GE mats cut/ms/sx.
-   Worktreet agent-a5a3bbc…, agent-a261615…, agent-a73f433…, agent-a314765… (mergetty) jäävät; poisto vain luvalla.
+KYSYMYS asiakkaalle: synkataanko 0.4.39 PC:lle (asiakas ajaa itse, auto mode estää sync_mod.sh:n) ja pushataanko
+0.4.30–0.4.39 (+ dev-release kuten 0.4.28/0.4.29)? Vastauksen jälkeen: push/release jos lupa; muuten jonosta seuraava
+(q164d Codex jätetyt tai q165c, jos asiakkaan ajodataa tulee).
 
-## Hyväksymistestiohje (englanniksi docs/acceptance-tests.md)
-0.4.25: taso 100 % kuten ennen, 150 % mutkat kovempaa; nurmi/sorapientareen ohitus tasaisella.
-0.4.26: hiekkatie ABS-autolla mutkanopeudet nousevat liukumien jälkeen; opeta-raportissa uusi taulukko.
-0.4.27: 2+2-tiellä koko oma puoli käytössä mutkissa. 0.4.28: poikittain kolaroitunut auto ohitetaan muutaman s seisonnan
-jälkeen; risteyksessä pysähtynyttä poikittaista odotetaan kuten ennen. 0.4.29: kapealla hiekkatiellä seisovan auton
-takana ~10–20 s jälkeen tiukempi ohitus tai leveämpi piennar (loki evade_escalate); liikkuvassa liikenteessä ei muutosta.
+## Jono (järjestys)
+q164d Codex jätetyt: P2 sivutieltä liittyjä paluussa, P2 ohitettavan kiihdytys passAheadFitsissä, P3 dv takaakseliin.
+Ikäportin pad ei huomioi omaa jarrutusta päätöksen aikana (AGE-havainto). q103 jätetyt (datamoden jako), teleportin/
+AI-päällekytkennän lane_entry (170757 ge_t 1036). q165c pysäköity: pass_out kulkee evaderin kautta → aimBlendBlocked estää
+kaarevuusrajan; avaus rikkoi 3 rohkeaa ohitustestiä (haara q165c 21b71a54, docs/briefs/q165c_brief.md), odottaa ajodataa.
+q156o jäi: s0 11 / ttc 2.3 (tB > tMB) kolaroi kuten ennen.
 
-## Laatuportit
-Koko Lua 0.4.29 0497f5e: 2768/0. Python 308 OK. Ei luajit-jäämiä.
+## Avoimet kysymykset asiakkaalle
+- PC-synkka 0.4.39 (aja itse tai salli) · Push 0.4.30–0.4.39? · Syvätutkimus 13.12.: (2) Thompson/UCB myöhemmin; (4) BeamNGpy ei nyt.
 
 ## Tiedä tämä nyt
-- Codex 12.12. ilta: VIHREÄ (viikko 11 %, nollaus 19.12.). Asiakas: kolarit hyväksytään aluksi (q137); 150 % = rohkeus.
-- Agenttien worktreet `isolation: worktree` leikataan origin/mainista → briiffiin `git checkout -B <haara> <main sha>`.
-- Vasemmanpuoleinen liikenne: vownissa st.rhd == true. vown.lua/GE main.lua 200-local-raja → VEH.*/M.*.
-- Testit: `tools/run_lua_tests.sh -j N [moduulit]` (N ≤ moduulien määrä, muuten tyhjä worker → exit 1);
-  Python `python3 -m unittest discover -s tests`. Ei `pkill -f`, ei paljasta luajitia.
+- Codex KELTAINEN (viikko ~47 %, nollaus 19.12.). Apuagentit vain Sonnetilla.
+- Worktree-agentit: briiffiin `git worktree add -B <haara> <polku> <main sha>`; briiffit absoluuttisella polulla.
+- Testit vain tools/run_lua_tests.sh, oma TMPDIR, -t 3000 -j 4. Ei pkill -f. vown.lua: 200 local / 60 upvalue -raja.
+- stoppedCar-skenaarion 85 m on kapeassa ikkunassa (80–90 m): jos se kaatuu, kyse on ajoituksesta, ei välttämättä bugista.
+- Lokin header mod_version tulee GE-puolelta: vanha versio = peliä ei käynnistetty uudelleen synkan jälkeen.
+- PC-synkka: auto mode -luokitin estää sync_mod.sh:n (s40, s44) → älä kierrä, pyydä asiakasta.
+- Push-käytäntö (0.4.28/0.4.29): snapshot-commit + dev-tag + pre-release zipillä, merkintä "untested dev build".

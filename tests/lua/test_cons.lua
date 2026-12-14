@@ -445,6 +445,43 @@ T.test("cons: validate's shoulder allowance grows by edgeExtra only (q134b)", fu
   T.near(C.EDGE_EXTRA, 0.4, 1e-9, "the extra is 0.4 m")
 end)
 
+-- q134c: an over constraint (a movable static obstacle the car drives over at level 3 of a standstill,
+-- fearless/evader over twin) cuts no corridor and is kept no clearance from; its speed cap still holds.
+T.test("cons: an over constraint is ignored by apply, validate and cutStart, its vCap stays in caps (q134c)", function()
+  local nodes = straight(0, 600, 4)
+  local rp = ref(nodes)
+  local plain = box(rp, "left", 200, 201, 0.2, 1.4, {vCap = 3})
+  local over = box(rp, "left", 200, 201, 0.2, 1.4, {vCap = 3, over = true})
+  local centre = P.build(nodes, BUILD)
+  -- the centre line drives through the box: refused, unless it is driven over
+  local ok, why = C.validate(centre, {plain}, CAR)
+  T.eq(ok, false) T.eq(why, "clear", "control: the plain box is hit")
+  T.eq((C.validate(centre, {over}, CAR)), true, "an over constraint keeps no clearance")
+  -- no cut: the window is built as without any constraint
+  local path, res = build(nodes, {over})
+  T.eq(res.ok, true, "applied: " .. tostring(res.why))
+  T.eq(#res.info.spans, 0, "no corridor")
+  for _, p in ipairs(path.pts) do T.near(p.bhi, LN.CENTRE, 1e-12, "no cut at s " .. p.s) end
+  local _, resPlain = build(nodes, {plain})
+  T.eq(#resPlain.info.spans, 1, "control: the plain constraint cuts")
+  -- the anchor's end ignores it too
+  T.eq(C.cutStart(nodes, {over}, CAR), nil, "no continuity cut")
+  T.ok(C.cutStart(nodes, {plain}, CAR) ~= nil, "control: the plain one has one")
+  -- the speed cap stays, over the rear axle's influence interval
+  local caps = C.caps(centre, {over}, CAR)
+  T.ok(caps ~= nil and #caps == 1, "the over constraint's cap")
+  T.near(caps[1][1], 200 - CAR.front - EV.FACE_GAP, 1e-6, "from the influence start")
+  T.near(caps[1][2], 201 + CAR.rear + EV.FACE_GAP, 1e-6, "to the influence end")
+  T.eq(caps[1][3], 3, "its vCap")
+  -- a mixed list: the other constraint still cuts and clears
+  local other = box(rp, "left", 300, 301, 0.2, 1.4)
+  local _, resMix = build(nodes, {over, other})
+  T.eq(#resMix.info.spans, 1, "only the other constraint cuts")
+  T.eq((C.validate(centre, {over, other}, CAR)), false, "and keeps its clearance")
+  -- a list without an over constraint is passed through as it was
+  T.eq(#C.caps(centre, {plain}, CAR), 1, "plain caps unchanged")
+end)
+
 -- Speed ----------------------------------------------------------------------
 
 local A_LAT = 8

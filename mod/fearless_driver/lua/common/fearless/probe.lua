@@ -95,6 +95,12 @@ local CRAWL_STEP, CRAWL_SLOPE = 0.16, 0.20 -- (q107) m, rise per metre
 -- inside an R 4.3 m arc) over each side's own swept width. Below the lowest
 -- height the kerb chords over the measured ground look.
 local CRAWL_CHUNK, CRAWL_HEIGHTS = 1, {0.35, 0.7, 1.2}
+-- (q134c) The over mode (opts.over, with the swept crawl probe): the crawl
+-- may drive over a static obstacle whose measured top is at most opts.over.
+-- Its scan looks above that top (OVER_HEIGHTS) and its kerb chords run
+-- OVER_KERB above the highest allowed top.
+M.OVER_HEIGHTS = {0.6, 1.2}
+M.OVER_KERB = 0.1
 
 local TAIL = 0.002      -- m added to a ray: an endpoint hit differs from no hit
 local EPS = 1e-9
@@ -652,6 +658,8 @@ end
 -- from the body envelope before widening sl/sr, keep the full widths in
 -- r.bands, and omit crawl. Direct callers use newGround(line, halfWidth,
 -- opts), then stepGround(gp, cast, budget) and groundResult(gp).
+-- (q134c) opts.over (m > 0, with crawl): the crawl may pass over a static
+-- obstacle whose measured top is at most over; groundResult reports top.
 function M.newGround(line, halfWidth, opts)
   opts = opts or {}
   if type(line) ~= "table" or not (finite(halfWidth) and halfWidth > 0) then return nil end
@@ -774,7 +782,20 @@ function M.newGround(line, halfWidth, opts)
     i = 1, rays = 0, lanes = lanes, rng = opts.rng, surface = {}, scanFrom = 0, offs = offs,
     kerb = offs ~= nil and opts.kerb == true, scanSwept = (own or body) and opts.scanSwept,
     crawl = offs ~= nil and opts.crawl == true or nil, -- (q107)
+    -- (q134c) opts.over: finite positive m, only with the swept crawl probe
+    over = offs ~= nil and opts.crawl == true and finite(opts.over) and opts.over > 0 and opts.over or nil,
     refs = refs, refAt = refAt, refS = {}, refC = {}, rj = 1}
+end
+
+-- (q134c) A height / step / slope difference d = a - b of two dz values
+-- passes while |d| <= lim. In the over mode (gp.over) a rise to an obstacle
+-- top also passes: the lower side must stay within -lim (no ditch beside the
+-- obstacle) and the difference within gp.over + lim. The higher side's dz is
+-- already limited to gp.over by the height check, which runs first.
+function M.overPass(gp, a, b, lim)
+  local d = abs(a - b)
+  if d <= lim then return true end
+  return gp.over ~= nil and min(a, b) >= -lim and d <= gp.over + lim
 end
 
 -- at (optional): the failing sample of a height / step / slope reject -
@@ -840,9 +861,13 @@ local function sampleSwept(gp, cast)
       return k
     end
     dz[k] = g - zRef
+    if gp.over then gp.top = max(gp.top or 0, dz[k]) end -- (q134c)
   end
   for k = 1, m do
-    if abs(dz[k]) > M.dzMax(offs[k]) then fail("height", k, dz[k]) return m end
+    local lim = M.dzMax(offs[k])
+    -- (q134c) over mode: a rise passes up to gp.over (never less than the normal limit)
+    if gp.over and dz[k] > 0 then lim = max(lim, gp.over) end
+    if abs(dz[k]) > lim then fail("height", k, dz[k]) return m end
   end
   local p1, p2 = gp.dz1, gp.dz2
   for k = 1, m do
@@ -850,11 +875,11 @@ local function sampleSwept(gp, cast)
     -- drop or rise beyond the centre's absolute height allowance.
     local along = k >= first and k <= last and maxStep or M.MAX_DZ
     local across = k >= first and k < last and maxStep or M.MAX_DZ
-    if p1 and abs(dz[k] - p1[k]) > along then
+    if p1 and not M.overPass(gp, dz[k], p1[k], along) then
       fail("step", k, dz[k] - p1[k], "along")
       return m
     end
-    if k < m and abs(dz[k + 1] - dz[k]) > across then
+    if k < m and not M.overPass(gp, dz[k + 1], dz[k], across) then
       fail("step", k, dz[k + 1] - dz[k], "across")
       return m
     end
@@ -862,12 +887,12 @@ local function sampleSwept(gp, cast)
   if p2 then
     local rise = maxSlope * 2 * M.GROUND_STEP
     for k = first, last do
-      if abs(dz[k] - p2[k]) > rise then fail("slope", k, dz[k] - p2[k], "along") return m end
+      if not M.overPass(gp, dz[k], p2[k], rise) then fail("slope", k, dz[k] - p2[k], "along") return m end
     end
   end
   local crossRise = maxSlope * (offs[last] - offs[first])
   if gp.crawl then crossRise = max(crossRise, maxStep) end
-  if abs(dz[first] - dz[last]) > crossRise then
+  if not M.overPass(gp, dz[first], dz[last], crossRise) then
     fail("slope", first, dz[first] - dz[last], "across")
     return m
   end
@@ -881,6 +906,7 @@ local function sampleSwept(gp, cast)
   -- and they follow the measured ground, so a slope or camber within the
   -- limits never cuts them.
   local gs, rays, hk = {}, m, gp.crawl and CRAWL_STEP or M.KERB_H
+  if gp.over then hk = gp.over + M.OVER_KERB end -- (q134c) a chord over a box top must not refuse the box
   for k = 1, m do
     gs[k] = {x = p.x + offs[k] * p.ty, y = p.y - offs[k] * p.tx, z = zRef + dz[k] + hk}
   end
@@ -1018,7 +1044,7 @@ local function groundStep(gp, cast)
       lanes = ceil(2 * (gp.half + margin) / M.SPACING - 1e-9)
     end
     local hits, stats = O.scan(function(s) return lineAt(gp, s) end, from, to, cast,
-      {chunk = chunk, phase = 0, lanes = lanes, heights = crawl and CRAWL_HEIGHTS or M.HEIGHTS, halfWidth = half,
+      {chunk = chunk, phase = 0, lanes = lanes, heights = crawl and (gp.over and M.OVER_HEIGHTS or CRAWL_HEIGHTS) or M.HEIGHTS, halfWidth = half,
         margin = margin, latCenter = centre, surface = gp.surface, rng = gp.rng})
     gp.scanFrom = to
     if #hits > 0 then
@@ -1049,7 +1075,7 @@ function M.groundResult(gp)
   for _, h in ipairs(gp.hits or {}) do
     if not hit or h.s < hit.s then hit = h end
   end
-  return {state = "done", ok = gp.ok == true, reason = gp.reason, rays = gp.rays,
+  return {state = "done", ok = gp.ok == true, reason = gp.reason, rays = gp.rays, top = gp.top, -- (q134c)
     hit = hit and {s = hit.s, lat = hit.lat, h = hit.h} or nil,
     -- (q107) Keep the swept probe's optional body/crawl failure details.
     at = at and {s = at.s, k = at.k, dz = at.dz, d = at.d, zRef = at.zRef, len = gp.length,

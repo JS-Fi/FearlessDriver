@@ -1,6 +1,7 @@
 # Progress
 
 ## Päätökset
+- 2026-12-13 — q152 (vakionupit tail/gapS/runT + kohtaamisen stop-arvonta) LYKÄTTY, ei koodia. Syy: nupit ovat vakioita tarkoituksella (q131 avaukset: avaus 2 = paluuvara vasta kun avauksen 1 arvoilla on 40 arvontakohtaamista; 13.12. tilanne k 0.8 6, k 0.6 7, side flip 2 / 40 → monen ajon päässä). C2-putkitus (tail/gapS/runT per plan: sovitus, piennarsuunnittelu, probe, ajonaikaiset tarkistukset) tehdään kun avaus 1 lähestyy 40:tä (oppimisraportin 'mfv 3 switch' -rivi). Kohtaamisen 'stop'-arvontaa ei lisätä: asiakkaan linja ("ei jarruta kun ohi mahtuu") ja stop-dataa on säännön haarassa runsaasti (150 %: sääntö stop 237/397 kohtaamisriviä).
 - 2026-12-12 — Asiakas: "Tai no, kolarit hyväksytään aluksi, mutta malli voisi oppia fiksusti pikkuhiljaa ne väistämään" → rohkeat oletukset pysyvät, mutta kolareihin liittyvät nupit tehdään vähitellen opittaviksi kolari- ja near-tuloksista (q137), ei kiinteitä varmuussääntöjä.
 - 2026-12-12 — Asiakas (sanatarkasti, kysymys → vastaus): "Rajoitetaanko huippuvauhtia sen mukaan, kuinka kaukaa auto ehtii pysähtyä?" → "Ei rajaa" (rohkeus ensin: korjataan turhat jarrutukset, kolarit näissä tilanteissa hyväksytään). "Saako auto ohittaa nurmi- ja sorapientareen kautta?" → "Kyllä, tasainen maa käy" (nurmi ja sora kelpaavat, kun reunatunnistin on todennut maan tasaiseksi ja ajettavaksi; sivuttaisote alustan mukaan). Aiemmin samana iltana: "Voidaan mennä manuaaliopetuksilla alkuun." (ei launchd-ajastusta).
 - 2026-12-11 — Mallin vaihe 1 (q131): malli oppii ohituksen kokonaisuutena, avaukset yksi kerrallaan (1: puoli + rohkeus k; 2: paluuvara; 3: sivuväli; 4: runT). Uusi malli ajaa learned-tilassa vasta, kun se on haastajana (50/50 datatilassa) voittanut championin kohtaamistason satunnaistetussa vertailussa (bootstrap, ≥ 150 kohtaamista/haara, ≥ 3 sessiota, kolariosuus ei 0,03 korkeampi). Offline-IPS-portti hylättiin Codex-kritiikin jälkeen (ei näe odotuksia, uusintoja, varasuunnitelmia). Vain opittujen arvojen tiedosto siirtyy PC:lle automaattisesti (asiakkaan päätös); koodisynkka ei enää ylikirjoita sitä.
@@ -548,8 +549,56 @@
 - **Koko Lua-sarja vie ~38 min (L3a:n jälkeen):** aja `alarm` ≥ 3000 s, 1800/2400 katkaisee sen.
 - **GE-ikkuna lähtee autolle 0,5 s välein:** kaikki GE-puolen per-ikkuna-työ on jatkuvaa kuormaa (mats: 300 m raja,
   välimuisti, hakubudjetti).
+- **Paluun hidastusraja (lane_slow) ei saa lukea juuri ohitettua liikkuvaa autoa seisovaksi esteeksi** — vastaantulevien kaistalla jarrutus vain pidentää oleskelua (q132c).
 
 ## Loki
+
+### 2026-12-14 (s49: versio 0.4.39)
+**Tehty:** 0.4.39 = q165b + q156n + q156o (c3b79d30: versiorivit, CHANGELOG, README, acceptance-tests). test_link +
+ge_smoke 30/0 (koko sarja 2929/0 mergessä 9498bf58, sen jälkeen vain dokumentteja). **Jäi:** PC-synkka ja push
+0.4.30–0.4.39 asiakkaan päätöksinä.
+
+### 2026-12-14 (s47: q156o)
+**Tehty:** q156o "taakse aiemmin" -tapaus (merge 9498bf58, koko sarja 2929/0). Kaksi juurisyytä: passSlackFits hylkäsi
+ennen kohtaamista ehtivän paluutien (poistumisnopeus < 0.7 vL) → tie "a" negatiivisella väljyydellä; ja paluun alettua
+swerveStep (q140A) aloitti väistön ulkoreunalle, koska paluulinja alkaa auton kohdalta → seisoi vastakaistalla.
+Korjaus: tB <= tMB (ei pysähdystä ennen poistumista) kelpaa; ei uutta väistöä kesken paluun (st.passOutT, 6 s, nollautuu
+kun kaistarakennus valmis). Codex: 2×P2 + P3 korjattu. **Jäi:** s0 11 / ttc 2.3 (tB > tMB) kolaroi kuten main.
+
+### 2026-12-14 (s44: versio 0.4.38)
+**Tehty:** 0.4.38 = q164c + q164d + q166 + q167 (versiorivit, CHANGELOG, README, acceptance-tests). test_link + ge_smoke 30/0
+(koko sarja 2916/0 mergessä 4643cbfe). **Jäi:** PC-synkka (auto mode esti, asiakas ajaa itse tai sallii).
+
+### 2026-12-14 (s43: q164d, polkimien rajasykli loppuun)
+**Tehty:** q164:n H (pitoportti 2.5 g*) ja A2 (nil-ramppi) mainiin ilman regressioita (merge 4643cbfe). Pitoportti vain
+v ≥ 3 m/s (seisovan/hiipivän auton takana ei pitotavoitetta → TRAFFIC_WAIT kuten ennen). G1b-turvallisuusbugi: auto pysähtyi
+vastaantulevien kaistalle → paluu vain takapään perusteella kun kaikki ohitettu ja vastaantulija estää (onc-lippu, myös
+noneWayn auto), ja guard ei jarruta jos ohitus ehtii ennen kohtaamista (passAheadFits, marginaali 0). Sokea mutka:
+waitedSight vaatii näkyvyysosuuden keskiviivan ylityksessä (ei enää commit-sitten-abort). Skenaariot: crest 772 kaistan
+keskelle, "no room" seinät tien sivuille, AGE 602 14 m/s, stoppedCar 85 m (ikkuna 80–90 m, hauras).
+Codex: P1 + follow_pump-testi korjattu; P2 sivutieltä liittyjä ja ohitettavan kiihdytys, P3 1.4 m hyväksytty. Lua 2916/0.
+**Jäi:** versio 0.4.38 (q164c + q164d + q166 + q167), PC-synkka.
+
+### 2026-12-13 (s36–s37: rinnakkaiset Sonnet-agentit worktreissä, q132c, versio 0.4.36)
+**Tehty:** s36 asiakkaan pyynnöstä rinnakkaiset Sonnet-agentit worktreissä, yhdistetty mainiin: q137b (kolme kolarinuppia
+— evade margin, squeeze gap, lead confirm — oppivat varjossa knob_sample-tapahtumista, ei vielä käytössä), q137c (opetuksen
+kohtaamiskustannus jatkuva near-vakavuus q155-surrogaateista, dataset builder 17), q103 rauhallinen puoli < 100 % ja vaihe B
+ohitukset < 100 % (enemmän näkyvyyttä, 30–40 % ei ohita liikkuvaa), q132b (paluu heti ohitettavan taakse kun way back myöhässä).
+s37 q132c juurisyy (Codexin löytämä): paluun aikana laneCapsStepin lane_slow piti liikkuvaa leadia seisovana (vO=0) → auto
+jarrutti alle leadin nopeuden vastaantulevien kaistalla. Korjaus: VEH.retLead/retOncNear, back=true sille autolle + paluun
+laukaisu ennustaa saavutetulla hidastuvuudella. q132-testi palautettu (oli parkattu).
+Codex s36: 0 kriittistä, kaikki vakavat korjattu; hyväksytyt rajat briiffeissä. Versio 0.4.36 (CHANGELOG).
+**Jäi:** PC synkattu 38345cd4:n tasolla (asiakkaan lupa "Synkkaa sitten").
+
+### 2026-12-13 yö (ohjattu ajo "jarrut" s17–19: sillat pois opetuksesta, 0.4.29 PC:lle, ajoanalyysi)
+**Tehty:** recover.py stall_windows (sillat, 911fd33). 0.4.29 synkattu PC:lle. Ajo 012516 (0.4.29, 150 %, hiekka):
+hiekka nopeampi kuin 0.4.25 (median +12 %, p90 +23 %), ABS-jarrupito nousee 0,29→1,0; sivupito ei nouse.
+**Jäi:** (A) myöhäinen jarrutus tien keskellä seisovaan autoon (kolari 236 s), (B) eskalaatio ei lauennut 57 s jumissa.
+
+### 2026-12-13 (ohjattu ajo "jarrut" s15–16: julkaisu 0.4.28/0.4.29, q137 lokipohja)
+**Tehty:** 0.4.28 + 0.4.29 pushattu ja julkaistu (v0.4.28-dev b9d5b50, v0.4.29-dev 7ccf12c, omat snapshotit ja zipit).
+q137: kolarinuppien inventaario docs/briefs/q137_crash_knobs.md + `crash_knobs`-lokitapahtuma ajon alussa + Python RawLog.knobs.
+**Jäi:** oppimisvaiheen laajuus asiakkaalle; PC-synkka.
 
 ### 2026-12-12 myöhäisilta (ohjattu ajo "jarrut" s14: q134b, versio 0.4.29)
 **Tehty:** q134b seisontaeskalaatio tasot 1–2 (Sonnet, merge 8be90e0). Codex 3 kierrosta: esc_reset commitissa, flipOk

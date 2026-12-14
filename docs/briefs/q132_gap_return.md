@@ -6,7 +6,7 @@ Status: brief, 11.12.2026 (the owner's 0.4.23 drive, bad mark at GE 223.03).
 "It did not go back into the gap it could have taken, but braked so that the car going the same way passed it."
 
 ## The log (data/pc/logs/beamng_earth_20261211_222755.jsonl, excerpt GE 205-224 in
-/private/tmp/claude-501/s/157865530405/scratchpad/q132_excerpt.jsonl; the car is a "nine" without ABS)
+<scratch>/q132_excerpt.jsonl; the car is a "nine" without ABS)
 - 213.00 the previous pass (lead 24674) ends `back` / `gap` at 51 m/s.
 - 213.74 a new pass on 24667 starts right away (vL 25.6, data-mode draw: side flip, void, so far side; `sight_by` bold;
   gap cars 1, platoon 3, dFront 14.59 to 24770, dRear 15.82; oncoming 24567 known since 202).
@@ -121,3 +121,48 @@ T.test("q132: a lost return at motorway speed clears the oncoming lane above the
   T.eq(hit, nil, "no contact")
 end)
 ```
+
+## q132b done (branch q132b)
+Committed:
+- Return-now preference (VEH.passReturnNowPrefer, vown.lua; VEH.PREF_NOW_MARGIN_T = 0.5 s): for a lost pass whose accepted
+  way back is the speed match, tMatch = tRet + rampReach(vRet)/vRet, tMeet = the meeting time along the way back's
+  braking-then-constant profile from dOnc and the oncoming speed, tAhead = the way on. The return now is preferred only
+  when tMatch + PREF_NOW_MARGIN_T > tMeet, tAhead >= ttc and tNow < tMatch. A soft swap is allowed when both ways are
+  late: the owner wants bold driving.
+- Item 3: enc.armPlan keeps the first plan row's arm, model and option (wait rows still fill an arm only while none
+  exists). Test in test_declog.lua.
+- X-C1 also runs at 480 m.
+
+Open finding (fixed in q132c, below): in the parked scene the speed-match way back was on time by the model, but the real
+car kept braking below vRet 25 m/s (to ~17 m/s) while still in the oncoming lane.
+
+## q132c done (branch q132c)
+Root cause (Codex diagnosis): after the "back" the late slow cap (VEH.laneCapsStep, lane_slow) read the MOVING passed lead as
+a standing car (vO 0). VEH.retFloor lifted the cap to the lead's speed less 1.5 m/s only while no oncoming car was within
+its reach; with the oncoming car within 5 s the floor went and the cap fell to ~13 m/s (the post-pass floor is empty too:
+passLastT is not refreshed while the pass is live). The "back" itself also came at 24.96 m/s: the match tolerance alone
+(v <= vL + 0.5) was judged at the observation before the one braking step that took the speed under 25.
+Fix:
+- VEH.retLead(m) / VEH.retOncNear(v) (split out of VEH.retFloor, same conditions): while the return behind the lead is
+  accepted (st.passBack for that lead, no live pass, lead moving at RET_LEAD_V or more and not braking) and the body is over
+  the divider with an oncoming car near, laneCapsStep drops the stopped-obstacle cap for that one car (like the done gap's
+  `back`). Following, leadStop and the guard handle it; every other car keeps its lane_slow, and the floor for the no-oncoming
+  case is as before.
+- The "back" trigger also fires when the predicted speed at the next observation, v - aAch * tLook, is at or below the lead's
+  speed (aAch: the deceleration achieved over the last observation interval, ps.matchObs; tLook: that interval plus
+  style.obsDelay). Derived, no fitted constant: the old tolerance PASS_MATCH_DV stays as it was.
+- The parked test is back: "q132: a lost return at motorway speed clears the oncoming lane above the lead's speed".
+  Both parts are needed (without the cap change the test fails; without the trigger the return came at 24.96 m/s).
+  A first version of the trigger that kept the tolerance in the prediction (v - aAch * tLook <= vL + 0.5) returned too early
+  and flipped the order in "ample time to meet reduces the return peak at 45 fps" (return peak 4.22 vs 4.13), so it was dropped.
+
+## Codex review of q132b + q132c (s37)
+- Accepted (design): q132b's preferNow may swap an accepted speed match for a soft return (info.soft, not info.bound)
+  whose gap is under the following bound. It is taken only when passReturnNowPrefer says the way back and the way on
+  both end after the oncoming car meets the own car; back behind the lead at once beats staying on its lane (the
+  0.4.0 last-resort line). The following limit, leadStop and the guard brake in the lane.
+- Fixed: ps.matchObs is cleared when the choice leaves "b", and the achieved deceleration is read only over an
+  interval of at most VEH.MATCH_OBS_DT (0.5 s); a longer gap or a time jump reads none.
+- Fixed: the q132c lane_slow exception needs a lane solve that did not fail (`not (b and b.fail)`), as the done gap's.
+- Accepted (theoretical): the exception keys the returning car by id only; an id reused at once by a new moving lead
+  with an oncoming car near could inherit it.

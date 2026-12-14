@@ -108,6 +108,16 @@ function M.trackFade(v)
   return clamp((M.TRACK_V1 - num(v, 0)) / (M.TRACK_V1 - M.TRACK_V0), 0, 1)
 end
 
+-- (q160) The weight (0..1) of the rear axle's slip angle betaR in pursuit's
+-- heading and the course error: 0 up to BETA_V0 (m/s), 1 from BETA_V1 (m/s),
+-- linear between. At crawl speed betaR = atan2(lateral velocity, u) is
+-- sensor noise (+-5..8 deg from 0.1-0.3 m/s) and, through the 6 m look-ahead,
+-- twitched the wheel (+-0.1 steering, sign flip every sample, log 220832).
+M.BETA_V0, M.BETA_V1 = 3, 6 -- m/s
+function M.betaFade(v)
+  return clamp((num(v, 0) - M.BETA_V0) / (M.BETA_V1 - M.BETA_V0), 0, 1)
+end
+
 function M.trackCorrection(eLat, ePsi, v, p)
   v = num(v, 0)
   if not (v > 0) then return 0 end

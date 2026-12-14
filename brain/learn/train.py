@@ -22,7 +22,11 @@ FAILED = {"abort", "back"}
 FOLDS = 5
 MIN_V2 = 150
 MIN_OPT = 40  # draw encounters per opening-1 value before a candidate becomes mfv 3
-OPENING_1 = ("k 0.8", "k 0.6", "side flip")
+OPENING_1 = ("k high", "k low", "side flip")
+# (q148) The level system draws k from its two slots {kMax - 0.05, kMin + 0.10}: 0.8 / 0.6 at 110 %, 0.77 / 0.55 at
+# 120 %, 0.65 / 0.40 at 150 %. The upper slot never falls below 0.65 and the lower never rises above 0.60, so K_SPLIT
+# tells the slots apart at every level: k >= K_SPLIT is "k high" (the upper slot), below it "k low".
+K_SPLIT = 0.625
 REJOIN_S = 10.0  # s: a new decision about the same lead this soon after the last one is the same wait
 
 
@@ -199,7 +203,8 @@ def mean_shift(head: Head, examples: list[Example]) -> float:
 
 
 def opening_counts(rows: list[Row]) -> dict[str, int]:
-    """Opening 1's draw encounters per value: k 0.8, k 0.6 and the side flip (near or far), void draws not counted.
+    """Opening 1's draw encounters per value: k high (the upper slot, k >= K_SPLIT), k low (the lower slot) and the
+    side flip (near or far), void draws not counted.
 
     The k values count only on rows of the k knob's draw on the far side (opt.knob "k", opt.side "far"): a k that
     another knob's row carries along is not an encounter of this opening.
@@ -217,15 +222,18 @@ def opening_counts(rows: list[Row]) -> dict[str, int]:
         lead = (row.get("file"), row.get("run_id"), row.get("tgt"), row.get("gen"), row.get("level"))
         if opt.get("knob") == "side":
             seen["side flip"].add(lead)
-        elif opt.get("knob") == "k" and opt.get("side") == "far" and opt.get("k") in (0.8, 0.6) \
-                and not isinstance(opt.get("k"), bool):
-            seen[f"k {opt['k']}"].add(lead)
+        elif opt.get("knob") == "k" and opt.get("side") == "far" and (k := number(opt.get("k"))) is not None:
+            seen["k high" if k >= K_SPLIT else "k low"].add(lead)
     return {name: len(leads) for name, leads in seen.items()}
 
 
-def train(rows: list[Row], mfv: int | None = None) -> Training:
+def train(rows: list[Row], mfv: int | None = None, prefix: Scaling | None = None) -> Training:
     """Fit the heads. mfv None picks the version: 3 once every opening-1 value has MIN_OPT draw encounters, else the
-    older choice (2 with MIN_V2 usable v2 starts, else 1)."""
+    older choice (2 with MIN_V2 usable v2 starts, else 1).
+
+    ``prefix`` (the hybrid candidate) pins the scaling of the first ``len(prefix.mean)`` inputs, so a head fitted
+    elsewhere on those inputs stays valid; the remaining inputs are scaled from these rows as usual.
+    """
     targets = labels(rows)
     openings = opening_counts(rows)
     if mfv is None and all(count >= MIN_OPT for count in openings.values()):
@@ -255,6 +263,8 @@ def train(rows: list[Row], mfv: int | None = None) -> Training:
     fit_weights = dict(zip(fit_rows, episode_weights([episodes[i] for i in fit_rows])))
     scalings = {fold: Scaling.fit([(features[i], fit_weights[i]) for i in fit_rows if folds_by_row[i] != fold], mfv)
                 for fold in [*fold_ids, None]}
+    if prefix is not None:
+        scalings = {fold: scaling.with_prefix(prefix) for fold, scaling in scalings.items()}
     scaled = {fold: {i: scaling.transform(f) for i, f in features.items()}
               for fold, scaling in scalings.items()}
 

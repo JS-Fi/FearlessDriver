@@ -419,6 +419,38 @@ T.test("self-tune (c): the start carries tune, the car stores it, samples are re
   T.eq(vown(game).debugState().tune.stand_wait_s, 2.75, "the car stores it")
 end)
 
+-- (q137b) a car's knob_sample goes through the same route: the shadow knob moves, but the next start still applies
+-- the default.
+T.test("self-tune (q137b): knob_sample is classified, the shadow evade_margin moves but is applied at its default", function()
+  local game = newGame()
+  local id = startOwn(game)
+  local M = main(game)
+  local P = require("env").newEnv().require("fearless/tune").PARAMS.evade_margin
+  tuneSamples(M, game, id, P.n_up - 1, {knob = "evade_margin", outcome = "clean"}, "knob_sample")
+  tuneSamples(M, game, "other-run", 5, {knob = "evade_margin", outcome = "clean"}, "knob_sample")
+  local function changes()
+    local out = {}
+    for _, e in ipairs(events(game, "tune")) do if e.rec.what == "change" then out[#out + 1] = e.rec end end
+    return out
+  end
+  T.eq(#changes(), 0, "no change yet; a stale run's samples count for nothing")
+  tuneSamples(M, game, id, 1, {knob = "evade_margin", outcome = "clean"}, "knob_sample")
+  local ch = changes()
+  T.eq(#ch, 1, "the n_up-th clean evade moved the margin")
+  T.eq(ch[1].name, "evade_margin", "which")
+  T.eq(ch[1].new, 0.55, "one step bolder (smaller)")
+  local logged = 0
+  for _, e in ipairs(events(game, "knob_sample")) do if e.rec.run_id == id then logged = logged + 1 end end
+  T.eq(logged, P.n_up, "the run's knob samples are logged")
+  M.toggle()
+  T.ok(stepUntil(game, function(g) return geState(g) == "manual" end, 60), "released; " .. trail(game))
+  startOwn(game)
+  local starts = sentCmds(game, "start")
+  local t1 = tuneLiteral(starts[#starts].code)
+  T.eq(t1.evade_margin, P.default, "a shadow knob is applied at its default")
+  T.eq(t1.tuned.evade_margin, 0.55, "its tuned value is sent for the logs")
+end)
+
 T.test("self-tune (c): a bad tune option is dropped by the car, never an error", function()
   local V = require("env").newEnv().require("fearless/tune")
   local out = V.sanitize({stand_wait_s = 0 / 0, standoff_s = 100, meet_free_gap = "x", tuned = 5})

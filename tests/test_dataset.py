@@ -15,6 +15,7 @@ from brain.acceptance.overtakes import analyse, clean_counts
 from brain.dataset.__main__ import main
 from brain.dataset import hand
 from brain.dataset.build import assign_split, build, report
+from brain.dataset.reader import read_log
 from brain.dataset.schema import FEATURES, ROW_KEYS
 from tests.test_overtakes import synthetic
 
@@ -88,7 +89,7 @@ class DatasetTest(unittest.TestCase):
                                     dec("p3", 1, "wait", {})])
         self.assertEqual([row["explore"] for row in rows], [passing, meeting, False, None])
         self.assertEqual([row["pm"] for row in rows], ["try", None, None, None])
-        self.assertEqual(manifest["builder_version"], 16)
+        self.assertEqual(manifest["builder_version"], 17)
         self.assertEqual([row["t"] for row in rows], [11.0, 11.0, 11.0, 11.0])
         self.assertEqual({row["mod"] for row in rows}, {"0.4.13"})
 
@@ -242,6 +243,17 @@ class DatasetTest(unittest.TestCase):
                              sample("m1", gap_min=0.1, holds=True)])
         self.assertEqual(rows[0]["needless"], "fits")
 
+    def test_crash_knobs_kept_per_run_without_changing_the_rows(self) -> None:
+        knobs = {"event": "crash_knobs", "run_id": "r1", "ge_t": 2.0, "why": "start", "min_gap": 4, "stand_wait_s": 3.0}
+        base = [header(), profile(), dec("p1", 1, "start", {"v": 1.0}), dec_out("p1")]
+        with tempfile.TemporaryDirectory() as d:
+            raw = read_log(write(d, base[:2] + [knobs] + base[2:]))
+            rows_with, _ = build([write(d, base[:2] + [knobs] + base[2:], name="a.jsonl")])
+            rows_without, _ = build([write(d, base, name="a2.jsonl")])
+        self.assertEqual(raw.knobs, {"r1": knobs})
+        self.assertEqual(len(rows_with), len(rows_without))
+        self.assertEqual([r["x"] if "x" in r else r for r in rows_with], [r["x"] if "x" in r else r for r in rows_without])
+
     def test_bad_json_and_truncated_tail_counted(self) -> None:
         rows, man = self.rows([header(), "{not json", dec("p1", 1, "start", {"v": 1.0}),
                                '{"event": "dec_out", "run_id": "r1", "did": "p1", "res": "do'], tail="")
@@ -287,7 +299,7 @@ class DatasetTest(unittest.TestCase):
         enc = {"event": "enc", "run_id": "r1", "t0": 400, "t1": 420, "arm": "rule", "mid": None, "opt": None,
                "end": "gone", "behind": 0, "starts": 0, "aborts": 0, "crash": False, "near": True}
         opt = {"side": "left", "src": "champ"}
-        champ = dict(enc, arm="champ", mid="model", opt=opt, end="passed", starts=1, behind=10)
+        champ = dict(enc, arm="champ", mid="model", opt=opt, end="passed", starts=1, behind=10, onc_min=0.8, ttc_min="bad")
         invalid = [dict(enc, run_id={}), dict(enc, t1=399), dict(enc, starts=True), dict(enc, aborts=1.5),
                    dict(enc, opt=[]), dict(enc, opt={"p": float("nan")}), dict(enc, arm="other"),
                    dict(enc, crash=1), dict(enc, end="other"), dict(enc, behind=-1), dict(enc, mid=1)]
@@ -304,7 +316,7 @@ class DatasetTest(unittest.TestCase):
             man = json.loads((out / "manifest.json").read_text())
 
         self.assertEqual((man["enc_rows"], man["enc_rejected"]), (4, len(invalid) + 1))
-        keys = "enc_id session file mod run_id car t0 t1 arm mid opt end behind starts aborts crash near".split()
+        keys = "enc_id session file mod run_id car t0 t1 arm mid opt end behind starts aborts crash near gap_min ttc_min a_min onc_min".split()
         self.assertEqual([list(r) for r in rows], [keys] * 4)
         self.assertEqual([(r["session"], r["run_id"], r["t0"]) for r in rows], [
             ("20261207_170111", "r1", 400), ("20261207_170111", "r1", 412),
@@ -313,6 +325,8 @@ class DatasetTest(unittest.TestCase):
         self.assertEqual(len({r["enc_id"] for r in rows}), 4)
         self.assertEqual((rows[0]["car"], rows[0]["mod"], rows[0]["file"]), (CAR, "0.4.13", early.name))
         self.assertEqual((rows[2]["car"], rows[2]["mid"], rows[2]["opt"]), ("other", "model", opt))
+        # q137c: the encounter surrogates pass through (a non-number becomes None, an absent one stays None)
+        self.assertEqual((rows[2]["onc_min"], rows[2]["ttc_min"], rows[2]["a_min"]), (0.8, None, None))
 
     def test_encounter_fault_window_uses_ge_time_from_ge_t_and_ts(self) -> None:
         # t0 / t1 are the vehicle clock; the 20261207_170111 window 375..399 is GE time
@@ -555,6 +569,30 @@ class DatasetTest(unittest.TestCase):
                                recover(60.0, "give_up")])
         self.assertEqual([r["did"] for r in rows], ["p1", "p2", "p5"])
         self.assertEqual(man["rejects"]["data_recover_window"], 3)
+
+    def test_a_stall_the_recovery_ended_leaves_out_its_approach(self) -> None:
+        # owner 13.12.: a steep bridge stops the car (retries at one place, then a teleport there): everything from
+        # STALL_BEFORE_S (20 s) before the first retry (at 60) to AFTER_S after the teleport (40..82) is left out
+        # (decision times are 10 + seq: "approach" at 45 out, "early" at 35 and "later" at 90 kept); a retry the
+        # car drove on from (at 200, no end) and a far teleport (the stall at 300, the teleport 500 m away) leave out nothing extra
+        at = {"x": 100.0, "y": 50.0, "damage": 0}
+        rows, man = self.rows([header(), profile(),
+                               dec("early", 25, "start", {"v": 1.0}), dec("approach", 35, "start", {"v": 1.0}),
+                               dec("later", 80, "start", {"v": 1.0}), dec("driven_on", 175, "start", {"v": 1.0}),
+                               dec("far", 270, "start", {"v": 1.0}),
+                               recover(60.0, "retry", why="obstacle", **at), recover(66.0, "retry", why="obstacle", **at),
+                               recover(72.0, "teleport", why="obstacle", **at), recover(72.0, "repair", why="obstacle", **at),
+                               recover(200.0, "retry", **at),
+                               recover(300.0, "retry", **at), recover(310.0, "teleport", x=600.0, y=50.0, damage=0)])
+        self.assertEqual([r["did"] for r in rows], ["early", "later", "driven_on", "far"])
+        self.assertEqual(man["rejects"]["data_recover_window"], 1)
+
+    def test_a_stall_the_owner_cancelled_is_left_out_too(self) -> None:
+        at = {"x": 100.0, "y": 50.0, "damage": 0}
+        rows, _ = self.rows([header(), profile(), dec("approach", 35, "start", {"v": 1.0}),
+                             dec("after", 80, "start", {"v": 1.0}),
+                             recover(60.0, "retry", why="obstacle", **at), recover(66.0, "cancel", why="owner")])
+        self.assertEqual([r["did"] for r in rows], ["after"])
 
     def test_a_data_recover_without_a_time_is_rejected_not_fatal(self) -> None:
         rows, man = self.rows([header(), profile(), dec("p1", 1, "start", {"v": 1.0}),

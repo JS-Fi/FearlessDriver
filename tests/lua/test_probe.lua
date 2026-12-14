@@ -787,6 +787,62 @@ T.test("probe: crawl still rejects drops, missing ground and walls in the survey
   T.eq(bodyProbe(nil, true, true, true).reason, "blocked", "the static scan still checks the outer survey")
 end)
 
+-- (q134c) The over mode: the crawl passes over a low static obstacle.
+local function overGround(over)
+  local line = {{x = 0, y = 0, z = 0, sl = 1.1, sr = 1.1, bl = 1.03, br = 1.01},
+    {x = 12, y = 0, z = 0, sl = 1.2, sr = 1.2, bl = 1.11, br = 1.13}}
+  return PR.newGround(line, HALF, {rng = fixed(0.5), swept = 0, kerb = true, crawl = true, scanSwept = true,
+    over = over})
+end
+
+local function overProbe(world, over)
+  local gp = overGround(over)
+  local cast = R.caster(world)
+  for _ = 1, 100 do
+    if gp.state ~= "probing" then break end
+    PR.stepGround(gp, cast, 120)
+  end
+  T.eq(gp.state, "done")
+  return PR.groundResult(gp), gp
+end
+
+T.test("probe: the over mode passes a 0.45 m box, refuses taller, narrow, and ditches (q134c)", function()
+  local function withBox(l0, l1, x0, x1, top)
+    local world = R.newWorld()
+    boxLat(world, l0, l1, x0, x1, 0, top)
+    return world
+  end
+  local res = overProbe(R.newWorld(), 0.5)
+  T.eq(res.ok, true, "flat ground")
+  T.eq(res.top, 0, "no top on flat ground")
+  res = overProbe(withBox(-4, 4, 5, 6.5, 0.45), 0.5)
+  T.eq(res.ok, true, "a full-width 0.45 m box passes: " .. tostring(res.reason))
+  T.near(res.top, 0.45, 1e-6, "the measured top")
+  res = overProbe(withBox(-0.6, 0.6, 5, 6.5, 0.45), 0.5)
+  T.eq(res.ok, true, "a partial-width 0.45 m box passes: " .. tostring(res.reason))
+  T.near(res.top, 0.45, 1e-6, "the measured top")
+  res = overProbe(withBox(-4, 4, 5, 6.5, 0.7), 0.5)
+  T.eq(res.ok, false, "a 0.7 m box is refused")
+  T.ok(res.reason == "height" or res.reason == "step" or res.reason == "blocked", "reason " .. tostring(res.reason))
+  T.near(res.top, 0.7, 1e-6, "the top is reported on a refusal too")
+  -- a 0.65 m post 0.2 m wide between the downward rays (lines <= 0.5 m apart, samples every 0.5 m)
+  -- (the gap between two body lines at the sample x = 5)
+  local at5 = overGround(0.5).pts[11]
+  local mid = (at5.offs[at5.firstBody + 1] + at5.offs[at5.firstBody + 2]) / 2
+  res = overProbe(withBox(mid - 0.1, mid + 0.1, 4.9, 5.1, 0.65), 0.5)
+  T.eq(res.ok, false, "a narrow 0.65 m post is refused")
+  T.ok(res.reason == "kerb" or res.reason == "blocked", "post reason " .. tostring(res.reason))
+  local ditch = R.newWorld({ground = function(x) return x >= 5 and x <= 6.5 and -0.5 or 0 end})
+  res = overProbe(ditch, 0.5)
+  T.eq(res.ok, false, "a 0.5 m ditch is refused")
+  -- the same box without opts.over is still refused
+  res = overProbe(withBox(-4, 4, 5, 6.5, 0.45), nil)
+  T.eq(res.ok, false, "a 0.45 m box without over is refused")
+  T.eq(res.top, nil, "no top without over")
+  res = overProbe(withBox(-4, 4, 5, 6.5, 0.45), 0)
+  T.eq(res.ok, false, "over = 0 is no over mode")
+end)
+
 -- fearless_vobstacle wiring --------------------------------------------------
 
 local function vec3(x, y, z) return {x = x, y = y, z = z} end

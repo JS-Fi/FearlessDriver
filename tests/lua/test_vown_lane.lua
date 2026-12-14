@@ -267,27 +267,25 @@ T.test("vown lane: oncoming curvature limit and aim blends survive a path refres
   veh.jumpCheck(lane, nextLane, c, "window")
   T.eq(st.aimBlend, limit, "window refresh keeps the original limit and deadline")
 
+  -- (q165) the other non-urgent kinds (here a stopped car 4.6 s away) get the same curvature limit
   enter(4.6, "stopped")
-  T.eq(st.aimBlend, nil, "the aim blend for other switches is off by default")
-  T.eq(st.maneuver.row.blend_t, 0, "an unblended switch logs zero")
-  -- (the blend itself, kept behind VEH.AIM_BLEND_OTHER until it is measured for passes)
+  local stopped = T.ok(st.aimBlend and st.aimBlend.curvatureLimit == "lane_entry" and st.aimBlend,
+    "a stopped-car lane entry with time limits its curvature as well")
+  T.near(stopped.T, 3, 1e-9, "stopped entry uses the fixed deadline")
+  T.near(stopped.lat, veh.LANE_ENTRY_LAT, 1e-9, "level 100 keeps the nominal lateral acceleration")
+  T.near(st.maneuver.row.blend_t, stopped.T, 1e-9, "planned duration is logged")
+  -- the positional aim blend stays off (VEH.AIM_BLEND_OTHER); only a 0.5 - 1 m line jump reaches it
   veh.AIM_BLEND_OTHER = true
-  enter(4.6, "stopped")
+  st.path, st.drivenLine, st.lineNow, st.aimBlend = lane, "lane", "full", nil
+  veh.jumpCheck(lane, line(2.7), c, "window")
   local blend = st.aimBlend
-  T.ok(blend, "lane entry starts a blend when there is time")
-  T.near(blend.T, 1.21, 1e-9, "blend duration with 4.6 s to meet")
-  T.near(st.maneuver.row.blend_t, blend.T, 1e-9, "planned duration is logged")
-  T.near(veh.blendAim({x = 70, y = 2}, blend).y, 0, 1e-9, "starts at the old aim")
-  st.t = st.t + blend.T / 2
-  T.near(veh.blendAim({x = 72, y = 2}, blend).y, 1, 1e-9, "half the offset remains after half the time")
-
-  st.path, st.drivenLine = lane, "lane"
-  veh.jumpCheck(lane, nextLane, c, "window")
-  T.near(st.aimBlend.T, 1.5, 1e-9, "a switch without a target uses the maximum")
-  T.near(veh.blendAim({x = 72, y = 3}, st.aimBlend).y, 1, 1e-9, "replacement starts from the blended aim")
-  st.t = st.t + st.aimBlend.T
-  T.near(veh.blendAim({x = 75, y = 3}, st.aimBlend).y, 3, 1e-9, "ends at the new aim")
+  T.ok(blend and not blend.curvatureLimit, "a small line jump starts the positional blend when the flag is on")
+  T.near(blend.T, 1.5, 1e-9, "a switch without a target uses the maximum")
+  T.near(veh.blendAim({x = 72, y = 2.7}, blend).y, 2, 1e-9, "starts at the old aim")
+  st.t = st.t + blend.T
+  T.near(veh.blendAim({x = 75, y = 2.7}, blend).y, 2.7, 1e-9, "ends at the new aim")
   veh.AIM_BLEND_OTHER = false
+  st.lineNow, st.aimBlend = "lane", nil
 
   enter(1)
   T.eq(st.aimBlend, nil, "one second to meet is too short to blend")
@@ -302,6 +300,221 @@ T.test("vown lane: oncoming curvature limit and aim blends survive a path refres
   st.ev = {cur = {}}
   enter(4.6)
   T.eq(st.aimBlend, nil, "evasion probes also use the immediate path")
+end)
+
+-- (q165) Every non-urgent lane change is curvature-limited, scaled by the driving level; urgent ones stay quick.
+T.test("vown lane: non-urgent lane changes limit curvature at every speed and scale with the level", function()
+  local P = require("fearless/path")
+  local LV = require("fearless/level")
+  local game = newGame({segments = {{len = 1000}}, car = {speed = 25}})
+  startOwn(game)
+  local st, veh = vown(game).debugState(), vown(game).debugVeh()
+  local c = {send = function() end}
+  local function line(y) return P.build({{x = 0, y = y, z = 0}, {x = 800, y = y, z = 0}}) end
+  local function try(v, h, kind, why, ttc, urgent, level)
+    FC.place(game.car, 50, 0, 0, v)
+    st.level = level or 100
+    local full, lane = line(0), line(h)
+    st.path, st.hint, st.aimBlend, st.ev = full, nil, nil, nil
+    st.drivenLine, st.lineNow = "full", "lane"
+    st.laneMeet = {id = 601, class = why, gap = (v + 15) * ttc}
+    st.traffic = {tracks = {[601] = {speed = 15, cosPsi = -1}}}
+    veh.jumpCheck(full, lane, c, "lane_rebuild", kind, kind == "pass_out" and 601 or nil,
+      kind == "pass_out" and (v + 15) * ttc or nil, urgent)
+    return st.aimBlend
+  end
+  for _, v in ipairs({12, 30, 45}) do
+    for _, h in ipairs({2, 3.5}) do
+      for _, why in ipairs({"lead", "sight_gate", "stopped", "crossing"}) do
+        local b = try(v, h, nil, why, 6)
+        T.ok(b and b.curvatureLimit == "lane_entry", why .. " entry limited at " .. v .. " m/s, " .. h .. " m")
+        T.ok(b and b.lat <= 2.45 + 1e-9, "|k| v^2 cap <= 2.45")
+      end
+      local b = try(v, h, "pass_out", "pass_start", 6)
+      T.ok(b and b.curvatureLimit == "pass_out", "pass out limited at " .. v .. " m/s, " .. h .. " m")
+    end
+  end
+  -- the level scales the cap: 30 % vs 150 %
+  local lo, hi = try(30, 3.5, nil, "lead", 6, nil, 30), nil
+  T.near(lo.lat, 2.45 * 0.70, 1e-9, "level 30 asks 70 % of the lateral acceleration")
+  hi = try(30, 3.5, nil, "lead", 6, nil, 150)
+  T.near(hi.lat, 2.45 * 1.15, 1e-9, "level 150 asks 115 %")
+  T.near(LV.of(70).laneShare, 0.85, 1e-9, "level 70 share")
+  T.near(LV.of(100).laneShare, 1, 1e-9, "level 100 share")
+  T.ok(LV.of(130).laneShare > 1 and LV.of(130).laneShare < 1.15, "linear between 100 and 150")
+  -- urgent and close ones stay quick
+  T.eq(try(30, 3.5, nil, "lead", 2), nil, "a lead 2 s from contact keeps the immediate entry")
+  T.eq(try(30, 3.5, nil, "lead", 3.2), nil, "a lead under 3.5 s keeps the immediate entry")
+  T.ok(try(30, 3.5, nil, "lead", 3.6), "a lead beyond 3.5 s is limited")
+  T.eq(try(30, 3.5, nil, "oncoming", 2), nil, "an oncoming car within 3 s keeps the immediate entry")
+  T.eq(try(30, 3.5, nil, "stopped", 6, true), nil, "an urgent entry is immediate")
+  T.eq(try(30, 3.5, "evade", "obstacle", 6), nil, "an evasion is immediate")
+  T.eq(try(30, 3.5, "pass_out", "pass_start", 2), nil, "a pass out with contact within 3 s is immediate")
+  st.level = 100
+end)
+
+-- (q165b C) The curvature request's change per frame is limited inside a curvature-limit blend only.
+T.test("vown lane: the steering request's jerk is limited in a curvature-limit blend (q165b)", function()
+  local P = require("fearless/path")
+  local game = newGame({segments = {{len = 1000}}, car = {speed = 25}})
+  startOwn(game)
+  local st, veh = vown(game).debugState(), vown(game).debugVeh()
+  local c = {send = function() end}
+  local function line(y) return P.build({{x = 0, y = y, z = 0}, {x = 800, y = y, z = 0}}) end
+  local J = veh.LANE_ENTRY_JERK
+  T.near(J, 12, 1e-9, "12 m/s^3 at level 100")
+  -- the step: 0 -> 0.02 1/m at 12 m/s and 0.06 s frames moves J * dt / v^2 = 0.005 per frame
+  local v, dt, prev, target = 12, 0.06, 0, 0.02
+  local per = J * dt / (v * v)
+  local frames = 0
+  while prev < target - 1e-12 and frames < 20 do
+    local nxt = veh.kCmdJerkLimit(target, prev, J, v, dt)
+    T.ok(nxt - prev <= per + 1e-12, "a frame moves at most J dt / v^2")
+    T.ok(nxt > prev, "and keeps moving to the target")
+    prev, frames = nxt, frames + 1
+  end
+  T.near(prev, target, 1e-12, "the target is reached")
+  T.eq(frames, 4, "over 0.02 / 0.005 frames")
+  T.near(veh.kCmdJerkLimit(-0.3, 0.06, J, v, dt), 0.06 - per, 1e-12, "a step the other way is limited too")
+  T.near(veh.kCmdJerkLimit(0.003, 0, J, v, dt), 0.003, 1e-12, "a request inside the step passes as it is")
+  T.near(veh.kCmdJerkLimit(0.5, nil, J, v, dt), 0.5, 1e-12, "no previous request, no limit")
+  T.near(veh.kCmdJerkLimit(0.5, 0, J, 0.5, dt), 0.5, 1e-12, "no limit at a crawl")
+  T.near(veh.kCmdJerkLimit(0.5, 0, J, v, 0), 0.5, 1e-12, "no limit without a frame time")
+  T.near(veh.kCmdJerkLimit(0.5, 0, J, v, 0 / 0), 0.5, 1e-12, "no limit with a non-finite frame time")
+  -- the blend carries the level's share of the jerk like the lateral acceleration
+  FC.place(game.car, 50, 0, 0, 30)
+  local function jerkAt(level, kind, why)
+    st.level = level
+    st.path, st.hint, st.aimBlend, st.ev = line(0), nil, nil, nil
+    st.drivenLine, st.lineNow = "full", "lane"
+    st.laneMeet = {id = 601, class = why or "sight_gate", gap = 45 * 6}
+    st.traffic = {tracks = {[601] = {speed = 15, cosPsi = -1}}}
+    veh.jumpCheck(st.path, line(3.5), c, "lane_rebuild", kind, kind == "pass_out" and 601 or nil,
+      kind == "pass_out" and 45 * 6 or nil)
+    return st.aimBlend and st.aimBlend.jerk
+  end
+  T.near(jerkAt(100), 12, 1e-9, "level 100 asks the nominal jerk")
+  T.near(jerkAt(30), 12 * 0.70, 1e-9, "level 30 asks 70 %")
+  T.near(jerkAt(150), 12 * 1.15, 1e-9, "level 150 asks 115 %")
+  -- a pass's own moves and a lead entry (pass preparation) are not jerk-limited: they cost the tight passes margin
+  local out = (function() jerkAt(100, "pass_out", "pass_start") return st.aimBlend end)()
+  T.ok(out and out.curvatureLimit == "pass_out" and out.jerk == nil, "pass out keeps the curvature limit, no jerk limit")
+  T.eq(jerkAt(100, nil, "lead"), nil, "a lead entry has no jerk limit")
+  st.level = 100
+  st.aimBlend = nil
+end)
+
+-- (q165b E) A lane line that just began is held against a flip to the full road.
+T.test("vown lane: a fresh lane line is held for LANE_FULL_HOLD against the full road (q165b)", function()
+  local game = newGame({segments = {{len = 1000}}, car = {speed = 25}})
+  startOwn(game)
+  local st, veh = vown(game).debugState(), vown(game).debugVeh()
+  local saved = {}
+  for _, key in ipairs({"laneMode", "laneModeT", "pass", "passPlan", "passWant", "man", "ev", "win", "laneL", "lineGate",
+    "t"}) do saved[key] = st[key] end
+  local fns = {"lanePickStep", "meetStep", "swerveStep", "laneCapsStep", "twoWayStep", "soloSharpTurn", "fullLineGate"}
+  local fsaved, lm = {}, veh.LM.step
+  for _, name in ipairs(fns) do fsaved[name] = veh[name] end
+  local ok, err = pcall(function()
+    local want, solo = "lane", false
+    veh.LM.step = function() return want, nil, nil, nil end
+    for _, name in ipairs(fns) do veh[name] = function() end end
+    veh.soloSharpTurn = function() return solo end
+    veh.fullLineGate = function() return nil end
+    st.win, st.man, st.ev, st.pass, st.passPlan, st.passWant, st.lineGate = nil, nil, nil, nil, nil, nil, nil
+    st.laneL, st.laneMode, st.laneModeT = nil, "full", nil
+    local c = {send = function() end}
+    local k = {u = 20, speed = 20}
+    local pr = {s = 10, i = 1}
+    local function step(t, mode, soloTurn)
+      st.t, want, solo = t, mode, soloTurn or false
+      veh.laneStep(c, k, pr)
+      return st.laneMode
+    end
+    local t0 = st.t + 1
+    T.eq(step(t0, "lane"), "lane", "the lane line begins")
+    T.near(st.laneModeT, t0, 1e-9, "its time is kept")
+    T.eq(step(t0 + 0.6, "full"), "lane", "the full road 0.6 s later is held")
+    T.near(st.laneModeT, t0, 1e-9, "a held request does not restart the time")
+    T.eq(step(t0 + 2.9, "full"), "lane", "still held just before the limit")
+    T.eq(step(t0 + 3.1, "full"), "full", "the full road after 3.1 s goes through")
+    -- a sharp solo turn needs the full road at once
+    T.eq(step(t0 + 10, "lane"), "lane", "the lane again")
+    T.eq(step(t0 + 10.6, "full", true), "full", "a solo sharp turn is not held")
+    -- the safety direction is immediate
+    st.laneMode = "full"
+    T.eq(step(t0 + 20, "lane"), "lane", "full -> lane is immediate")
+    -- a pass or its plan, an evasion: never held
+    st.pass = {id = "pass:601"}
+    T.eq(step(t0 + 20.5, "full"), "full", "an active pass is not held")
+    st.pass, st.laneMode, st.laneModeT = nil, "lane", t0 + 30
+    st.passWant = {id = 601}
+    T.eq(step(t0 + 30.5, "full"), "full", "a pass being started is not held")
+    st.passWant, st.laneMode, st.laneModeT = nil, "lane", t0 + 40
+    st.ev = {rec = {}}
+    veh.evLaneBack = function() return true end
+    T.eq(step(t0 + 40.5, "full"), "full", "an evasion is not held")
+  end)
+  veh.LM.step = lm
+  for _, name in ipairs(fns) do veh[name] = fsaved[name] end
+  veh.evLaneBack = nil
+  for key, val in pairs(saved) do st[key] = val end
+  if not ok then error(err, 0) end
+end)
+
+-- (q165b F) A stopped car far ahead at a high closing speed (657.3: 205 m, 45 m/s, ttc 4.5 s) already gets the blend.
+T.test("vown lane: a stopped lead far ahead gets the curvature limit (q165b)", function()
+  local game = newGame({segments = {{len = 1000}}, car = {speed = 25}})
+  startOwn(game)
+  local veh = vown(game).debugVeh()
+  T.eq(veh.laneLimitOk("lane_entry", "stopped", 4.5, false, false, 3), true, "lane entry for a stopped car, ttc 4.5")
+  T.eq(veh.laneLimitOk("lane_entry", "stopped", 4.5, false, true, 3), false, "an urgent one stays quick")
+end)
+
+-- (q165 review) An aborted pass's way back is urgent: passEnd's setDrive gets urgent = true, so VEH.laneLimitOk
+-- gives no curvature limit timed on the passed car. A "back" at the planned end keeps the limit.
+T.test("vown lane: a pass abort's way back gets no curvature limit, a planned back does (q165 review)", function()
+  local P = require("fearless/path")
+  local game = newGame({segments = {{len = 1000}}, car = {speed = 25}})
+  startOwn(game)
+  FC.place(game.car, 50, 0, 0, 25)
+  local st, veh = vown(game).debugState(), vown(game).debugVeh()
+  T.eq(veh.laneLimitOk(nil, "ground", 6, false, true, 3), false, "an urgent change gets no limit")
+  T.eq(veh.laneLimitOk(nil, "ground", 6, false, false, 3), true, "the same one non-urgent does")
+  local function line(y) return P.build({{x = 0, y = y, z = 0}, {x = 800, y = y, z = 0}}) end
+  local keys = {"pass", "passCaps", "reserve", "pending", "win", "winEnd", "path", "hint", "aimBlend", "drivenLine",
+    "lineNow", "traffic", "laneMeet", "ev", "passBack", "man"}
+  local saved = {}
+  for _, key in ipairs(keys) do saved[key] = st[key] end
+  local leadStep = veh.leadStep
+  veh.leadStep = function() end
+  local ok, err = pcall(function()
+    local c = {send = function() end}
+    local k = {rx = game.car.x, ry = game.car.y, z = 0, u = 25, vx = 0, vy = 25, fx = 0, fy = 1, speed = 25}
+    local function end_(phase, why)
+      st.pass = {id = "pass:601", plan = {id = 601, ids = {601}}, t0 = st.t, crossed = true}
+      st.reserve, st.aimBlend, st.ev = nil, nil, st.ev or {}
+      st.path, st.hint, st.drivenLine, st.lineNow = line(2), nil, "lane", "lane"
+      -- a meeting car 6 s away: a non-urgent change would take the full limit
+      st.traffic = {tracks = {[601] = {speed = 15, cosPsi = -1}}, clock = 0, okT = 0}
+      st.laneMeet = {id = 601, class = "lead", gap = 240}
+      st.pending = {pts = {{x = 0, y = 0, z = 0, hw = 3.5}, {x = 400, y = 0, z = 0, hw = 3.5},
+        {x = 800, y = 0, z = 0, hw = 3.5}}}
+      veh.passEnd(c, k, phase, why, {})
+      return st.aimBlend
+    end
+    local b = end_("abort", "ground")
+    T.ok(not (b and b.curvatureLimit), "an abort's return gets no curvature limit: "
+      .. tostring(b and b.curvatureLimit))
+    T.eq(st.pass, nil, "the pass ended")
+    T.ok(st.win and st.path == st.win, "the way back is the driving path")
+    -- contrast: the same state with a planned "back" (the way back behind the lead) keeps the limit
+    b = end_("back", "back")
+    T.ok(b and b.curvatureLimit == "pass_back", "a planned back is limited: " .. tostring(b and b.curvatureLimit))
+  end)
+  veh.leadStep = leadStep
+  for _, key in ipairs(keys) do st[key] = saved[key] end
+  if not ok then error(err, 0) end
 end)
 
 -- A long straight, the own car at 25 m/s, an oncoming car at 15 m/s in
@@ -3143,8 +3356,9 @@ T.test("vown lane hold controls: the 739 car drifting towards us at 1 m/s, or it
   T.ok(dr.meets[761] ~= nil, "drifting: met it: " .. trail(dr.game))
   T.ok(dr.vLo and base.vLo and dr.vLo < base.vLo - 1, string.format("drifting: slower (%.2f vs %.2f m/s)",
     dr.vLo or -1, base.vLo or -1))
-  -- over the divider: near side 0.17 m into the own half
-  local ov = holdRun({id = 762, offset = 0.8, wid = 1.94, speed = 11.6})
+  -- over the divider: near side 0.45 m into the own half (q142: a steady car up to GD.LANE_TOL = 0.3 m over keeps
+  -- its lane's envelope, the 0.17 m of the log's wide car included)
+  local ov = holdRun({id = 762, offset = 0.52, wid = 1.94, speed = 11.6})
   holdReport(ov, 762, "control over the divider")
   T.eq(ov.hit, nil, "over: no contact")
   T.ok(ov.meets[762] ~= nil, "over: met it: " .. trail(ov.game))
@@ -3841,7 +4055,9 @@ T.test("vown lane corner 5: an oncoming car reaching the junction with the own c
   -- (from standing at the mouth the open arc's tangent point, ~11 m before
   -- J, lies behind the car: its line joins the arc sharper than the full
   -- mode's, 1.12 vs 0.69 m; the closed lane line's 2.95 m without the wait)
-  T.ok(c.out <= rf.c.out + 0.5, string.format("the body within the full mode's tracking + 0.5: %.2f vs %.2f m",
+  -- (q160 fades the rear-axle slip angle out of the steering below 6 m/s; the launch from standing at the
+  -- mouth now tracks 1.20 m instead of 1.12 m off the line, so the margin is 0.6 m, was 0.5 m)
+  T.ok(c.out <= rf.c.out + 0.6, string.format("the body within the full mode's tracking + 0.6: %.2f vs %.2f m",
     c.out, rf.c.out))
   T.ok(r.ended and msg(r.game, "parked", "arrived"), "arrived: " .. trail(r.game))
 end)

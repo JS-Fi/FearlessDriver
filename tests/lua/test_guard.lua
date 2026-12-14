@@ -536,7 +536,8 @@ T.test("guard followGap (q117): one time gap sizes the stop and the comfort gap 
   near(GD.followGap(20, 0.5), 10, 1e-9, "0.5 s")
   near(GD.followGap(6, 0.5), 5, 1e-9, "at least FOLLOW_MIN")
   near(GD.followGap(20, 0.1), 6, 1e-9, "clamped")
-  near(GD.followGap(20, 9), 24, 1e-9, "clamped")
+  near(GD.followGap(20, 9), 40, 1e-9, "clamped (FOLLOW_T_MAX 2.0 s: the calm side asks up to 1.8 s)")
+  near(GD.followGap(20, 1.8), 36, 1e-9, "the 30 % level's headway")
   local T1 = traffic({car(1, 1.75, 80, 0, 20)})
   local function at(accel, followT)
     T1.tracks[1].accel = accel
@@ -660,6 +661,138 @@ T.test("guard: an oncoming car drifting towards us at 1 m/s 0.4 m off -> the gua
   -- vx 1 towards the own side (+x): not holding its lane
   local r = meetCheck(0.4, 1, STYLE)
   T.ok(r.tc ~= nil, "drifting: a conflict " .. tostring(r.tc) .. " " .. tostring(r.action))
+end)
+
+-- (q142) A wide oncoming car (2.28 x 5.41 m) in its own lane of a 7 m road: its body lies 0.2 m over the divider
+-- (near side x 0.14) and keeps 0.46 m to the own body (near side x 0.6 on the line at WIDE_X), the log case of the 0.4.29 drive (own d
+-- 1.2, car d -1.3, 69 brakes). Its near side over the divider took it out of holdsLane, so the guard swept
+-- the full box (0.2 + 0.15 t, 0.55 m at the meeting) over a 0.46 m gap. A settled, measured, moving, not
+-- drifting track keeps the narrow envelope (GD.LANE_TOL); the line's own prediction (the meeting point on the
+-- predicted line, the lane entry's measured offset) stays the judge of every real overlap.
+local WIDE_X = 1.55 -- the own line (body x 0.6 .. 2.5): a 0.46 m gap puts the car's near side at x 0.14, over the divider
+local function lineAt(f)
+  local nodes = {}
+  for y = -100, 600, 5 do nodes[#nodes + 1] = {x = f(y), y = y, z = 0, hw = 3.5} end
+  return P.build(nodes, {smoothIter = 0, smoothZIter = 0})
+end
+local WIDE_PATH = lineAt(function() return WIDE_X end)
+local function wideCheck(o)
+  local S = TR.new(STYLE)
+  local list = {car(9, WIDE_X - 0.95 - (o.gap or 0.46) - 1.14, o.y or 60, o.vx or 0, -(o.v or 11.6),
+    {wid = 2.28, len = 5.41, hx = 0, hy = -1})}
+  -- (the calm run: GD.LANE_CALM_S of fixes at 0.1 s, o.frames overrides the count)
+  -- (o.gapLo..o.gapHi: the frames i (0.1 i s before the last) not observed; o.unseen: the check that long after
+  -- the last observation)
+  for i = (o.frames or math.ceil(GD.LANE_CALM_S / 0.1) + 1) - 1, 0, -1 do
+    if not (o.gapLo and i >= o.gapLo and i <= o.gapHi) then
+      TR.track(S, priorFrame(list, 0.1 * i), -0.1 * i)
+      TR.project(S, CENTRE, {x = WIDE_X, y = 1.3, z = 0, halfLen = 2.3})
+    end
+  end
+  if o.unseen then S.clock = S.clock + o.unseen end
+  TR.classify(S)
+  T.eq(S.tracks[9].class, "oncoming", "class")
+  if o.dimsKnown == false then S.tracks[9].dimsKnown = false end
+  local path = o.path or WIDE_PATH
+  local prof = SP.profile(path, {aLat = SP.const(8), aBrake = SP.const(STOP_A), aAccel = SP.const(3),
+    vMax = 15, v0 = 15, sStart = S0})
+  local ego = {path = path, prof = prof, s = S0, v = 15, dims = DIMS, stopA = STOP_A}
+  if o.entryD then ego.oncomingOffset = function() return o.entryD end end
+  local tol = GD.LANE_TOL
+  if o.oldEnvelope then GD.LANE_TOL = 0 end
+  local r = GD.check(S, ego, STYLE)
+  GD.LANE_TOL = tol
+  return r
+end
+
+T.test("guard (q142): a wide oncoming car in its lane 0.46 m off the own body, 0.14 m over the divider -> no "
+  .. "conflict; the old envelope conflicted", function()
+  local r = wideCheck({})
+  T.eq(r.tc, nil, "no conflict")
+  T.eq(r.action, "none", "action")
+  local old = wideCheck({oldEnvelope = true})
+  T.ok(old.tc ~= nil, "without LANE_TOL the full box conflicted: " .. tostring(old.tc))
+  T.eq(wideCheck({y = 30}).tc, nil, "30 m: no conflict either")
+end)
+
+T.test("guard (q142): unknown dimensions or a car drifting at 0.45 m/s towards the own side keep the full "
+  .. "envelope (a conflict)", function()
+  local unk = wideCheck({dimsKnown = false})
+  T.ok(unk.tc ~= nil, "unknown dims: a conflict " .. tostring(unk.tc))
+  local drift = wideCheck({vx = 0.45})
+  T.ok(drift.tc ~= nil, "drifting 0.45 m/s: a conflict " .. tostring(drift.tc))
+  local away = wideCheck({vx = -0.45})
+  T.eq(away.tc, nil, "drifting away: none")
+  -- a fast car (over LANE_TOL_MAX_V): the full envelope
+  local fast = wideCheck({v = GD.LANE_TOL_MAX_V + 3})
+  T.ok(fast.tc ~= nil, "a fast car: a conflict " .. tostring(fast.tc))
+  -- a car that has been calm for under LANE_CALM_S (it has just stopped drifting): the full envelope
+  local fresh = wideCheck({frames = math.floor(GD.LANE_CALM_S / 0.1) - 3})
+  T.ok(fresh.tc ~= nil, "calm for under LANE_CALM_S: a conflict " .. tostring(fresh.tc))
+end)
+
+-- (Codex re-review of q142, 3) the line closer to the centre only AFTER the car's current place: the bodies keep
+-- 0.46 m there and the line itself brings them closer at the meeting
+T.test("guard (q142): the own line closer to the centre at the meeting point -> a conflict, brake at 30 m and "
+  .. "60 m", function()
+  local function f(y) return WIDE_X - 0.65 * math.max(0, math.min(1, (50 - y) / 10)) end
+  local path = lineAt(f)
+  -- the start-time body gap: 0.46 m at the car's current place (the own body 2.5 wide at x 0.6 .. 2.5 less 1.9)
+  local own = {x = f(60), y = 60, yaw = math.pi / 2, hl = 2.3, hw = 0.95}
+  local car = {x = WIDE_X - 0.95 - 0.46 - 1.14, y = 60, yaw = math.pi / 2, hl = 2.7, hw = 1.14}
+  T.ok(not TR.overlap(own, car, 0.4), "the start gap is over 0.4 m")
+  T.ok(TR.overlap(own, car, 0.5), "and under 0.5 m")
+  T.ok(wideCheck({path = path}).tc ~= nil, "a conflict at the meeting point")
+  T.eq(wideCheck({path = path, y = 30}).action, "brake", "brake at 30 m")
+  T.eq(wideCheck({path = path}).action, "brake", "brake at 60 m")
+end)
+
+-- (Codex re-review of q142, 1) a gap in the observations restarts the calm run: the tolerance needs a fresh
+-- LANE_CALM_S of observations, and a track not observed within the fresh time (its real age) has none
+T.test("guard (q142): an observation gap or an unseen track -> the full envelope until a fresh calm run", function()
+  local base = wideCheck({})
+  T.eq(base.tc, nil, "the steady car: no conflict")
+  -- seen 3.1 s, unseen 0.8 s (frames 39..30 missing), seen again 3 s: the calm run restarted at the gap's end
+  local gap = wideCheck({frames = 40, gapLo = 1, gapHi = 8})
+  T.ok(gap.tc ~= nil, "re-seen after a 0.9 s gap: a conflict " .. tostring(gap.tc))
+  local gapLong = wideCheck({frames = 70, gapLo = 31, gapHi = 38})
+  T.eq(gapLong.tc, nil, "3 s of calm after the gap: no conflict")
+  local gapShort = wideCheck({frames = 60, gapLo = 21, gapHi = 28})
+  T.ok(gapShort.tc ~= nil, "2 s of calm after the gap: a conflict " .. tostring(gapShort.tc))
+  -- a gap of one missed round keeps the run
+  T.eq(wideCheck({frames = 40, gapLo = 5, gapHi = 5}).tc, nil, "one missed round: no conflict")
+  -- the check 0.7 s after the last observation (the age clamp stays at the fresh limit)
+  local unseen = wideCheck({unseen = 0.7})
+  T.ok(unseen.tc ~= nil, "unseen 0.7 s: a conflict " .. tostring(unseen.tc))
+  T.ok(wideCheck({unseen = 0.7, y = 45}).action ~= "none", "unseen 0.7 s at 45 m: braking")
+end)
+
+-- (Codex re-review of q142, 2) a car that starts to drift towards the own line gets the full envelope at once,
+-- and the tolerance needs a body gap of LANE_TOL_GAP in the guard's own prediction
+T.test("guard (q142): a drift of 0.10 m/s, or a predicted body gap of 0.25 m -> the full envelope at once", function()
+  local steady = wideCheck({vx = 0.05})
+  T.eq(steady.tc, nil, "0.05 m/s: no conflict")
+  local drift = wideCheck({vx = 0.12})
+  local full = wideCheck({vx = 0.12, oldEnvelope = true})
+  T.ok(drift.tc ~= nil, "0.12 m/s: a conflict " .. tostring(drift.tc))
+  T.eq(drift.action, full.action, "the same action as the full margin: " .. tostring(full.action))
+  -- the own line 0.21 m closer to the centre: bodies 0.25 m apart
+  local near = lineAt(function() return WIDE_X - 0.21 end)
+  local r = wideCheck({path = near})
+  T.ok(r.tc ~= nil, "0.25 m body gap: a conflict " .. tostring(r.tc))
+  T.eq(r.action, wideCheck({path = near, oldEnvelope = true}).action, "the full margin's action")
+  local g = GD.LANE_TOL_GAP
+  GD.LANE_TOL_GAP = 0
+  local open = wideCheck({path = near})
+  GD.LANE_TOL_GAP = g
+  T.eq(open.tc, nil, "(without LANE_TOL_GAP the narrow envelope passed it)")
+end)
+
+T.test("guard (q142): the own car 1.4 m off its line towards the centre in a lane entry -> brake at 30 m "
+  .. "(the measured offset; test_vown_swerve checks production's offset at 30 and 60 m)", function()
+  local r = wideCheck({entryD = -1.4, y = 30})
+  T.eq(r.action, "brake", "brake: " .. tostring(r.tc))
+  T.ok(wideCheck({entryD = -1.4}).tc ~= nil, "a conflict at 60 m")
 end)
 
 -- A respawned oncoming car (0.4.4 P2, the 28.11. play test's 31191): behind
@@ -1580,4 +1713,34 @@ T.test("guard slotV: a front car braking into the slot -> the closed loop never 
   T.ok(GD.slotV(40, 30, 20, slot, 2.6) < GD.slotV(40, 30, 20, slot), "braking: a lower target")
   -- a front car braking at least as hard as the slot's a: the own stop behind its stopping point
   T.ok(GD.slotV(40, 30, 20, slot, 6) >= 20, "at least its speed while the stops fit")
+end)
+
+-- (q167, Codex 0.4.37) A slow car (2 m/s) in the oncoming lane turning off to the left, away from the own lane: its
+-- heading past LEAD_DEG makes it "crossing", slow enough for isLead (q158), and its rear corner pokes into the
+-- corridor. Moving out and clear before the own front gets there it is no lead; moving in, or with the own front
+-- about to reach it, it stays one.
+T.test("guard: leadStop drops a slow crossing car turning away out of the corridor, keeps one moving in (q167)", function()
+  local s3 = math.sqrt(3)
+  local function turner(y, vx)
+    -- centre at x = -0.8 (its centre outside the corridor), heading 60 degrees off the road's axis, 2 m/s
+    return traffic({car(1, -0.8, y, vx, -1, {hx = -s3 / 2, hy = -0.5})})
+  end
+  local S = turner(40, -s3)
+  T.eq(S.tracks[1].class, "crossing", "class")
+  T.eq(S.tracks[1].onRoad, true, "on the road")
+  local _, id = GD.leadStop(S, PATH, {s = S0, v = 20, dims = DIMS}, STYLE)
+  T.eq(id, nil, "turning away, 40 m ahead at 20 m/s: no lead")
+  S = turner(40, s3)
+  _, id = GD.leadStop(S, PATH, {s = S0, v = 20, dims = DIMS}, STYLE)
+  T.eq(id, 1, "moving into the corridor: a lead")
+  S = turner(8, -s3)
+  _, id = GD.leadStop(S, PATH, {s = S0, v = 20, dims = DIMS}, STYLE)
+  T.eq(id, 1, "turning away but the own front arrives first: a lead")
+  -- (Codex q167 review) held as the lead before (a car ahead turning off across the road): the hold keeps it no more
+  S = turner(40, -s3)
+  _, id = GD.leadStop(S, PATH, {s = S0, v = 20, dims = DIMS}, STYLE, nil, {[1] = true})
+  T.eq(id, nil, "held, turning away: no lead")
+  S = turner(40, s3)
+  _, id = GD.leadStop(S, PATH, {s = S0, v = 20, dims = DIMS}, STYLE, nil, {[1] = true})
+  T.eq(id, 1, "held, moving in: a lead")
 end)

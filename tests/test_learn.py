@@ -16,7 +16,7 @@ from brain.dataset.schema import FEATURES, PASS_ABILITIES
 from brain.learn.__main__ import main
 from brain.learn.features import RAW_NAMES, Scaling, derive, raw_input
 from brain.learn.model import CHECK_INPUTS, HEADS, NONPOSITIVE, Head, Model, Verdict, fit_head, prediction
-from brain.learn.report import compare_versions, drive_blockers, readiness, report
+from brain.learn.report import calibration, compare_versions, drive_blockers, readiness, report
 from brain.learn.train import MIN_V2, Training, episode_weights, filter_rows, labels, session_folds, train, version
 
 GOLDEN = Path(__file__).with_name("lua") / "fixtures" / "passnet_golden.lua"
@@ -173,6 +173,43 @@ class TrainingTests(unittest.TestCase):
         # without a level (an old log) the chain is one, as before
         old = [wait("p1", 10, "back", 17), wait("p2", 18, "abort", 21), wait("p3", 22, "done", 33)]
         self.assertEqual(waits(*old, row(did="p3", t=27, t_out=33, tgt="lead")), [17, 9, 5])
+
+    def test_calibration_of_perfectly_calibrated_input_has_no_error(self):
+        # 10 rows per bin at the bin's centre, with exactly that share positive
+        centres = (0.1, 0.3, 0.5, 0.7, 0.9)
+        p = [c for c in centres for _ in range(10)]
+        y = [1.0 if i < round(c * 10) else 0.0 for c in centres for i in range(10)]
+        result = calibration(p, y)
+        self.assertAlmostEqual(result.ece, 0, places=12)
+        self.assertEqual([b.n for b in result.bins], [10] * 5)
+        for b, c in zip(result.bins, centres):
+            self.assertAlmostEqual(b.mean_p, c)
+            self.assertAlmostEqual(b.rate, c)
+        self.assertAlmostEqual(result.brier, sum((a - b) ** 2 for a, b in zip(p, y)) / len(y))
+
+    def test_calibration_of_a_skewed_input_gives_the_expected_error(self):
+        # always predicting 0.9 and 0.1 while the outcomes are the opposite: error 0.9 in both occupied bins
+        p, y = [0.9] * 4 + [0.1] * 4, [0.0] * 4 + [1.0] * 4
+        result = calibration(p, y)
+        self.assertAlmostEqual(result.ece, 0.9)
+        self.assertAlmostEqual(result.brier, 0.81)
+        self.assertEqual([b.n for b in result.bins], [4, 0, 0, 0, 4])
+        self.assertIsNone(result.bins[2].mean_p)
+        self.assertIsNone(result.bins[2].rate)
+        self.assertAlmostEqual(result.bins[4].rate, 0.0)
+
+    def test_calibration_weights_and_edges(self):
+        # a probability of exactly 1 falls in the last bin; 0.2 in the second
+        result = calibration([1.0, 0.2], [1.0, 0.0])
+        self.assertEqual([b.n for b in result.bins], [0, 1, 0, 0, 1])
+        # weights: the first row counts three times as much as the second, both in one bin
+        weighted = calibration([0.5, 0.5], [1.0, 0.0], [3.0, 1.0])
+        self.assertAlmostEqual(weighted.bins[2].rate, 0.75)
+        self.assertAlmostEqual(weighted.ece, 0.25)
+        self.assertAlmostEqual(weighted.brier, 0.25)
+        empty = calibration([], [])
+        self.assertIsNone(empty.brier)
+        self.assertIsNone(empty.ece)
 
     def test_episode_weight_and_const_fallback(self):
         first, second = ("a", "r", "p"), ("b", "r", "p")

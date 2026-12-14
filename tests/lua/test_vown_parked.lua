@@ -235,7 +235,16 @@ end)
 
 T.test("vown parked: cars parked on both sides at the same place, no room -> stops before, TRAFFIC_WAIT, "
   .. "never parks in 30 s, no contact", function()
-  local r = run({segments = {{len = 600}}, speed = 20, maxS = 45,
+  -- (q164d) A wall off the road on both sides (x beyond +-3.7, the road edge is +-3.5): with the smoother braking level 0
+  -- legally pulled onto the shoulder right of 731 (x up to 4.9, flat ground: q164c round 2 L) and passed; the wall is the
+  -- real obstruction there that keeps "no room" true on both shoulders.
+  local world = R.newWorld()
+  for _, sgn in ipairs({1, -1}) do
+    R.addBox(world, {min = {x = sgn > 0 and 3.7 or -9, y = 120, z = -1}, max = {x = sgn > 0 and 9 or -3.7, y = 280, z = 3}})
+  end
+  -- (q164d) maxS 45 -> 50: the smoother braking (q164c) stands the car ~2.5 s later (TRAFFIC_WAIT at ~17.5 s, main ~15 s);
+  -- the assertion stays "waited > 30 s", the run is just long enough to measure it.
+  local r = run({segments = {{len = 600}}, speed = 20, maxS = 50, world = world,
     cars = function(_, line) return {parkedCar(731, line, 200, 2.0), parkedCar(732, line, 200, -2.0)} end,
     onFrame = function(g, st, rr)
       if st and st.trafficWait and not rr.tWait then rr.tWait = g.t end
@@ -375,7 +384,10 @@ local function crestStand(oncoming)
   return run({segments = {{len = 500}}, speed = 0, maxS = 40, world = R.newWorld({ground = ground}),
     cars = function(_, line, back, L)
       local cars = {parkedCar(771, line, 45, 2.0)}
-      if oncoming then cars[#cars + 1] = {id = 772, path = back, s0 = L - 420, speed = 14} end
+      -- (q164d) 772 drives in its own lane (offset 1.75, its lane centre as the other oncoming cars here), not on
+      -- the divider: the own car waits at its right edge x~1.9 and the old offset-0 car swept past it with a
+      -- 0.01 m (main) / -0.03 m (q164d) gap, a timing-shifted few cm only; now 1.85 m in both.
+      if oncoming then cars[#cars + 1] = {id = 772, path = back, s0 = L - 420, speed = 14, offset = 1.75} end
       return cars
     end})
 end

@@ -382,3 +382,38 @@ T.test("tune sanitize: known names inside their ranges, the rest dropped", funct
   T.deepEq(TU.sanitize("garbage"), {tuned = {}}, "a non-table")
   T.deepEq(TU.sanitize({stand_wait_s = "3", standoff_s = true}), {tuned = {}}, "non-numbers dropped")
 end)
+
+-- (q137b) the shadow crash knobs ----------------------------------------------------
+
+T.test("tune classify knob_sample: each knob and outcome row of docs/briefs/q137b_shadow_learn.md", function()
+  only(cls("knob_sample", {knob = "evade_margin", outcome = "contact"}), "stair", "evade_margin", "contact", "evade contact")
+  only(cls("knob_sample", {knob = "evade_margin", outcome = "clean"}), "stair", "evade_margin", "bolder_ok", "evade clean")
+  only(cls("knob_sample", {knob = "squeeze_gap", outcome = "contact"}), "stair", "squeeze_gap", "contact", "squeeze contact")
+  only(cls("knob_sample", {knob = "squeeze_gap", outcome = "clean"}), "stair", "squeeze_gap", "bolder_ok", "squeeze clean")
+  only(cls("knob_sample", {knob = "lead_confirm_s", outcome = "contact"}), "stair", "lead_confirm_s", "contact", "lead contact")
+  only(cls("knob_sample", {knob = "lead_confirm_s", outcome = "phantom"}), "stair", "lead_confirm_s", "worse", "lead phantom")
+  T.eq(#cls("knob_sample", {knob = "lead_confirm_s", outcome = "clean"}), 0, "clean is no lead outcome")
+  T.eq(#cls("knob_sample", {knob = "evade_margin", outcome = "phantom"}), 0, "phantom is no evade outcome")
+  T.eq(#cls("knob_sample", {knob = "bogus", outcome = "contact"}), 0, "unknown knob")
+  T.eq(#cls("knob_sample", {knob = "evade_margin", outcome = "bogus"}), 0, "unknown outcome")
+  T.eq(#cls("knob_sample", {}), 0, "empty")
+  T.eq(#cls("knob_sample", nil), 0, "nil")
+end)
+
+T.test("tune: the three crash knobs are shadow stairs, tuned but applied at their default", function()
+  local want = {evade_margin = {0.6, -1}, squeeze_gap = {0.25, -1}, lead_confirm_s = {0.3, 1}}
+  for name, w in pairs(want) do
+    local P = TU.PARAMS[name]
+    T.ok(P.kind == "stair" and P.shadow == true and P.default == w[1] and P.bold == w[2], name .. " registry")
+    local st = TU.new()
+    local moved = nil
+    for _ = 1, P.n_up do moved = TU.stair(st, name, "*", "bolder_ok") or moved end
+    T.ok(moved and moved.new ~= P.default, name .. " the tuned value moves bolder")
+    T.ok((moved.new - P.default) * P.bold > 0, name .. " in the bold direction")
+    T.eq(TU.value(st, name), moved.new, name .. " tuned")
+    T.eq(TU.applied(st, name), P.default, name .. " applied stays the default")
+    TU.veto(st, name, "*", "contact")
+    T.ok(TU.value(st, name) * P.bold < moved.new * P.bold, name .. " a contact moves it cautious")
+    T.eq(TU.applied(st, name), P.default, name .. " still applied at the default")
+  end
+end)

@@ -422,6 +422,40 @@ T.test("vown cross: 0.4.12 re-review 5: an old generation's yield -> no release 
     saved[1], saved[2], saved[3], saved[4], saved[5], saved[6], saved[7], saved[8]
 end)
 
+-- (q157) crossStep hands cross.plan the clock (a slow car's yield holds through its zone's loss);
+-- (q157 review) a new driving path moves the crossing stops (st.crossStop and the kept yields) onto it.
+T.test("vown cross q157: crossStep passes the clock, crossRemap moves the crossing stops to a new path", function()
+  local r = run({speed = 10, maxS = 1, cars = function() return {} end})
+  local V, st = vown(r.game).debugVeh(), vown(r.game).debugState()
+  T.ok(st ~= nil and st.prof ~= nil and st.dims ~= nil, "the driver's state with a profile")
+  if not (st and st.prof and st.dims) then return end
+  local saved = {st.traffic, st.crossPrev, st.crossSeen, st.crossStop, st.limName}
+  local plan, gotT = V.CR.plan, nil
+  V.CR.plan = function(_, ego, style, prev, opts)
+    gotT = opts and opts.t
+    return plan({tracks = {}}, ego, style, prev, opts)
+  end
+  st.limName, st.traffic, st.crossPrev = nil, {tracks = {}}, {}
+  local okCall, err = pcall(V.crossStep, {send = function() end}, {u = 10, speed = 10}, {s = 5})
+  V.CR.plan = plan
+  T.ok(okCall, "crossStep ran: " .. tostring(err))
+  T.eq(gotT, st.t, "the clock passed")
+  local P = r.game.venv.require("fearless/path")
+  local function line(y0)
+    local nodes = {}
+    for y = y0, 300, 5 do nodes[#nodes + 1] = {x = 0, y = y, z = 0, hw = 3.5} end
+    return P.build(nodes, {smoothIter = 0, smoothZIter = 0})
+  end
+  local old, new = line(0), line(-100)
+  st.crossStop = {stopS = 150, id = 9}
+  st.crossPrev = {[9] = {action = "yield", stopS = 150}, [8] = {action = "go", why = "release"}}
+  V.crossRemap(old, new)
+  T.ok(abs(st.crossStop.stopS - 250) < 0.5, "the binding stop moved: " .. tostring(st.crossStop.stopS))
+  T.ok(abs(st.crossPrev[9].stopS - 250) < 0.5, "the kept yield's stop moved: " .. tostring(st.crossPrev[9].stopS))
+  T.eq(st.crossPrev[8].stopS, nil, "a release has no stop")
+  st.traffic, st.crossPrev, st.crossSeen, st.crossStop, st.limName = saved[1], saved[2], saved[3], saved[4], saved[5]
+end)
+
 -- (q134 review) A crossing car that stopped on the own half, yawed, is class "stopped" and fearless/parked's
 -- "same" blocker since q134: while the crossing plan yields to it, it is the crossing wait's, and the
 -- evader's accept turns a line round it down.

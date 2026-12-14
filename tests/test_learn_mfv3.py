@@ -294,16 +294,16 @@ class LuaFixtureTests(unittest.TestCase):
 
 
 class SwitchTests(unittest.TestCase):
-    def rows(self, flips, k08, k06, **extra):
+    def rows(self, flips, high, low, **extra):
         rows = [draw("side", None, i, **extra) for i in range(flips)]
-        rows += [draw("k", 0.8, i, **extra) for i in range(k08)]
-        rows += [draw("k", 0.6, i, **extra) for i in range(k06)]
+        rows += [draw("k", 0.8, i, **extra) for i in range(high)]
+        rows += [draw("k", 0.4, i, **extra) for i in range(low)]
         return rows
 
     def test_40_encounters_for_each_value_switch_to_mfv_3_and_39_do_not(self):
         self.assertEqual(MIN_OPT, 40)
         enough = self.rows(40, 40, 40)
-        self.assertEqual(opening_counts(enough), {"k 0.8": 40, "k 0.6": 40, "side flip": 40})
+        self.assertEqual(opening_counts(enough), {"k high": 40, "k low": 40, "side flip": 40})
         result = train(enough)
         self.assertEqual((result.model.mfv, result.openings["side flip"]), (3, 40))
         for short in ((39, 40, 40), (40, 39, 40), (40, 40, 39)):
@@ -320,29 +320,53 @@ class SwitchTests(unittest.TestCase):
         self.assertEqual(sum(opening_counts(rows).values()), 120)
         short = self.rows(39, 40, 40)
         noise = [draw("side", None, 99, void=True), draw("side", None, 98, src="champ"),
-                 draw("k", 0.7, 97), draw("k", 0.8, 96, src="rule"), dict(draw("side", None, 95), source="hand_pass")]
+                 draw("k", None, 97), draw("k", 0.8, 96, src="rule"), dict(draw("side", None, 95), source="hand_pass")]
         self.assertEqual(opening_counts(short + noise)["side flip"], 39)
-        self.assertEqual(opening_counts(short + noise)["k 0.8"], 40)
+        self.assertEqual(opening_counts(short + noise)["k high"], 40)
         self.assertNotEqual(train(short + noise).model.mfv, 3)
 
+    def test_a_void_row_with_a_reason_is_skipped_and_a_redrawn_k_row_counts(self):
+        # (q153) the side flip's void rows carry voidWhy next to void: still skipped; a flip infeasible in its first
+        # round is drawn again as the k knob, its later rows count as k high / k low
+        reasons = ("redraw", "no_far", "no_near", "lanes", "lost")
+        void = [draw("side", None, 200 + i, void=True, voidWhy=why) for i, why in enumerate(reasons)]
+        void += [draw("k", 0.8, 210, void=True, voidWhy="redraw")]
+        self.assertEqual(opening_counts(void), {"k high": 0, "k low": 0, "side flip": 0})
+        redrawn = [draw("k", 0.8, 220), draw("k", 0.6, 221)]
+        self.assertEqual(opening_counts(void + redrawn), {"k high": 1, "k low": 1, "side flip": 0})
+
+    def test_k_draws_of_every_level_count_by_bin(self):
+        # (q148) the level system draws k from {kMax - 0.05, kMin + 0.10}: 0.8 / 0.6 at 110 %, 0.77 / 0.55 at 120 %,
+        # 0.65 / 0.40 at 150 %. The upper slot (>= 0.625) is "k high", the lower slot "k low", at every level.
+        for k, name in ((0.77, "k high"), (0.8, "k high"), (0.65, "k high"), (0.73, "k high"), (0.40, "k low"),
+                        (0.50, "k low"), (0.55, "k low"), (0.6, "k low")):
+            with self.subTest(k=k):
+                counts = opening_counts([draw("k", k, 1)])
+                expected = {"k high": 0, "k low": 0, "side flip": 0}
+                if name:
+                    expected[name] = 1
+                self.assertEqual(counts, expected)
+        rows = [draw("k", k, i) for i, k in enumerate((0.77, 0.55, 0.65, 0.40, 0.8, 0.6))]
+        self.assertEqual(opening_counts(rows), {"k high": 3, "k low": 3, "side flip": 0})
+
     def test_k_counts_only_on_the_k_knobs_far_rows(self):
-        # (q131 D review G5) a lanes / side / tail row that carries a k along is no k 0.8 / 0.6 encounter
+        # (q131 D review G5) a lanes / side / tail row that carries a k along is no k high / low encounter
         rows = self.rows(40, 40, 40)
         stray = [draw("side", 0.8, 80), draw("tail", 0.6, 81), draw("k", 0.8, 82, side="lanes"),
                  draw("k", 0.6, 83, side="near"), draw("lanes", 0.8, 84)]
         stray[4]["opt"]["side"] = "lanes"
         counts = opening_counts(self.rows(0, 39, 39) + stray)
-        self.assertEqual(counts["k 0.8"], 39)
-        self.assertEqual(counts["k 0.6"], 39)
+        self.assertEqual(counts["k high"], 39)
+        self.assertEqual(counts["k low"], 39)
         self.assertEqual(counts["side flip"], 1)  # only the side row (it is a flip draw)
         self.assertNotEqual(train(self.rows(40, 39, 39) + stray).model.mfv, 3)
-        self.assertEqual(opening_counts(rows), {"k 0.8": 40, "k 0.6": 40, "side flip": 40})
+        self.assertEqual(opening_counts(rows), {"k high": 40, "k low": 40, "side flip": 40})
 
     def test_the_report_says_which_version_and_the_counts(self):
         result = train(self.rows(39, 40, 40))
         text = switch_line(result)
-        self.assertIn("k 0.8 40", text)
-        self.assertIn("k 0.6 40", text)
+        self.assertIn("k high 40", text)
+        self.assertIn("k low 40", text)
         self.assertIn("side flip 39", text)
         self.assertIn(f"trained as mfv {result.model.mfv}", text)
 

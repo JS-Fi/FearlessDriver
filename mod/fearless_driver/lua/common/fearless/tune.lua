@@ -66,6 +66,21 @@ M.PARAMS = {
     default = 0.6, min = 0.2, max = 1.2,  -- learnable (L2b); the range is a safety bound
     q = 0.5, target = 0.8, gain = 0.2, max_step = 0.05, -- learnable (L2b)
     window = 30, hold = 10},
+  -- The crash knobs of docs/briefs/q137b_shadow_learn.md, tuned in shadow (logged, never applied: the car does
+  -- not read them through VEH.tuned yet). EV.MARGIN: the clearance the evade plans past an obstacle (m); a
+  -- smaller margin is bolder.
+  evade_margin = {v = 1, kind = "stair", shadow = true, bold = -1,
+    default = 0.6, min = 0.35, max = 0.9,  -- learnable (q137b); the range is a safety bound
+    up = 0.05, down = 0.15, n_up = 5, hold = 5}, -- learnable (q137b)
+  -- style.squeezeGap: the side gap (m) a squeeze past a blocker keeps; smaller is bolder.
+  squeeze_gap = {v = 1, kind = "stair", shadow = true, bold = -1,
+    default = 0.25, min = 0.15, max = 0.5,  -- learnable (q137b); the range is a safety bound
+    up = 0.02, down = 0.06, n_up = 5, hold = 5}, -- learnable (q137b)
+  -- GD.LEAD_CONFIRM_S: how long a young respawned car is watched before it counts as a lead (s); a longer
+  -- confirmation is bolder (fewer phantom brakes, a later brake for a real lead).
+  lead_confirm_s = {v = 1, kind = "stair", shadow = true, bold = 1,
+    default = 0.3, min = 0.1, max = 0.6,  -- learnable (q137b); the range is a safety bound
+    up = 0.05, down = 0.1, n_up = 3, hold = 5}, -- learnable (q137b)
 }
 
 -- Sorted names, for deterministic iteration.
@@ -240,7 +255,7 @@ end
 -- Classifying the car's samples ------------------------------------------------
 
 -- The tuning outcomes of one sample event of the own AI's run (the car's
--- `meet_sample` / `stand_sample`, key "*"): a list of {kind, name, arg} for
+-- `meet_sample` / `stand_sample` / `knob_sample`, key "*"): a list of {kind, name, arg} for
 -- fearless_tunestore.record (kind "stair" / "track" / "veto"), in order. A
 -- sample without the fields the rule reads (an older car) gives {}. Shared by
 -- GE and tools/tune_replay.lua; docs/self-tune-plan.md 9.
@@ -258,6 +273,10 @@ end
 --       contact_dmg true                              meet_free_gap: veto
 --       outcome passed, gap_min a number              meet_free_gap: track gap_min
 --     (a sample another limit bound does nothing for meet_free_gap)
+--   knob_sample (q137b; knob + outcome, the shadow crash knobs):
+--     evade_margin / squeeze_gap: contact -> contact, clean -> bolder_ok
+--     lead_confirm_s: contact -> contact, phantom -> worse
+--     (an unknown knob or outcome gives nothing)
 -- A stand_sample's abort came after the car had started round the queue (cens_why
 -- passed, or the lead moved off and the close reason is not one of the waiting's own:
 -- VEH.standStep closes a wait the queue ended with queue_moving / wait_released /
@@ -295,6 +314,17 @@ function M.classify(event, rec)
         out[#out + 1] = {kind = "track", name = "meet_free_gap", arg = rec.gap_min}
       end
     end
+  elseif event == "knob_sample" then
+    -- (q137b) the car's shadow knobs: contact is a veto, a clean evade says the bolder margin would have done,
+    -- a phantom lead says the cautious (short) confirmation cost a brake. Anything else is no evidence.
+    local knob, oc = rec.knob, rec.outcome
+    local arg
+    if knob == "evade_margin" or knob == "squeeze_gap" then
+      arg = (oc == "contact" and "contact") or (oc == "clean" and "bolder_ok") or nil
+    elseif knob == "lead_confirm_s" then
+      arg = (oc == "contact" and "contact") or (oc == "phantom" and "worse") or nil
+    end
+    if arg then out[#out + 1] = {kind = "stair", name = knob, arg = arg} end
   end
   return out
 end

@@ -1194,3 +1194,65 @@ do
     T.ok(gain and gain.trkD and gain.trkD > 0 and gain.trkV and gain.trkMin and gain.trkMinD, "track facts")
   end)
 end
+
+T.test("q132: a lost return at motorway speed clears the oncoming lane above the lead's speed", function()
+  local H = require("ge_drive")
+  local FT = require("fake_traffic")
+  local FC = require("fake_car")
+  local game = H.newGame({segments = {{len = 3000}}, car = {speed = 50, x = 1.75}, setup = function(g)
+    for i = 1, #g.names - 1 do
+      local a, b = g.names[i], g.names[i + 1]
+      local edge = {drivability = 1, oneWay = false, lanes = "-+", inNode = a, outNode = b}
+      g.mapNodes[a].links[b], g.mapNodes[b].links[a] = edge, edge
+    end
+  end})
+  local line, back = {}, {}
+  for i, name in ipairs(game.names) do
+    local p = game.mapNodes[name].pos
+    line[i] = {p.x, p.y, p.z}
+    back[#game.names + 1 - i] = line[i]
+  end
+  local F = FT.install(game, {
+    {id = 801, path = line, s0 = 150, speed = 25, offset = 1.75, len = 4.5, wid = 1.9},
+    {id = 802, path = line, s0 = 169.5, speed = 39, offset = 1.75, len = 4.5, wid = 1.9},
+    {id = 901, path = back, s0 = 3000 - 795, speed = 23, offset = 1.75, len = 4.5, wid = 1.9},
+  })
+  H.startOwn(game)
+  local from = #game.events + 1
+  local change, minOut, metInLane, hit = nil, huge, nil, nil
+  for _ = 1, 900 do
+    H.step(game)
+    local car = game.car
+    local own = {x = car.x - 0.14 * cos(car.th), y = car.y - 0.14 * math.sin(car.th),
+      yaw = car.th, hl = 2.3, hw = DIMS.halfWidth}
+    local boxes = FT.boxes(F)
+    local ps = H.vown(game).debugState().pass
+    local leadDist = boxes[801].y - own.y
+    if not change and ps and ps.crossed and leadDist < 78 then
+      change = {v = FC.speed(car), lead = leadDist, front = ps.plan.gap and ps.plan.gap.front}
+      -- Close the planned exit with an earlier meeting and a 15 m bumper gap in the queue.
+      FT.respawn(F, 901, 3000 - (own.y + 450))
+      FT.respawn(F, 802, boxes[801].y + 19.5)
+    end
+    hit = hit or FT.touching(F, own)[1]
+    if change then
+      local inLane = own.x > abs(cos(own.yaw)) * own.hl + abs(math.sin(own.yaw)) * own.hw
+      if not inLane then minOut = math.min(minOut, FC.speed(car)) end
+      if boxes[901].y <= own.y then
+        metInLane = inLane
+        break
+      end
+    end
+  end
+  local returned
+  for _, e in ipairs(H.events(game, "pass", from)) do
+    local p = e.rec
+    if p.id == 801 and p.phase == "back" then returned = returned or p end
+  end
+  T.ok(change and change.front == 802 and change.v >= 48 and change.lead > 4.6,
+    "the planned gap was cut off at motorway speed while still behind the lead")
+  T.ok(returned and returned.v >= 25, "the pass returned before falling below the lead's speed")
+  T.ok(minOut >= 25 and minOut < huge, "speed while in the oncoming lane: " .. minOut)
+  T.eq(metInLane, true, "in the own lane when the oncoming car passed")
+  T.eq(hit, nil, "no contact")
+end)

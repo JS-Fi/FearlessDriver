@@ -41,7 +41,7 @@ python step `python3 -m brain.learn.auto` may not exist yet: call it through `${
    data/pc/logs and data/learn/pc_current.lua if present, prints the decision.
 4. tools/sync_mod.sh: rsync gets `--exclude /lua/common/fearless/passnet_weights.lua` (root-anchored, so --delete also
    leaves it); afterwards, if the PC has no such file, seed it from the repo copy (pc_put). Same edit for
-   /private/tmp/claude-501/s/981224159526/scratchpad/sync21.sh if it exists (outside the repo; keep a copy as sync21.sh.bak).
+   <scratch>/sync21.sh if it exists (outside the repo; keep a copy as sync21.sh.bak).
 5. tests/test_learn_tools.py (unittest, subprocess): fake PC folder with a passnet.lua copied from the repo and a weights
    file; fake auto command (a small python script in the test's temp dir) for learn_after_drive. Cases: deploy success
    (only passnet_weights.lua changes in the fake PC tree, other files byte-identical), hash mismatch refused (exit 3),

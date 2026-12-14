@@ -58,6 +58,18 @@ local function prep(veh, c, id, v)
   veh.passLog(c, {phase = "prep", id = id}, nil, {id = id, mode = "oncoming", ids = {id}, vL = 12, dPass = 50, tPass = 2}, v or 20)
 end
 
+T.test("encounter log: q132b a later plan of the same lead and generation keeps the encounter's arm", function()
+  local st, veh, c = fixture()
+  prep(veh, c, 42)
+  local enc = st.enc
+  T.ok(enc and enc.arm, "the first plan row drew an arm")
+  enc.arm, enc.mid = "draw", "m1"
+  prep(veh, c, 42)
+  T.eq(st.enc, enc, "the same encounter")
+  T.eq(enc.arm, "draw", "the arm of the first plan stays")
+  T.eq(enc.mid, "m1", "and its model")
+end)
+
 T.test("encounter log: an abort then a pass is one encounter with two starts and one abort", function()
   local st, veh, c, events = fixture()
   prep(veh, c, 42)
@@ -384,4 +396,74 @@ T.test("decision log: overlapping meetings rate-limit their own reasons and flus
   st.dims, st.laneMeet = {halfWidth = 1}, other
   veh.meetSampleStep(c, k)
   T.eq(events[8].fields.did, "m1", "new run restarts meeting numbering")
+end)
+
+T.test("encounter log: q155 near surrogates (min gap and time to reach behind the lead, hardest braking)", function()
+  local st, veh, c, events = fixture()
+  st.traffic.tracks[43] = {gen = 1}
+  prep(veh, c, 42)
+  -- following 42: 30 m at 25 vs 15 m/s, then braking 4 m/s^2 in 0.05 s frames down to 20 m/s, 12 m at 20 vs 16 m/s
+  local v = 25
+  veh.encSample(42, 30, v, 15)
+  for i = 1, 25 do
+    st.t, v = i * 0.05, v - 0.2
+    veh.encSample(42, 30 - i * 0.7, v, 15)
+  end
+  veh.encSample(42, 12, 20, 16)
+  st.t = 1.3
+  veh.encSample(43, 2, 20, 0) -- another lead: not sampled, and its frame breaks the derivative
+  st.t = 1.35
+  veh.encSample(42, 12, 5, 16) -- (no derivative across the other lead's frame)
+  st.t = 1.4
+  veh.encSample(42, 12, 4.5, 16) -- a 10 m/s^2 step, smoothed
+  st.t = 1.45
+  veh.encSample(42, 12, -40, 16) -- a teleport-sized step: no braking
+  st.traffic.tracks[42].vUnk = true
+  veh.encSample(42, 13, 30, 0) -- a guessed lead speed: no time to reach
+  st.traffic.tracks[42].vUnk = nil
+  st.t, st.pass = 1.5, {id = 42}
+  veh.encSample(42, 1, 20, 16) -- a started pass closes on the lead by design: not a near gap
+  st.t, st.pass = 2, nil
+  veh.passDecisionRunEnd(c)
+  local e = events.encs[1]
+  T.eq(e.gap_min, 12, "the smallest gap behind the lead")
+  T.eq(e.ttc_min, 2.5, "the smallest gap / closing speed: 12.5 m at 5 m/s, the braking's end")
+  T.ok(e.a_min <= -4 and e.a_min > -6, "the hardest braking, smoothed: " .. tostring(e.a_min))
+  T.eq(e.onc_min, nil, "no return near an oncoming car")
+end)
+
+T.test("encounter log: q155 a new track generation of the same id is not sampled into the old encounter", function()
+  local st, veh, c, events = fixture()
+  prep(veh, c, 42)
+  veh.encSample(42, 30, 20, 15)
+  st.t, st.traffic.tracks[42].gen = 1, 4
+  veh.encSample(42, 3, 20, 0)
+  veh.passDecisionLead(c, 42)
+  T.eq(events.encs[1]["end"], "gone")
+  T.eq(events.encs[1].gap_min, 30, "the new generation's 3 m is not the old encounter's")
+  T.eq(events.encs[1].ttc_min, 6)
+end)
+
+T.test("encounter log: q155 the oncoming time at a return is its smallest over the decisions", function()
+  local st, veh, c, events = fixture()
+  prep(veh, c, 42)
+  local enc = st.enc
+  enc.open = enc.open + 2
+  veh.passDecisionOutcome(c, {out = {did = "x1"}, oncT = 2.5, enc = enc})
+  veh.passDecisionOutcome(c, {out = {did = "x2"}, oncT = 1.4, enc = enc})
+  st.t = 1
+  veh.passDecisionRunEnd(c)
+  T.eq(events.encs[1].onc_min, 1.4)
+  T.eq(events.encs[1].near, false, "1.4 s is not under ENC_NEAR_T")
+end)
+
+T.test("encounter log: q155 without samples the surrogates are absent (an older summary's shape)", function()
+  local st, veh, c, events = fixture()
+  prep(veh, c, 42)
+  st.t = 1
+  veh.passDecisionRunEnd(c)
+  local e = events.encs[1]
+  T.eq(e.gap_min, nil)
+  T.eq(e.ttc_min, nil)
+  T.eq(e.a_min, nil)
 end)

@@ -122,12 +122,23 @@ class DeployTests(ToolCase):
     def test_file_the_loader_refuses_exits_6(self) -> None:
         before = snapshot(self.pc)
         bad = self.work / "bad.lua"
-        bad.write_text(self.weights.read_text().replace("format = 1", "format = 2", 1))
+        bad.write_text(self.weights.read_text().replace("format = 1", "format = 3", 1))
         r = self.run_tool(DEPLOY, str(bad))
         self.assertEqual(r.returncode, 6, r.stderr)
         self.assertIn("does not load this file", r.stderr)
-        self.assertIn("format 2", r.stderr)
+        self.assertIn("format 3", r.stderr)
         self.assertEqual(snapshot(self.pc), before)
+
+    def test_format_2_trial_file_is_deployed(self) -> None:
+        # (q145) a champion + challenger file: the check uses the loader vown uses (passnet.loadFile)
+        from brain.learn import luatable
+        champ = luatable.parse(self.weights.read_text())
+        chall = dict(champ, id="x" + str(champ.get("id", "")))
+        trial = self.work / "trial.lua"
+        trial.write_text(luatable.write({"format": 2, "champ": champ, "chall": chall}))
+        r = self.run_tool(DEPLOY, str(trial))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sha(self.weights), sha(trial))
 
     def test_expect_wins_over_a_stale_state_and_refuses_a_changed_pc_file(self) -> None:
         (self.data / "state.json").write_text('{"pc_sha256": "deadbeef"}')  # e.g. after a rollback
@@ -296,7 +307,7 @@ class LearnTests(ToolCase):
         self.log("a_20261211_100000.jsonl", age=3600)
         self.log("a_20261211_110000.jsonl", age=5)
         bad = self.work / "bad.lua"  # a format the PC's code does not load
-        bad.write_text(self.weights.read_text().replace("format = 1", "format = 2", 1))
+        bad.write_text(self.weights.read_text().replace("format = 1", "format = 3", 1))
         before = snapshot(self.pc)
         r = self.run_tool(LEARN, FAKE_AUTO_EXIT="0", FAKE_NEXT=str(bad))
         self.assertEqual(r.returncode, 10, r.stderr + r.stdout)

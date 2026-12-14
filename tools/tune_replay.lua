@@ -1,5 +1,5 @@
 -- Offline replay of the self-tuning thresholds (docs/self-tune-plan.md 9,
--- item 11): feeds the meet_sample and stand_sample events of JSONL logs
+-- item 11): feeds the meet_sample, stand_sample and knob_sample events of JSONL logs
 -- through the pure fearless/tune and prints every change and a summary.
 --   luajit tools/tune_replay.lua <log.jsonl> [<log.jsonl> ...]   (from the repo root)
 -- One tuning state runs through all the files in the order given, like a
@@ -16,7 +16,7 @@ if #arg == 0 then
   os.exit(2)
 end
 
-local MAPPING = {meet_sample = true, stand_sample = true}
+local MAPPING = {meet_sample = true, stand_sample = true, knob_sample = true}
 
 local state = TUNE.new()
 local stats = {}
@@ -74,7 +74,7 @@ end
 
 print("")
 print("== summary ==")
-for _, ev in ipairs({"meet_sample", "stand_sample"}) do
+for _, ev in ipairs({"meet_sample", "stand_sample", "knob_sample"}) do
   print(string.format("%-13s used %d, skipped %d", ev, used[ev] or 0, skipped[ev] or 0))
 end
 if undecodable > 0 then print("undecodable lines: " .. undecodable) end

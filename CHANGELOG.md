@@ -2,7 +2,75 @@
 
 Semantic versioning; newest first. Development versions are marked with their in-game test status.
 
-## 0.4.29 — 2026-12-12 (alpha, not yet tested in game)
+## 0.4.39 — 2026-12-14 (alpha, not yet tested in game)
+
+- q165b: smoother lane changes. While a lane change eases in, the change of steering per frame is limited (lateral jerk 6 m/s³ at 100 %, scaled with the driving level), measured from what the car was already doing; a freshly chosen lane line is held for a moment instead of flipping to the full-width line and back. Urgent moves (evasion, guard, close oncoming car) stay quick.
+- q156n: when an oncoming car blocks both the way on and the way back during a pass, the car leaves the oncoming lane by whichever way ends earlier (on ahead or back behind the passed car) instead of braking to a stop out there.
+- q156o: the way back behind the passed car is taken when it is out of the oncoming lane before the meeting, even at a low exit speed, and no swerve to the outer side starts while the car is returning from a pass.
+
+## 0.4.38 — 2026-12-14 (alpha, not yet tested in game)
+
+- q164c/q164d: no throttle/brake pumping behind a slow or standing car. Once the car has been freed to follow a lead it stays freed while a wanted pass is blocked, the held comfort gate applies only above 3 m/s, and there is no held comfort target when creeping or standing.
+- q164d: a pass no longer stops in the oncoming lane. When an oncoming car refuses the way on past every passed car, the car returns into its start lane (also the rear-only return when the car to go round is oncoming); the guard waits only while the way on still beats the meeting.
+- q164d: in a blind bend the car does not start a pass it would have to abort: the bold sight share is required at the moment of crossing the centre line.
+- q166: no lane change into the lane of a car that is just ahead and being closed up on.
+- q167: a slow crossing car turning out of the corridor is no stopping lead, so the car does not stop for it (also when the stop was already held).
+
+## 0.4.37 — 2026-12-13 (alpha, not yet tested in game)
+
+- q160: the steering ignores the rear axle's slip angle below 6 m/s, so the wheel no longer wobbles at crawl speed (stopping at a junction).
+- q159: a confirmed obstacle that briefly drops out of the scan keeps its stop for 2.5 s instead of the car speeding up toward it. Review fixes: a farther obstacle coming into view does not erase the nearer one's stop, and a car standing at such a stop is not parked; it drives on when the stop ends.
+- q158: a slow car drifting into the own lane counts as the lead, so the car brakes for it.
+- q162: above 100 % driving level the car corners faster (grip share up to 1.15 at 150 %, about 7 % faster); the experiment share at 110 / 130 / 150 % is 0.5 / 0.7 / 0.85.
+- q161: no pedal pumping when meeting an oncoming car on a narrow road (hysteresis on the meeting step).
+- q163: overtaking boldness scales with the driving level from 30 to 150 % (sight needed, a bold floor, the near-side strip, how long a learned model's hold lasts); the following distance is unchanged.
+- q165: every non-urgent lane change limits its curvature, and the sharpness scales with the driving level, so lane changes are smoother. Review fix: an aborted pass's way back stays immediate.
+
+## 0.4.36 — 2026-12-13 (alpha, not yet tested in game)
+
+- q155: the encounter summary logs near-miss surrogates (min gap, min time to reach the lead, hardest braking, min oncoming time).
+- q134c: escalation level 3 crawls over a low static obstacle (<= 0.5 m) at 3 m/s when nothing else frees a 30 s standstill.
+- q137b: three crash knobs (evade margin, squeeze gap, lead confirmation) learn in shadow from `knob_sample` events: logged and tuned, not applied yet.
+- q137c: the learner's encounter cost takes a continuous near-miss severity from the q155 surrogates instead of a yes/no near flag (dataset builder 17).
+- q103 calm side: below 100 % driving level the car keeps to the road pace (traffic median, 80 km/h without traffic) times the level factor, softer bends and acceleration, a longer comfort headway; braking, guard, evader and an accepted pass keep the 100 % numbers. Passes below 100 % ask for more sight (50 % 1.6x, 70 % 1.3x, 90 % 1.1x) and 30-40 % never overtake a moving car (also no group pass or lane change past one); a standing car is still gone round. Level 100 drives as before.
+- q132b: after a lost pass the car returns at once behind the passed car when the speed-match way back would be too late for the oncoming car; an encounter keeps the arm of its first plan.
+- q132c: on the way back behind a moving lead with an oncoming car near, the late slow cap no longer treats that lead as a standing car, and the return starts before braking would take the car under the lead's speed, so it leaves the oncoming lane at the lead's pace.
+
+## 0.4.35 — 2026-12-13 (alpha, not yet tested in game)
+
+- After a long wait behind a standing car, the third escalation step now lets a shoulder pass's corners go up to 1.0 m beyond the shoulder allowance (q156; the second step allows 0.4 m). In the 0.4.33 drive the car stood 60 s behind a queue on a narrow road although its corners were only 0.12 m over the second step's allowance. The ground probe still decides whether the shoulder is drivable.
+- A yield to a slow crossing car (under 3 m/s) holds for 1 s when the car briefly drops out of the predicted conflict zone (q157). Before, the yield was released for one round, and when the car came back the stop no longer fitted, so the car drove on and crashed into it (0.4.33 drive). Crossing stops also move onto a new driving path when the path is rebuilt.
+
+## 0.4.34 — 2026-12-13 (alpha, not yet tested in game)
+
+- The length of a long pass is drawn only among the lengths that fit (q151). Before, the draw picked a length blindly and fell back to 10 m silently in most cases (25 of 27); now it draws only when more than one length fits, and the row records why a draw did not happen (`void` `no_fit` / `lost`) and why the pass was not free (`freeWhy`).
+- An oncoming car far enough away keeps a pass free (q151, `passOncFar`): the car must still be short of the own car when the longer line ends, timed from the pass's own speed profile, plus 3 s. A track older than 0.3 s, with an unreliable speed or heading, or a car beside the own car counts as not far; a car fully behind is skipped. This also applies in rule driving, for bolder passes.
+
+## 0.4.33 — 2026-12-13 (alpha, not yet tested in game)
+
+- The oncoming swerve is on by default (q140 A). When an oncoming car is too close laterally, the line moves aside within the lane before the bodies meet: a steeper bound slope, the guard envelope in the free side's pad, and a speed cap only where the shift would not fit. Review fixes: the side the car moves to is checked for traffic, also while the swerve is held; the cap distance is computed per speed; the margin only grows.
+- A car whose reported speed is not matched by its position (frozen, yet reporting 10–13 m/s) is treated as standing (q143), so the corner wait no longer holds forever. Review fix: an observation gap restarts the window without dropping a stall.
+- The route is kept on a backwards reset (q146, log event `route_keep`).
+- The k gate counts draws by bin: k >= 0.625 is upper (q148).
+- A side-flip draw that cannot happen on its first round is redrawn as the k knob, and the row records why (`voidWhy`) (q153).
+- The learn report shows calibration: Brier score, reliability bins and ECE (q154). Report only; nothing in driving changes.
+- The experiment share is higher at levels above 100 % (q150): 0.4 / 0.6 / 0.7 at 110 / 130 / 150 % (was 0.25 / 0.4 / 0.6).
+
+## 0.4.32 — 2026-12-13 (alpha, not yet tested in game)
+
+- No more brake chatter for a steady wide oncoming car (q142). A wide car keeping its own lane, with its body up to 0.3 m over the centre line, made the guard sweep its full uncertainty box and brake, release and brake again (one log: 69 brakes, near-stops from 12 m/s, with 0.46 m between the bodies). Such a car now gets the narrow lane-keeping envelope when it is settled, freshly seen, moving 2–16 m/s, not braking hard, calm sideways for 3 s with no gap in the observations, not drifting towards us at all, and its predicted body keeps 0.35 m to ours. Anything else keeps the full envelope. The oncoming swerve (q140 A) is in the code but switched off (`VEH.SWERVE_ON = false`).
+- A pass of two cars can drop into the gap between them when an oncoming car appears (q141). The slot return was refused when its front was short under a reaction delay; the pass is the car's own decision, so a return refused only on the front is judged again with braking from this frame and taken if that fits, instead of staying alongside in the oncoming lane.
+
+## 0.4.31 — 2026-12-13 (alpha, not yet tested in game)
+
+- Data mode keeps the route after a backward reset (q144). Before, a reset that moved the car back picked a random destination 400–4000 m ahead, which replaced the owner's long Earth route; once that goal was reached, Earth planned again from wherever the car was, sometimes the long way round (one log: 67 km to the goal became 90 km). Now the route is left as it is when the car is still on it, and only the original goal is set again when the reset dropped the route. A random destination remains the last resort. A log event `route_keep` (kept / goal / fallback) records each case.
+
+## 0.4.30 — 2026-12-13 (alpha, not yet tested in game)
+
+- The standstill escalation (0.4.29) now keeps its clock while the car stands (q140). In the first 0.4.29 drive the clock restarted whenever the overtake planner and the parked-car check handed the standing car between them, or the check briefly looked at a car further ahead. So the first step came after about 22 s instead of 10, and the second step was lost again. The clock now belongs to the own car: it ends when the own car moves, when the car it waits behind moves or drives off, or on a recovery.
+- A `crash_knobs` log event at the start of each run records the main crash-related settings (gaps, delays, margins, waits) for the later learning of those settings (q137). Logging only, no change in driving.
+
+## 0.4.29 — 2026-12-12 (alpha, driven once in game 2026-12-13)
 
 - Standstill escalation behind a standing car (q134b). When the car has waited behind a standing car for the usual wait plus 8 s, it may pass an obstacle it was already avoiding with the tighter squeeze margin and squeeze speed, or on that obstacle's other side if that side was measured clear and the line stays on the own half of the road. After the wait plus 15 s a shoulder pass may use up to 0.4 m more of the shoulder, where the ground probe still finds level ground. Everything resets as soon as either car moves. A log event `evade_escalate` marks each step.
 - Not yet: crawling over a low obstacle after a longer wait. The sensors cannot yet tell an obstacle's height, so this waits for a height measurement.

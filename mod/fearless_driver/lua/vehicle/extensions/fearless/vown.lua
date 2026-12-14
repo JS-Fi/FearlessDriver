@@ -732,14 +732,22 @@ local function rebuildProfile(g, s0, v0)
   local function brakeF(v) return (dirLimit(g, "brake", v)) end
   -- (q103) a drawn bend overshoot asks (1 + f) of the lateral limit in the plan's bend speed, nothing else
   local over = not (g.race or st.man) and st.bendOver and st.bendOver.f or 0
-  local function latU(v) return (dirLimit(g, "lat", v)) end
+  -- (q103 phase 3) the calm side (level < 100, an ordinary drive only: st.calmOf): the bend and acceleration shares
+  -- scale the limits the plan is built from, nothing else; 1 at 100 % (an exact no-op)
+  local calm = st.calmOf and st.calmOf(g)
+  -- (q162) above 100 % the level's permanent bend share (> 1, VEH.hiGrip) takes the calm side's place: the bend speed only
+  local gripS, accS = calm and calm.gripShare or st.hiGrip and st.hiGrip(g) or 1, calm and calm.accelShare or 1
+  -- (latR: the real limit; latU: the calm share's, the bend speed's. The friction ellipse, so the braking and the
+  -- acceleration capability, reads the real one: the share softens the bend speed, never the stopping)
+  local function latR(v) return (dirLimit(g, "lat", v)) end
+  local function latU(v) return latR(v) * gripS end
   local latF = over > 0 and function(v) return latU(v) * (1 + over) end or latU
   -- (what the learning is told: the scale this plan was built with, the ending frame's too)
   st.profOver, st.profOverId = over > 0 and over or nil, over > 0 and st.bendOver.id or nil
   -- (g.power: the pass's wish profile only, VEH.wishProf: the car's measured
   -- full-throttle envelope instead of the grip estimate, 0.4.3 5f)
   local function accF(v)
-    local a = dirLimit(g, "accel", v)
+    local a = dirLimit(g, "accel", v) * accS
     if g.power then a = g.power(v, a) end
     return a
   end
@@ -841,6 +849,8 @@ local function rebuildProfile(g, s0, v0)
   -- the comfort gap to the car ahead (fearless/guard comfort): its target
   -- caps the whole profile (behind a car the road beyond does not matter yet)
   local vmaxName = vMax < V_MAX and "reach" or "vmax"
+  -- (q103 phase 3) the calm side's speed ceiling, the road pace times the level's factor
+  if calm and calm.vCeil and calm.vCeil < vMax then vMax, vmaxName = calm.vCeil, "level" end
   -- (0.4.8 fix C) a comfort target's entry (VEH.comfortFilter): a static
   -- ramp at the car down to it at the entry's rate (SP ramp), not a flat
   -- vMax. Its speed at the car falls with time from the entry's start
@@ -910,6 +920,11 @@ local function rebuildProfile(g, s0, v0)
     caps = caps or {}
     for _, cp in ipairs(sqCaps) do caps[#caps + 1] = cp end
   end
+  -- (q134c review 2) an over run (fearless/evader rec.overV): the whole path at the squeeze speed while it lasts
+  if rec and rec.overV then
+    caps = caps or {}
+    caps[#caps + 1] = {-1e9, 1e9, rec.overV}
+  end
   -- a narrow road's passage cap (0.4.3 C1, VEH.passage): "passage" in
   -- plan.lim when no other cap is there
   local capName = caps and "lane" or "passage"
@@ -932,9 +947,10 @@ local function rebuildProfile(g, s0, v0)
   if aBrake == brakeF and not st.man then curveBrake = function(v) return (dirLimit(g, "brake", v, true)) end end
   -- the bend limits' minimum filter for the route's node polygon only (an
   -- evasion's line is a smooth spline, and its swerve kept its validated speeds)
-  -- (q103) latU: the unscaled limit the friction ellipse (the longitudinal share) keeps; the guard reads this plan, the
+  -- (q103) latR: the unscaled limit the friction ellipse (the longitudinal share) keeps; the guard reads this plan, the
   -- one the car drives (its braking is the unscaled ellipse's)
-  st.prof = SP.profile(st.path, {aLat = latF, aLatEllipse = over > 0 and latU or nil, aBrake = aBrake, aAccel = accF, stopS = max(stopS, 0),
+  local latE = (over > 0 or gripS ~= 1) and latR or nil
+  st.prof = SP.profile(st.path, {aLat = latF, aLatEllipse = latE, aBrake = aBrake, aAccel = accF, stopS = max(stopS, 0),
     v0 = v0, sStart = s0, vMax = vMax, stopBrake = stopBrake, caps = caps, curveBrake = curveBrake,
     curveSpan = not active() and SP.CURVE_SPAN or 0, ramp = entry})
   -- (0.4.8 fix C round 2) the entry never weakens a hard stop: the ramp is
@@ -946,7 +962,7 @@ local function rebuildProfile(g, s0, v0)
   -- 14 m/s lead, in the fast approach whose lead appears.)
   if entry and st.obsHard then
     st.comfortIn, vMax, vmaxName = nil, st.comfortV, "vehicle"
-    st.prof = SP.profile(st.path, {aLat = latF, aLatEllipse = over > 0 and latU or nil, aBrake = aBrake, aAccel = accF, stopS = max(stopS, 0),
+    st.prof = SP.profile(st.path, {aLat = latF, aLatEllipse = latE, aBrake = aBrake, aAccel = accF, stopS = max(stopS, 0),
       v0 = v0, sStart = s0, vMax = vMax, stopBrake = stopBrake, caps = caps, curveBrake = curveBrake,
       curveSpan = not active() and SP.CURVE_SPAN or 0})
   end
@@ -1605,11 +1621,11 @@ function VEH.passSightOk(sight, need, needSpawn, opts)
   local age = T and type(T.clock) == "number" and type(T.okT) == "number" and T.clock - T.okT or nil
   opts = type(opts) == "table" and opts or {}
   -- (q97, a pass the model released) the rules' own check first: the scaled one adds conditions
-  if opts.plainFirst and opts.sightScale then
+  if opts.plainFirst and opts.sightScale and opts.sightScale < 1 then
     local by = VEH.passSightOk(sight, need, needSpawn, {tol = opts.tol, margin = opts.margin, bold = opts.bold})
     if by then return by end
   end
-  if opts.sightScale then
+  if opts.sightScale and opts.sightScale < 1 then
     -- Shortening the plain need must still leave sight past the hard minimum and the crossing.
     local b, m = opts.bold, num(opts.margin) and max(opts.margin, 0) or 0
     if not (num(sight) and type(b) == "table" and num(b.min) and sight >= b.min + m
@@ -1689,13 +1705,131 @@ function VEH.stopTimer(t)
   return ok and num(ms) and ms or 0
 end
 
-function VEH.style() return st.traffic and st.traffic.style or VEH.STYLE.fearless end
+-- (q163) f = the level's boldness, signed: (L - 100) / 50 from 100 up (1 at 150 %), (L - 100) / 70 below (-1 at 30 %),
+-- 0 at 100 % (so 100 % behaves exactly as before). Every q163 knob scales with it, both ways. The sight scale 1 - SIGHT_CUT f
+-- applies above 100 % only (below it the q103 calm side's sightX is the scale). The bold floor's
+-- share x (1 - SHARE_CUT f) and slack + SLACK_ADD f, the near side's strip - STRIP_CUT f / side - SIDE_CUT f / surplus -
+-- SURPLUS_CUT f, the model's hold PM_HOLD_S - HOLD_CUT f. Not the following distance, the head-on floors (the bold
+-- view time, the divider), the drift or the unknown ground.
+VEH.Q163 = {SIGHT_CUT = 0.25, SHARE_CUT = 0.3, SLACK_ADD = 60, STRIP_CUT = 0.3, SIDE_CUT = 0.1, SURPLUS_CUT = 3,
+  HOLD_CUT = 3}
+function VEH.levelF()
+  local L = st.level
+  if not num(L) then return 0 end
+  local d = L - VEH.LV.DEFAULT
+  return max(min(d / (d > 0 and 50 or 70), 1), -1)
+end
+
+-- The style off 100 % (q163): the base one with the bold floor moved (a copy, cached by the base and f).
+function VEH.levelStyle(base, f)
+  local c = st.lvSty
+  if not (c and c.base == base and c.f == f) then
+    local s = {}
+    for k, v in pairs(base) do s[k] = v end
+    local K = VEH.Q163
+    if num(base.boldSightSlack) then s.boldSightSlack = base.boldSightSlack + K.SLACK_ADD * f end
+    local share = num(base.boldSightShare) and base.boldSightShare or VEH.RS.BOLD_SHARE
+    s.boldSightShare = share * (1 - K.SHARE_CUT * f)
+    c = {base = base, f = f, s = s}
+    st.lvSty = c
+  end
+  return c.s
+end
+
+function VEH.style()
+  local s = st.traffic and st.traffic.style or VEH.STYLE.fearless
+  local f = VEH.levelF()
+  return f ~= 0 and VEH.levelStyle(s, f) or s
+end
 
 -- The wanted time gap (s, q117) behind the lead now: st.followT, a value for this lead only (leadStep drops it
 -- when the lead changes), else the style's; fearless/guard followGap clamps it. A style without followT (nil)
 -- keeps the old gap (headway, followSlack, the lead braking at leadDecelMax).
 VEH.CLOSE_PASS_T, VEH.CLOSE_PASS_G, VEH.CLOSE_PASS_VL = 0.8, 4, 3 -- s, m, m/s: what "close behind a moving lead" is (ctx.close)
-function VEH.followT(style) return num(st.followT) and st.followT or style and style.followT end
+-- plain: the stop point's value (leadStop's reserve), without the calm side's headway.
+function VEH.followT(style, plain)
+  local ft = num(st.followT) and st.followT or style and style.followT
+  local lv = ft and not plain and VEH.calmLv()
+  return lv and max(ft, lv.headway) or ft
+end
+
+-- (q103 phase 3) The calm side (level < 100): the level's numbers while the drive is not a pass (a live pass keeps the
+-- 100 % numbers), else nil. Passes below 100 % are phase B. An ordinary drive only, as VEH.calmOf: no pass profile
+-- (g.race; g defaults to the plan's), profiling move or active evasion either.
+function VEH.calmLv(g)
+  local L = st.level
+  g = g or st.profG
+  if not (num(L) and L < VEH.LV.DEFAULT) or st.pass and not st.pass.done then return nil end
+  if g and g.race or st.man or active() then return nil end
+  return VEH.LV.of(L)
+end
+
+-- (q162) The level's permanent bend grip share above 100 % (1.03 at 110 ... 1.15 at 150), else 1: the bend speed's lateral
+-- limit only (rebuildProfile's latU; the friction ellipse, braking, passes and headway read none of it). The calm side's
+-- own conditions apply (an ordinary drive: no pass profile, profiling move, live pass or evasion), so the calm path
+-- itself (VEH.calmLv, below 100 %) stays off.
+function VEH.hiGrip(g)
+  local L = st.level
+  if not (num(L) and L > VEH.LV.DEFAULT) or st.pass and not st.pass.done then return 1 end
+  g = g or st.profG
+  if g and g.race or st.man or active() then return 1 end
+  return VEH.LV.of(L).gripShare or 1
+end
+
+-- The style with the level's headway (a copy of the base one, cached): the comfort gap v * headway and the wanted
+-- time gap are at least the level's. fearless/guard followGap allows the time gap up to FOLLOW_T_MAX.
+function VEH.calmStyle(style, lv)
+  local c = st.calmSty
+  if not (c and c.base == style and c.hw == lv.headway) then
+    local s = {}
+    for k, v in pairs(style) do s[k] = v end
+    s.headway = max(style.headway or 0.5, lv.headway)
+    if num(style.followT) then s.followT = max(style.followT, lv.headway) end
+    c = {base = style, hw = lv.headway, s = s}
+    st.calmSty = c
+  end
+  return c.s
+end
+
+-- The road pace now (m/s, fearless/level roadPace): the buffer's samples of the last PACE_WINDOW s (older ones expire
+-- here, with or without a new sample). The window carries no speed limit yet, so the traffic's median or 80 km/h.
+function VEH.roadPace()
+  return VEH.LV.roadPace(st.paceBuf, nil, st.t)
+end
+
+-- A change of the calm ceiling (m/s) that rebuilds the plan.
+VEH.PACE_DIRTY = 0.5
+
+-- The road pace's sampling, once a second from the car's step (not from the profile build, which a ceiling change
+-- would never trigger): the median speed of the moving tracked cars into the buffer, and the plan marked dirty when
+-- the ceiling it was built with has moved by more than VEH.PACE_DIRTY (a slow car's pace leaving or arriving).
+function VEH.paceStep()
+  local L = st.level
+  if not (num(L) and L < VEH.LV.DEFAULT) or num(st.paceT) and st.t - st.paceT < 1 then return end
+  st.paceT = st.t
+  local buf = st.paceBuf
+  if not buf then buf = {}; st.paceBuf = buf end
+  local vs = {}
+  for _, tr in pairs(st.traffic and st.traffic.tracks or {}) do
+    if num(tr.speed) and tr.speed >= VEH.LV.PACE_MOVING and tr.class ~= "parked" and not tr.vUnk then
+      vs[#vs + 1] = tr.speed
+    end
+  end
+  local m = VEH.LV.median(vs)
+  if m then VEH.LV.paceAdd(buf, st.t, m) end
+  local c = VEH.LV.ceilingSpeed(L, VEH.roadPace())
+  if c and num(st.paceCeil) and abs(c - st.paceCeil) > VEH.PACE_DIRTY then st.profDirty = true end
+end
+
+-- What rebuildProfile applies on the calm side: the level's grip and acceleration shares and the speed ceiling, for an
+-- ordinary drive only (no pass profile, profiling move or evasion); nil at 100 % and above.
+function VEH.calmOf(g)
+  local lv = VEH.calmLv(g)
+  if not lv then return nil end
+  local vCeil = VEH.LV.ceilingSpeed(lv.level, VEH.roadPace())
+  st.paceCeil = vCeil -- (the ceiling the plan is built with: VEH.paceStep marks it dirty when the pace moves it)
+  return {gripShare = lv.gripShare, accelShare = lv.accelShare, vCeil = vCeil}
+end
 
 -- (q122) The run. While a pass of this moving lead is wanted (VEH.passWanted: the gain is there, the pass itself waits
 -- for the sight, the oncoming lane or a junction), the comfort target and its entry ramp do not slow the car: it
@@ -1729,6 +1863,9 @@ function VEH.runHold(id, tr, v, vL, gap, a, style, wall)
     r = {id = id, gen = gen, t = max(VEH.RUN_T_MIN, num(style.runT) and style.runT or 1)}
     st.run = r
   end
+  -- (q164) latched: a run that was freed for this lead (id, generation) does not arm again while the pass stays wanted and
+  -- blocked (hold true, brake, closing speed down, hold true: throttle and brake took turns every 1-3 frames; PC log 13.12.)
+  if r.freed then return false end
   local dv, ft = v - vL, VEH.followT(style)
   if not num(ft) then return false end -- a style on the old following gap (the OLD_GAP scenes) has no run
   local keep = VEH.GD.followGap(v, ft)
@@ -1751,6 +1888,10 @@ end
 -- target (st.comfortV) and the "lead" log when the car ahead changes.
 function VEH.leadStep(c, k, pr)
   local GD, timer, style = VEH.GD, VEH.timer(), VEH.style()
+  -- (q103 phase 3) the calm side's headway: the comfort target's only. leadStop's stop point (ego.followT, the guard's
+  -- reserve) keeps the style's own time gap, as at 100 % (the base style, VEH.followT plain)
+  local base, lvc = style, VEH.calmLv()
+  if lvc then style = VEH.calmStyle(style, lvc) end
   local v = max(k.u, 0)
   local ego, skip, hold = {s = pr.s, v = v, dims = st.dims, hint = pr.i, stopA = stopCap()}, VEH.parkSkip(),
     VEH.leadHoldIds(c)
@@ -1761,7 +1902,7 @@ function VEH.leadStep(c, k, pr)
   if st.gapEase or (st.pass and not st.pass.done) then fT = nil end
   if fT then
     local a = emergency()
-    ego.followT = fT
+    ego.followT = VEH.followT(base, true)
     ego.leadA = a * (st.noAbs and (st.nab and st.nab.share or C.NOABS_STOP_SHARE) or 1)
       + VEH.comfortStop(pr, pr.s + v * v / (2 * a)) - stopCap()
   end
@@ -1770,7 +1911,7 @@ function VEH.leadStep(c, k, pr)
   -- checks' one lead model: fearless/pass plan.gap)
   hold = VEH.gapHold(hold, st.pass and st.pass.plan)
   skip, hold = VEH.laneLeads(v, skip, hold)
-  local stopS, id, vL, gap, hGap, D, hardF = GD.leadStop(st.traffic, st.path, ego, style, skip, hold)
+  local stopS, id, vL, gap, hGap, D, hardF = GD.leadStop(st.traffic, st.path, ego, base, skip, hold)
   -- (Codex review B of 0.4.4, P1k item 3) a parked car is the parked logic's:
   -- one its swept-body test passes (VEH.parkHits false) is no lead to stop
   -- or hold for (a 5 degree skewed car stopped at a 0.49 m body gap, a
@@ -1781,7 +1922,7 @@ function VEH.leadStep(c, k, pr)
     local sk = {}
     for k2, v2 in pairs(skip or {}) do sk[k2] = v2 end
     sk[id], skip = true, sk
-    stopS, id, vL, gap, hGap, D, hardF = GD.leadStop(st.traffic, st.path, ego, style, skip, hold)
+    stopS, id, vL, gap, hGap, D, hardF = GD.leadStop(st.traffic, st.path, ego, base, skip, hold)
   end
   VEH.leadHoldStep(c, id, hGap, style)
   local leadS = stopS
@@ -1817,10 +1958,10 @@ function VEH.leadStep(c, k, pr)
   end
   local cv, gN = nil, nil
   local cs = leadS and VEH.comfortStop(pr, leadS)
-  if leadS and not rS then cv, gN = GD.comfort(gap, v, vL, cs, style, nil, D, fT, hardF) end
+  if leadS and not rS then cv, gN = GD.comfort(gap, v, vL, cs, style, nil, D, fT, hardF, VEH.comfortHeld(id)) end
   -- a wanted pass whose line out does not fit from the comfort gap: further back
   local gR = leadS and not rS and VEH.readyGap(c, id, v, vL, gN)
-  if gR then cv, gN = GD.comfort(gap, v, vL, cs, style, gR, D, fT, hardF) end
+  if gR then cv, gN = GD.comfort(gap, v, vL, cs, style, gR, D, fT, hardF, VEH.comfortHeld(id)) end
   -- (0.4.7 pass-047 5, 2) a live gap pass's front car: the slot's follow
   -- target (fearless/guard slotV, the plan's), not the comfort gap's
   -- (the ease after it, VEH.gapEase: GAP_EASE_DV under its speed at least
@@ -1871,15 +2012,21 @@ function VEH.leadStep(c, k, pr)
   end
   local lead = st.lead
   if (lead and lead.id) ~= id then
-    if lead then c.send("lead", st.runId, {phase = "gone", id = lead.id}) end
+    if lead then
+      c.send("lead", st.runId, {phase = "gone", id = lead.id})
+      VEH.knobLead(c, "gone", lead.id, v)
+    end
     st.followT = nil
     if id then
       st.leadT = st.t
       c.send("lead", st.runId, {phase = "new", id = id, gap = round2(gap), vl = round2(vL),
         follow_t = VEH.n2(VEH.followT(style))})
+      VEH.knobLead(c, "new", id, v)
     end
   end
+  if id then VEH.knobLead(c, "step", id, v) end
   st.lead = id and {id = id, gap = gap, vL = vL} or nil
+  VEH.encSample(id, gap, v, vL)
   VEH.passDecisionLead(c, id)
   st.vehDue, st.vehMs = true, VEH.stopTimer(timer)
 end
@@ -2041,6 +2188,11 @@ end
 -- VEH.readyGap's gap falls back to the comfort gap.
 function VEH.readyOff() st.ready = nil end
 
+-- (q164) Whether the comfort target of this lead is on now (the last step's was not nil): guard comfort's nil gate is wider then.
+function VEH.comfortHeld(id)
+  return id ~= nil and st.comfortV ~= nil and st.comfortId == id or nil
+end
+
 -- The comfort target cv smoothed (st.comfortF) at an observation: a fall
 -- passes at once (a lower comfort speed is the safe side), a rise is
 -- low-passed with COMFORT_TAU and at most COMFORT_RISE fast. A new target
@@ -2078,6 +2230,11 @@ function VEH.comfortFilter(cv, id, v, gapLead, moving, far, rel, known)
   if not (cv == nil or f == nil or st.comfortV == nil or not num(t) or cv <= f) then
     local dt = max(st.t - t, 0)
     cv = f + min((cv - f) * min(1, dt / VEH.COMFORT_TAU), VEH.COMFORT_RISE * dt)
+  elseif cv == nil and id ~= nil and f ~= nil and st.comfortV ~= nil and st.comfortId == id and num(t) and num(v) and f < v then
+    -- (q164) a target ending (nil: free speed) behind the same lead is the top of a rise too: it climbs to the speed at
+    -- COMFORT_RISE, then ends; the step from 8 m/s under the speed to full throttle was the pedals' pumping
+    cv = f + VEH.COMFORT_RISE * max(st.t - t, 0)
+    if cv >= v then cv = nil end
   end
   st.comfortF = cv
   -- the entry, judged on the smoothed target (the one the profile gets)
@@ -2331,7 +2488,8 @@ function VEH.entryRestore(sv)
   st.comfortIn = sv.e
   if sv.e then sv.e.v, sv.e.t = sv.v, sv.t end
 end
-VEH.DEPART_KEYS = {"prof", "profG", "profDirty", "obsHard", "limName", "crossStop", "cornerWaitS"}
+-- (q103 re-review) paceCeil too: a departure build's calm ceiling is not the driven plan's (VEH.paceStep compares with it)
+VEH.DEPART_KEYS = {"prof", "profG", "profDirty", "obsHard", "limName", "crossStop", "cornerWaitS", "paceCeil"}
 function VEH.departProf(s, v, cw)
   local key = cw and "departCacheCw" or "departCache"
   local dc = st[key]
@@ -2373,7 +2531,7 @@ function VEH.crossStep(c, k, pr)
     if gen == nil or d.gen == gen then prev[id] = d end
   end
   local res = VEH.CR.plan(st.traffic, {path = st.path, prof = prof, s = pr.s, v = v, dims = st.dims,
-    stopA = stopCap()}, VEH.style(), prev)
+    stopA = stopCap()}, VEH.style(), prev, {t = st.t})
   local seen = st.crossSeen or {}
   st.crossSeen = seen
   for id, d in pairs(res.byId) do
@@ -2402,6 +2560,15 @@ function VEH.crossStep(c, k, pr)
     cs.id = res.id
   end
   st.vehMs = (st.vehMs or 0) + VEH.stopTimer(timer)
+end
+
+-- (q157 review) A new driving path: the crossing plan's stops (st.crossStop and the yields kept
+-- in st.crossPrev, which fearless/cross plan may hold through a slow car's lost zone) move onto it.
+function VEH.crossRemap(old, path)
+  if st.crossStop and num(st.crossStop.stopS) then st.crossStop.stopS = VEH.remapS(old, path, st.crossStop.stopS) end
+  for _, d in pairs(st.crossPrev or {}) do
+    if d.action == "yield" and num(d.stopS) then d.stopS = VEH.remapS(old, path, d.stopS) end
+  end
 end
 
 -- The vehicle guard (fearless/guard check) on the profile just built: a
@@ -2787,8 +2954,25 @@ function VEH.lanePickRoad(v)
   return road
 end
 
+-- (q158) A slow car's sideways drift: its right-positive sideways speed (m/s) when it is slower than DRIFT_V and
+-- drifts at least DRIFT_MIN, else nil. The lane pick and the guard's skip widen such a car by the drift over
+-- DRIFT_T (a creeping car's d judged by its present value only was "beside" no lane until it was in the own one).
+VEH.DRIFT_V = 3 -- m/s: a car slower than this
+VEH.DRIFT_MIN = 0.2 -- m/s: its sideways speed at least this
+VEH.DRIFT_T = 3 -- s: the horizon its sideways travel is counted over (a lane change's)
+VEH.DRIFT_MAX = 2 -- m/s: the sideways speed counted at most
+function VEH.trackDrift(tr)
+  local pr = tr.pr
+  if not (pr and num(tr.vx) and num(tr.vy) and num(pr.tx) and num(pr.ty) and num(tr.speed)) then return nil end
+  if tr.velBad or tr.vUnk or tr.speed >= VEH.DRIFT_V then return nil end
+  local vd = tr.vx * pr.ty - tr.vy * pr.tx
+  if abs(vd) < VEH.DRIFT_MIN then return nil end
+  return max(-VEH.DRIFT_MAX, min(VEH.DRIFT_MAX, vd))
+end
+
 -- The other cars on the carriageway for lanepick: each one's d on the road's width at the own car, one on a
--- single lane or a car across the road as wide as it is there.
+-- single lane or a car across the road as wide as it is there. A slow car drifting sideways (q158): its body
+-- widened towards the drift by its sideways travel over DRIFT_T (drift = true).
 function VEH.lanePickCars(road)
   local cc = st.laneCarsC -- (built once per frame and road width: the pick, the leads and the guard share it)
   if cc and cc.t == st.t and cc.hw == road.hw and cc.tr == st.traffic then return cc.cars end
@@ -2800,10 +2984,16 @@ function VEH.lanePickCars(road)
       local sn = math.sqrt(max(0, 1 - cs * cs))
       local hl, hw = (tr.len or 4.5) / 2, (tr.wid or 1.9) / 2
       local one = tr.ds > 0 and pr.lf == 1 and pr.lb == 0
+      local d = one and 0 or tr.d * (num(pr.hw) and pr.hw > 0 and road.hw / pr.hw or 1)
+      local w = one and road.hw or hw * abs(cs) + hl * sn
+      local vd = not one and VEH.trackDrift(tr) or nil
+      if vd then -- (q158) half the sideways travel widens the body, the other half moves its centre
+        local ext = vd * VEH.DRIFT_T / 2
+        d, w = d + ext, w + abs(ext)
+      end
       out[#out + 1] = {id = id, ds = tr.ds, v = tr.velBad and 0 or (tr.speed or 0) * cs, hl = hl * abs(cs) + hw * sn,
         brake = not tr.velBad and num(tr.accel) and max(0, -tr.accel) or 0, -- (m/s^2: lanepick's lead, the guard's skip)
-        d = one and 0 or tr.d * (num(pr.hw) and pr.hw > 0 and road.hw / pr.hw or 1),
-        hw = one and road.hw or hw * abs(cs) + hl * sn}
+        d = d, hw = w, drift = vd ~= nil or nil}
     end
   end
   table.sort(out, function(a, b) return a.ds < b.ds end)
@@ -2835,7 +3025,8 @@ end
 
 function VEH.lanePickEgo(v)
   local d = st.dims
-  return {a = VEH.laneA(v), d = st.traffic.ego.d, v = v, hl = (d.front + d.rear) / 2, hw = d.halfWidth}
+  return {a = VEH.laneA(v), d = st.traffic.ego.d, v = v, hl = (d.front + d.rear) / 2, hw = d.halfWidth,
+    calm = VEH.passNoMoving() or nil} -- (q103 phase B review: no lane change past a moving lead)
 end
 
 -- Whether the next m metres allow a change: the same lanes, and unless it is urgent no bend that needs the grip.
@@ -2908,6 +3099,12 @@ function VEH.lanePickStep(c, k, pr)
   end
 end
 
+-- (q158) Whether a slow drifting car (lanePickCars: drift, its body widened by the drift) reaches the corridor
+-- of the lane centre c: never skipped as a lead or hidden from the guard.
+function VEH.driftsIn(q, ego, c)
+  return q.drift == true and q.ds > 0 and abs(c - q.d) < ego.hw + q.hw + VEH.LP.PAD
+end
+
 -- leadStop's skip and hold (VEH.leadStep) in one-way lane driving: the cars the way through goes past and the
 -- left lane's car once the bodies part in time are no leads, the target lane's car is one from the start.
 function VEH.laneLeads(v, skip, hold)
@@ -2919,6 +3116,7 @@ function VEH.laneLeads(v, skip, hold)
   local near
   for _, q in ipairs(VEH.lanePickCars(road)) do
     local a = VEH.LP.lead(L, ego, road, q)
+    if a == "skip" and VEH.driftsIn(q, ego, VEH.LP.centre(road, L.i)) then a = "hold" end -- (q158)
     if a == "skip" then sk[q.id] = "pass" elseif a == "hold" and not near then near = q.id end
   end
   if near then ho[near] = true end
@@ -2932,9 +3130,10 @@ function VEH.laneGuardSkip(v)
   local L = VEH.lanePickOn()
   if not (L and L.clear and st.laneRoad and VEH.laneBuiltFor(L)) then return nil end
   local ego, out = VEH.lanePickEgo(v), {}
+  local c = VEH.LP.centre(st.laneRoad, L.i)
   for _, q in ipairs(VEH.lanePickCars(st.laneRoad)) do
     local T = VEH.LANE_GUARD_T
-    if q.ds > 0 and q.ds - ego.hl - q.hl > T * max(v - q.v, 0) + 0.5 * (q.brake or 0) * T * T + 2 then out[q.id] = true end
+    if q.ds > 0 and not VEH.driftsIn(q, ego, c) and q.ds - ego.hl - q.hl > T * max(v - q.v, 0) + 0.5 * (q.brake or 0) * T * T + 2 then out[q.id] = true end
   end
   return out
 end
@@ -3004,6 +3203,7 @@ function VEH.laneKey(pts)
   if not VEH.laneOn(pts) then return "off" end
   local key = VEH.narrowHug() and "hug" or "lane"
   if st.meetLane then key = key .. "|m" .. st.meetLane.sig end
+  if st.swerve then key = key .. "|w" .. st.swerve.sig end
   local ot = VEH.oncTag()
   if ot then key = key .. "|o" .. ot end
   if VEH.laneTag() then key = key .. "|l" .. VEH.laneTag() end -- (q115)
@@ -3347,6 +3547,8 @@ function VEH.laneBuilt(opts, why)
   local h = e and num(e.h) and e.h or 0
   st.laneBuild = {h = h, late = e and e.late == true, short = st.laneEntry == true, fail = why ~= nil}
   st.laneEntry = why ~= nil or h > VEH.ENTRY_DONE
+  -- (q156o, Codex) the return from a pass is over once a build needs no shift: VEH.swerveStep's wait ends with it
+  if not st.laneEntry then st.passOutT = nil end
 end
 
 -- Whether a corner of the own body (k: kinematics) is on the oncoming side
@@ -3442,18 +3644,31 @@ VEH.RET_LEAD_DV = 1.5 -- m/s under the lead's speed
 VEH.RET_LEAD_V = 5    -- m/s: a slower lead is crawling (no floor)
 VEH.RET_ONC_T = 5     -- s
 VEH.RET_ONC_MIN = 60  -- m
+VEH.MATCH_OBS_DT = 0.5 -- s: (q132c) the longest observation interval the way back's achieved deceleration is read over
 function VEH.retFloor(m, k, v, slow)
-  local pb = st.passBack
-  if not (pb and m and pb.id == m.id and m.class == "lead" and num(m.vO)) then return nil end
-  if st.pass and not st.pass.done then return nil end
-  if m.vO < VEH.RET_LEAD_V or VEH.leadBraking(m.id) >= VEH.GAP_BACK_LEAD_A then return nil end
+  if not VEH.retLead(m) then return nil end
   if not (slow and slow.ret and slow.id == m.id) and not VEH.acrossDiv(k) then return nil end
+  if VEH.retOncNear(v) then return nil end
+  return max(m.vO - VEH.RET_LEAD_DV, 0)
+end
+
+-- (q132c) The lead a pass's "back" returned behind (st.passBack), still a moving, not braking lead and no live pass: the
+-- return behind it is accepted. The late slow cap reads it as a standing car (vO 0, VEH.laneCapsStep), which it is not.
+function VEH.retLead(m)
+  local pb = st.passBack
+  if not (pb and m and pb.id == m.id and m.class == "lead" and num(m.vO)) then return false end
+  if st.pass and not st.pass.done then return false end
+  return m.vO >= VEH.RET_LEAD_V and VEH.leadBraking(m.id) < VEH.GAP_BACK_LEAD_A
+end
+
+-- An oncoming car (or a stopped one facing the own car) tracked within the return's reach (VEH.retFloor).
+function VEH.retOncNear(v)
   local tracks = st.traffic and st.traffic.tracks or {}
   for _, tr in pairs(tracks) do
     local ds, vO = VEH.oncFacing(tr)
-    if ds and ds < max(VEH.RET_ONC_MIN, (v + vO) * VEH.RET_ONC_T) then return nil end
+    if ds and ds < max(VEH.RET_ONC_MIN, (v + vO) * VEH.RET_ONC_T) then return true end
   end
-  return max(m.vO - VEH.RET_LEAD_DV, 0)
+  return false
 end
 
 -- A tracked car facing the own car (class "oncoming", or "stopped" facing
@@ -3915,6 +4130,10 @@ function VEH.laneCapsStep(c, k)
       st.laneGapBack = nil
     end
     local back = m.id ~= nil and m.id == VEH.gapBackId() and not (b and b.fail)
+    -- (q132c) the way back behind a moving lead with an oncoming car near: no stopped-obstacle cap for that car (the
+    -- body is out in the oncoming lane, braking under the lead's speed only lengthens the stay; the return's gap is the
+    -- following limit's, leadStop's and the guard's). Under VEH.retFloor's own reach the cap is floored as before.
+    if not back and not (b and b.fail) and VEH.retLead(m) and VEH.acrossDiv(k) and VEH.retOncNear(v) then back = true end
     local slow = st.laneSlow
     if slow and (slow.id ~= m.id or not b or (not b.fail and b.h <= VEH.ENTRY_DONE) or (roomy and not b.fail)
       or back) then
@@ -4009,6 +4228,13 @@ function VEH.laneCapsStep(c, k)
       list[#list + 1] = {a, z, vm, sq = sqV and m.id or nil}
     end
     VEH.meetCapLog(c, m, vm, free and gapB or heldGap, free and not sqV, src)
+    -- (q140a) a swerve whose shift cannot be made at the speed before the bodies meet
+    local sc = st.swerve and st.swerve.id == m.id and VEH.swerveCap(k) or nil
+    if sc then
+      local sm = st.swerve.m
+      local vmv = max(v, 0)
+      list[#list + 1] = {-1, max(sm.gap * vmv / max(vmv + (sm.vO or 0), VEH.LM.CLOSE_MIN), sm.ds) + half + VEH.CAP_PAST, sc, sw = m.id}
+    end
   else
     st.laneSlow, st.meetGapHold = nil, nil
     VEH.meetCapLog(c, nil)
@@ -4414,13 +4640,15 @@ local function driveStep(c, k, dt, r)
   end
   local steer, kCmd, vPlan, thr, brk, lim, aPlan, ff, aFF = 0, 0, 0, 0, 1, nil, nil, nil, nil
   local steerPath = 0
+  if not pr then st.kCmdPrev = nil end -- (q165b) no stale request after a gap
   if pr then
     -- a manoeuvre keeps the 40 m look-ahead it was planned with (fearless/evade)
     -- (on a wide turn's band its short look-ahead, VEH.TURN_LOOK)
     local tp = VEH.blendAim(VEH.aimPoint(st.path, pr, v, active()), st.aimBlend)
+    -- (q160: betaR faded out below 6 m/s, C.betaFade, in all three uses here)
     -- from the rear axle's travel direction (fearless/control pursuit beta), as
     -- the tracking correction faded out towards the top speed
-    kCmd = C.pursuit({x = k.rx, y = k.ry, fx = k.fx, fy = k.fy, beta = betaR * C.trackFade(v)}, tp.x, tp.y)
+    kCmd = C.pursuit({x = k.rx, y = k.ry, fx = k.fx, fy = k.fy, beta = betaR * C.trackFade(v) * C.betaFade(v)}, tp.x, tp.y)
     -- the tracking correction (fearless/control, 0.3.6 8.2): zero on the path.
     -- The course error against the tangent interpolated at pr.s (path
     -- pointAt), not project's segment direction: that one steps by ds / R at
@@ -4428,16 +4656,20 @@ local function driveStep(c, k, dt, r)
     -- of +-3 % at 38 m/s in an R 170 m bend (the recovery's demand share
     -- flickered across RECOVER_DEMAND and ended the lift after 0.07 s)
     local tg = P.pointAt(st.path, pr.s)
-    kCmd = kCmd + C.trackCorrection(pr.lat, C.courseError(k.fx, k.fy, tg.tx, tg.ty, betaR), v)
-    if VEH.crawlOn() then kCmd = VEH.crawlK(pr, v, C.courseError(k.fx, k.fy, tg.tx, tg.ty, betaR)) end -- (q107)
+    kCmd = kCmd + C.trackCorrection(pr.lat, C.courseError(k.fx, k.fy, tg.tx, tg.ty, betaR * C.betaFade(v)), v)
+    if VEH.crawlOn() then kCmd = VEH.crawlK(pr, v, C.courseError(k.fx, k.fy, tg.tx, tg.ty, betaR * C.betaFade(v))) end -- (q107)
     -- Limit the whole request so the tracking correction cannot catch up abruptly.
     if st.aimBlend and st.aimBlend.curvatureLimit and v > 0 then
-      local cap = VEH.LANE_ENTRY_LAT / (v * v)
+      local cap = (st.aimBlend.lat or VEH.LANE_ENTRY_LAT) / (v * v)
       kCmd = clamp(kCmd, -cap, cap)
+      -- (q165b) and its change per frame, against the request the car was already following
+      -- (Codex review) measured from the previous request inside the cap, so the cap keeps priority
+      kCmd = VEH.kCmdJerkLimit(kCmd, num(st.kCmdPrev) and clamp(st.kCmdPrev, -cap, cap) or nil, st.aimBlend.jerk, v, dt)
     end
     steer = C.steer(kCmd, v, k.r, {G0 = st.G0, K = st.K})
     -- M1's open steering step (the realised input still passes the rate limit)
     if man and num(man.steer) then steer = clamp(man.steer, -1, 1); kCmd = st.G0 * steer end
+    st.kCmdPrev = kCmd -- (q165b) every frame, so the first limited frame is measured against what the car did
     steerPath = steer -- the path's own steer, before a slide's countersteer (the speed cap)
     if slide > 0 then
       local cs = C.counterSteer(k.u, st.slide.wf, k.r, kCmd * k.u, st.G0 * st.geo.wheelbase, st.slide.rate)
@@ -4731,6 +4963,7 @@ local function setDrive(path, c, why, kind, target, dist, urgent)
   -- in the same frame: driveStep measured it from the new path's pr.s)
   local old = st.path
   if st.obsStopS and old and path and path ~= old then st.obsStopS = VEH.remapS(old, path, st.obsStopS) end
+  if old and path and path ~= old then VEH.crossRemap(old, path) end
   st.path, st.hint, st.profDirty = path, nil, true
   -- the soft end's place is taken at the next drive step (VEH.endStep);
   -- the rebuild's reason for the log (plan.reb)
@@ -4965,6 +5198,7 @@ local function windowOpts(pts, atCar, reframe)
     o.assumeTwoWay, o.narrowHug = st.twoWay ~= nil, opts.laneKey:sub(1, 3) == "hug"
     -- a moving meeting's corridor beside the oncoming car (VEH.meetCtx)
     o.meet = VEH.meetCtx(opts.anchor)
+    o.swerve = VEH.swerveCtx(opts.anchor)
     o.oncoming, o.oncStopped = VEH.oncNear(opts.anchor)
     -- the road's own room, kerbs included, caps every lane bound (0.4.3 5d)
     o.kerbs = VEH.kerbsFn()
@@ -6812,6 +7046,115 @@ function VEH.damageNow()
   if ok and num(d) then return d end
   return nil
 end
+-- (q137b, docs/briefs/q137b_shadow_learn.md) Shadow learning of three crash knobs: the car sends one
+-- "knob_sample" line per outcome (knob, outcome clean | contact | phantom, id, ...) and GE's fearless/tune
+-- classifies it. Nothing here changes the driving: the knobs are not read through VEH.tuned yet.
+VEH.KNOB_OPEN_S = 60 -- s an evade entry without a done stays open (abandoned, replaced plan)
+VEH.KNOB_MAX_OPEN = 8 -- open evade entries (bounded state, the oldest goes)
+VEH.KNOB_YOUNG_S = 1.0 -- s on the traffic clock: a respawn this young is the confirmation's case (guard q133a)
+VEH.KNOB_FLICKER_S = 1.0 -- s a lead may live and still be a phantom
+VEH.KNOB_BRAKE_DV = 1.0 -- m/s the own car must have shed for a gone lead to cost something
+VEH.KNOB_CONTACT_S = 3.0 -- s after a young lead's start in which a damage rise counts against its confirmation
+function VEH.knobSend(c, knob, outcome, id, f)
+  f = f or {}
+  f.knob, f.outcome, f.id = knob, outcome, id
+  c.send("knob_sample", st.runId, f)
+end
+-- An evade record's start / done (the evade io's send): an open entry per record, closed by its done (clean
+-- or contact by the damage rise since the start), by the run's crash, or dropped silently when its evasion
+-- ended without a done (phase "reject": rejected / aborted / replaced) or when stale (older than KNOB_OPEN_S:
+-- no sample on the done and crash paths either). A pass (src "pass") and a q134c crawl (f.over) are other
+-- things; no damage reading, no entry.
+function VEH.knobEvade(c, f)
+  if f.phase == "start" then
+    local d = f.id ~= nil and VEH.damageNow()
+    if f.src == "pass" or f.over or not d then return end
+    local E = st.knobEv or {}
+    st.knobEv = E
+    local n, oldId = 0, nil
+    for id, e in pairs(E) do
+      if st.t - e.t0 > VEH.KNOB_OPEN_S then
+        E[id] = nil
+      elseif id ~= f.id then -- (the same id's entry is replaced below)
+        n = n + 1
+        if not oldId or e.t0 < E[oldId].t0 then oldId = id end
+      end
+    end
+    if n >= VEH.KNOB_MAX_OPEN and oldId then E[oldId] = nil end
+    E[f.id] = {knob = f.squeeze and "squeeze_gap" or "evade_margin", dmg0 = d, t0 = st.t, margin = f.margin}
+  elseif f.phase == "reject" then
+    -- ended without a done: no evidence either way. A reject of an open entry drops every open entry (q137b
+    -- re-review: a merged evasion of A and B aborted sends the reject for B only; one active record at a time, so A's
+    -- entry belongs to it too); a reject of another candidate leaves the open ones
+    if st.knobEv and st.knobEv[f.id] then st.knobEv = nil end
+  elseif f.phase == "done" then
+    local e = st.knobEv and st.knobEv[f.id]
+    if not e then return end
+    st.knobEv[f.id] = nil
+    if st.t - e.t0 > VEH.KNOB_OPEN_S then return end -- stale: the entry is not this evasion's
+    local d = VEH.damageNow()
+    if not d then return end -- no reading, no evidence
+    local rise = d - e.dmg0
+    VEH.knobSend(c, e.knob, rise >= VEH.HIT_DAMAGE and "contact" or "clean", f.id,
+      {min_clear = VEH.n2(f.min_clear), dmg = round2(rise), t = round2(st.t - e.t0), margin = VEH.n2(e.margin)})
+  end
+end
+-- The lead's confirmation (leadStep: phase "new" / "gone" beside the lead log, "step" every frame; v = the
+-- own speed): only a young unknown respawn is remembered. It is a phantom when it is gone within KNOB_FLICKER_S
+-- of its start and the own car shed KNOB_BRAKE_DV m/s meanwhile; a damage rise (VEH.hitStep's st.knobHitT, the
+-- crash: VEH.knobCrash) within KNOB_CONTACT_S of its start is a contact.
+-- Whether the remembered lead K is still its own track (an id reused by another track generation is not).
+function VEH.knobLeadOwn(K, id)
+  local g = VEH.trackGen(id)
+  return K.gen == nil or g == nil or g == K.gen
+end
+function VEH.knobLead(c, phase, id, v)
+  local K = st.knobLead
+  if phase == "new" then
+    local T = st.traffic
+    local tr = T and T.tracks and T.tracks[id]
+    local young = tr and tr.spawn and not tr.spawn.known and num(T.clock) and num(tr.first)
+      and T.clock - tr.first < VEH.KNOB_YOUNG_S
+    st.knobLead = young and num(v) and {id = id, t0 = st.t, v0 = v, vMin = v, gen = VEH.trackGen(id)} or nil
+  elseif phase == "gone" then
+    st.knobLead = nil
+    if K and K.id == id and VEH.knobLeadOwn(K, id) then
+      local life, dv = st.t - K.t0, K.v0 - K.vMin
+      local hit = st.knobHitT
+      if hit and hit >= K.t0 and hit - K.t0 <= VEH.KNOB_CONTACT_S then
+        -- a damage rise came first: the young lead's confirmation cost a contact, not a phantom
+        VEH.knobSend(c, "lead_confirm_s", "contact", id, {life = round2(life)})
+      elseif life <= VEH.KNOB_FLICKER_S and dv >= VEH.KNOB_BRAKE_DV then
+        VEH.knobSend(c, "lead_confirm_s", "phantom", id, {life = round2(life), dv = round2(dv)})
+      end
+    end
+  elseif K and K.id == id and num(v) then
+    if not VEH.knobLeadOwn(K, id) then
+      st.knobLead = nil -- another track generation under the same id
+      return
+    end
+    K.vMin = min(K.vMin, v)
+    local hit = st.knobHitT
+    if hit and hit >= K.t0 and hit - K.t0 <= VEH.KNOB_CONTACT_S then
+      st.knobLead = nil
+      VEH.knobSend(c, "lead_confirm_s", "contact", id, {life = round2(st.t - K.t0)})
+    elseif st.t - K.t0 > math.max(VEH.KNOB_CONTACT_S, VEH.KNOB_FLICKER_S) then
+      st.knobLead = nil -- a lead that lasted: no longer this knob's case
+    end
+  end
+end
+-- The run's crash (VEH.tick): every open evade entry and a young lead's confirmation end with a contact.
+function VEH.knobCrash(c)
+  for id, e in pairs(st.knobEv or {}) do
+    if st.t - e.t0 <= VEH.KNOB_OPEN_S then VEH.knobSend(c, e.knob, "contact", id, {t = round2(st.t - e.t0), margin = VEH.n2(e.margin)}) end
+  end
+  st.knobEv = nil
+  local K = st.knobLead
+  st.knobLead = nil
+  if K and st.t - K.t0 <= VEH.KNOB_CONTACT_S and VEH.knobLeadOwn(K, K.id) then
+    VEH.knobSend(c, "lead_confirm_s", "contact", K.id, {life = round2(st.t - K.t0)})
+  end
+end
 -- Whether path sample p's side sg (-1 left, 1 right) is widened by its flat
 -- extent (fearless/line roomFloors: p.rmL0, p.rmR0 its room without it).
 function VEH.widenedAt(p, sg)
@@ -6836,6 +7179,7 @@ function VEH.hitStep(k, pr, dev, mixed, s)
     end
   end
   if rise and st.enc then st.enc.crash = true end -- (q131 B3: the encounter summary's crash)
+  if rise then st.knobHitT = st.t end -- (q137b: a young lead's confirmation read by VEH.knobLead)
   if not (rise or mixed) then return false end
   local dm, pts = st.dims, path.pts
   local front = dm and num(dm.front) and dm.front or 3.6
@@ -7291,7 +7635,35 @@ VEH.BLEND_RESERVE = 0.4 -- s
 VEH.BLEND_MAX = 1.5 -- s
 VEH.LANE_ENTRY_TTC = 3 -- s
 VEH.LANE_ENTRY_LIMIT_MAX = 3 -- s
-VEH.LANE_ENTRY_LAT = 2.45 -- m/s², nominal v² * curvature
+VEH.LANE_ENTRY_LAT = 2.45 -- m/s², nominal v² * curvature at level 100; a non-urgent change scales it by the level (q165)
+-- (q165) a lead entry stays immediate when the lead is closer than this to contact (pass preparation)
+VEH.LANE_ENTRY_LEAD_TTC = 3.5 -- s
+-- (q165b) lateral jerk at level 100 for a curvature-limited lane change, scaled by the level like the lateral
+-- acceleration: a pass out stepped the steering +0.06 -> -0.39 in one frame (ay rang -10 -> +6 in 0.7 s, ~50 m/s^3).
+-- 12 stops that step; 6 and 8 delayed the narrow-road oncoming meetings of test_vown_lane (10 and up pass).
+VEH.LANE_ENTRY_JERK = 12 -- m/s^3
+-- (q165b) a lane line that just began is not given up for the full road within this time (sight_gate -> clear ->
+-- oncoming stepped the line three times in 1.7 s)
+VEH.LANE_FULL_HOLD = 3 -- s
+
+-- (q165b) The curvature request's change per frame, limited to jerk * dt / v^2 against the previous frame's request.
+-- Nothing without a previous request, a jerk, a usable speed or a frame time.
+function VEH.kCmdJerkLimit(kCmd, prev, jerk, v, dt)
+  if not (num(kCmd) and num(prev) and num(jerk) and num(v) and num(dt)) or v <= 1 or dt <= 0 or jerk <= 0 then
+    return kCmd
+  end
+  local step = jerk * dt / (v * v)
+  return clamp(kCmd, prev - step, prev + step)
+end
+
+-- (q165b) The lane line that began less than LANE_FULL_HOLD ago stays; a sharp solo turn, a pass or an evasion
+-- (VEH.passBusy), an evasion still being decided or an obstacle already seen (its candidates may need the full
+-- road) and the safety direction (full -> lane) are never held.
+function VEH.laneFullHold(mode, soloTurn)
+  if mode ~= "full" or soloTurn or st.laneMode ~= "lane" or not st.laneModeT or VEH.passBusy() then return mode end
+  if (st.ev and st.ev.cur ~= nil) or st.obstacle ~= nil then return mode end -- (Codex review)
+  return st.t - st.laneModeT < VEH.LANE_FULL_HOLD and "lane" or mode
+end
 -- The aim-point blend delayed the move and raised the lateral peak at 45-68 fps in the 51B traces.
 VEH.AIM_BLEND_OTHER = false
 
@@ -7313,14 +7685,32 @@ end
 
 -- Leave the curvature needed for a bend available. Use the line before the
 -- lane change, since the new line's curvature already includes the shift.
-function VEH.laneEntryLimitFits(path, pr, v, duration)
+function VEH.laneEntryLimitFits(path, pr, v, duration, lat)
+  lat = lat or VEH.LANE_ENTRY_LAT
   local endS = pr.s + v * duration + C.lookahead(v)
   for i = pr.i, #path.pts do
     local p = path.pts[i]
     if p.s > endS then break end
-    if abs(p.k) * v * v > VEH.LANE_ENTRY_LAT then return false end
+    if abs(p.k) * v * v > lat then return false end
   end
   return true
+end
+
+-- (q165) Whether a lane change may use the curvature limit: not an urgent one, and not one with the meeting car
+-- closer than the time it needs. The oncoming entry and the pass back keep their rule (LANE_ENTRY_TTC, an oncoming
+-- car must be seen); a lead entry stays immediate under LANE_ENTRY_LEAD_TTC; the others (sight gate, stopped,
+-- crossing, pass out, a line's other jump of 1 m) under LANE_ENTRY_TTC. A recovery, a crawl and the evasion's own
+-- paths are never limited.
+VEH.LANE_LIMIT_SKIP = {recover = true, crawl = true, crawl_end = true, evade_rebuild = true, evade_return = true,
+  obstacle = true, parked = true, last_resort = true}
+function VEH.laneLimitOk(kind, why, ttc0, noOncoming, urgent, jump)
+  if urgent or kind == "evade" then return false end
+  if (kind == "lane_entry" and why == "oncoming") or kind == "pass_back" then
+    return noOncoming or (ttc0 ~= nil and ttc0 >= VEH.LANE_ENTRY_TTC)
+  end
+  if not kind and (jump < 1 or VEH.LANE_LIMIT_SKIP[why]) then return false end
+  local minTtc = kind == "lane_entry" and why == "lead" and VEH.LANE_ENTRY_LEAD_TTC or VEH.LANE_ENTRY_TTC
+  return ttc0 == nil or ttc0 >= minTtc
 end
 
 function VEH.maneuverSend(c, row)
@@ -7350,19 +7740,29 @@ function VEH.passBackMeeting(v)
   local noOncoming = true
   for id, tr in pairs(traffic.tracks) do
     if tr.class == "oncoming" then noOncoming = false end
-    if tr.class == "oncoming" and num(tr.ds) and num(tr.speed) and num(tr.cosPsi) then
-      local oncoming = max(0, -tr.speed * tr.cosPsi)
-      local age = num(tr.t) and max(0, traffic.clock - tr.t) or 0
-      local ds = tr.ds - v * ownAge - oncoming * age
-      local half = ownHalf + (num(tr.len) and tr.len or 4.5) / 2
-      if ds >= -half and v + oncoming > 0 then
-        local dist = max(0, ds - half)
-        local ttc = dist / (v + oncoming)
-        if not bestTtc or ttc < bestTtc then bestDist, bestTtc, bestId = dist, ttc, id end
-      end
-    end
+    local dist, ttc = VEH.oncMeeting(tr, v, ownAge, ownHalf)
+    if ttc and (not bestTtc or ttc < bestTtc) then bestDist, bestTtc, bestId = dist, ttc, id end
   end
   return bestDist, bestTtc, bestId, noOncoming
+end
+-- One oncoming track's bumper distance and closing time on the road centre (VEH.passBackMeeting's measure); nil when
+-- it is no oncoming track, is behind the own car or does not close. ownAge/ownHalf default to the current picture.
+function VEH.oncMeeting(tr, v, ownAge, ownHalf)
+  local traffic = st.traffic
+  if not (tr and tr.class == "oncoming" and traffic and num(tr.ds) and num(tr.speed) and num(tr.cosPsi)) then
+    return nil
+  end
+  ownAge = ownAge or max(0, traffic.clock - traffic.okT)
+  ownHalf = ownHalf or (st.dims.front + st.dims.rear) / 2
+  local oncoming = max(0, -tr.speed * tr.cosPsi)
+  local age = num(tr.t) and max(0, traffic.clock - tr.t) or 0
+  local ds = tr.ds - v * ownAge - oncoming * age
+  local half = ownHalf + (num(tr.len) and tr.len or 4.5) / 2
+  if ds >= -half and v + oncoming > 0 then
+    local dist = max(0, ds - half)
+    return dist, dist / (v + oncoming)
+  end
+  return nil
 end
 
 function VEH.passBackLimitBlocked(v)
@@ -7429,21 +7829,28 @@ function VEH.jumpCheck(old, new, c, why, kind, target, dist, urgent)
   local dist0, ttc0, meeting, noOncoming = VEH.maneuverTarget(k, oldPr, kind, target, dist)
   target = meeting or target
   local T = 0
-  -- Following a lead car must keep the immediate lane entry used by pass preparation.
-  local leadEntry = kind == "lane_entry" and why == "lead"
-  if kind ~= "evade" and not leadEntry and not VEH.aimBlendBlocked() then
-    if (kind == "lane_entry" and why == "oncoming") or kind == "pass_back" then
-      if not urgent and (noOncoming or (ttc0 and ttc0 >= VEH.LANE_ENTRY_TTC)) then
-        local duration = noOncoming and VEH.LANE_ENTRY_LIMIT_MAX or min(ttc0 - VEH.BLEND_RESERVE, VEH.LANE_ENTRY_LIMIT_MAX)
-        if VEH.laneEntryLimitFits(old, oldPr, v, duration) then
-          T = duration
-          st.aimBlend = {curvatureLimit = kind, t0 = st.t, T = T}
-        end
-      end
-    elseif not kind and st.lineNow == "lane" and blend and blend.curvatureLimit then
+  -- (q165) every non-urgent lane change gets the curvature limit (see VEH.laneLimitOk); a lead entry stays immediate
+  -- only when the lead is close (pass preparation), the other urgent moves (evade, guard) stay quick.
+  if kind ~= "evade" and not VEH.aimBlendBlocked() then
+    if not kind and st.lineNow == "lane" and blend and blend.curvatureLimit then
       -- A refresh of the lane path keeps the original deadline.
       st.aimBlend = blend
-    elseif VEH.AIM_BLEND_OTHER then
+      -- (q165b, Codex review) an urgent refresh keeps the curvature cap but not the jerk limit
+      if urgent then blend.jerk = nil end
+    elseif VEH.laneLimitOk(kind, why, ttc0, noOncoming, urgent, jump) then
+      local duration = (noOncoming or not ttc0) and VEH.LANE_ENTRY_LIMIT_MAX
+        or min(ttc0 - VEH.BLEND_RESERVE, VEH.LANE_ENTRY_LIMIT_MAX)
+      local lat = VEH.LANE_ENTRY_LAT * VEH.LV.of(st.level).laneShare -- (q165) the level scales it
+      if VEH.laneEntryLimitFits(old, oldPr, v, duration, lat) then
+        T = duration
+        -- (q165b) no jerk limit on a pass's own moves: a rate limit inside the tracking loop lagged the return and
+        -- raised its lateral peak (test_vown_pass Q51C at 60 and 68 fps), and the delayed move out or back cost the
+        -- tight passes their margin (X-C1 contact at J 15-25, M4 gap return at 12)
+        st.aimBlend = {curvatureLimit = kind or "line_other", t0 = st.t, T = T, lat = lat,
+          jerk = kind ~= "pass_back" and kind ~= "pass_out" and why ~= "lead"
+            and VEH.LANE_ENTRY_JERK * VEH.LV.of(st.level).laneShare or nil}
+      end
+    elseif VEH.AIM_BLEND_OTHER and not urgent then
       -- Carry the remaining offset into a replacement so the target is continuous.
       VEH.blendAim(oldAim, blend)
       local dx, dy = oldAim.x - newAim.x, oldAim.y - newAim.y
@@ -7977,6 +8384,7 @@ local function evadeIo(c)
       end
       c.send("evade", id, f)
       VEH.standEvade(c, f)
+      VEH.knobEvade(c, f)
       VEH.dbgEvade(f)
       VEH.obsSampleEvade(f)
     end,
@@ -8017,7 +8425,7 @@ local function evasionStep(c, k, pr)
     -- (E3 fix 4: the commit is the decision - the evader's start event comes after it)
     if st.obsSmp and not st.obsSmp.sent then st.obsSmp.evade, st.obsSmp.why = "start", nil end
     VEH.obsSampleEnd(c, "evaded")
-    st.obsStopS, st.obstacle, st.obsSmp = nil, nil, nil
+    st.obsStopS, st.obstacle, st.obsSmp, st.obsGhost, st.obsLast = nil, nil, nil, nil, nil
     rec.rebuild = true
     rec.standing = ctx.obs and ctx.obs.standing or nil
     VEH.committed(c, rec)
@@ -8344,7 +8752,9 @@ function VEH.laneStep(c, k, pr)
   if soloTurn then mode = "full" end
   st.lineGate = mode == "full" and not soloTurn and VEH.fullLineGate(k, st.lineGate) or nil
   if st.lineGate then mode = "lane" end
+  mode = VEH.laneFullHold(mode, soloTurn) -- (q165b)
   local changed = mode ~= (st.laneMode or "full")
+  if changed and mode == "lane" then st.laneModeT = st.t end -- (q165b)
   st.laneMode = mode
   -- (0.4.7) the lane wanted but the window not lane-eligible (no lane
   -- counts, the road not assumed two-way): a line_ne event (why
@@ -8359,6 +8769,7 @@ function VEH.laneStep(c, k, pr)
   st.laneNE = ne
   VEH.lanePickStep(c, k, pr)
   VEH.meetStep(c, k, pr)
+  VEH.swerveStep(c, k, pr)
   VEH.laneCapsStep(c, k)
   -- (veh_ms: the switch and its caps; a rebuild's time is the window's path_ms)
   st.vehMs = (st.vehMs or 0) + VEH.stopTimer(timer)
@@ -8561,6 +8972,44 @@ function VEH.tuned(name, default)
   return default
 end
 
+-- (q137, docs/briefs/q137_crash_knobs.md) The knobs that most directly decide whether the own car runs into
+-- traffic or an obstacle, with the values in force this run (style, module constants, VEH.tuned): logging
+-- groundwork for learning them later from crash / near labels. Nothing reads this back; it changes no behaviour.
+function VEH.crashKnobs()
+  local sty, f = VEH.style(), VEH.n2
+  return {
+    -- the vehicle guard and following
+    react = f(VEH.GD.REACT), lead_confirm_s = f(VEH.GD.LEAD_CONFIRM_S), min_gap = f(sty.minGap),
+    obs_delay = f(sty.obsDelay), follow_t = f(sty.followT), lead_decel_max = f(sty.leadDecelMax),
+    guard_lat0 = f(sty.guardLat0), guard_horizon = f(sty.guardHorizon),
+    -- a pass and the oncoming lane
+    side_gap = f(sty.sideGap), pass_side_gap = f(sty.passSideGap), oncoming_gap = f(sty.oncomingGap),
+    reserve_tail = f(sty.reserveTail), pass_gap = f(sty.passGap), pass_divider_t = f(sty.passDividerT),
+    -- a standing car, the squeeze and the evader
+    stuck_wait = f(sty.stuckWait), squeeze_gap = f(sty.squeezeGap), squeeze_v = f(sty.squeezeV),
+    evade_margin = f(EV.MARGIN), edge_extra = f(CN.EDGE_EXTRA), edge_extra3 = f(CN.EDGE_EXTRA3), escalate_s = table.concat(VEH.ESCALATE_S, "/"),
+    stand_wait_s = f(VEH.tuned("stand_wait_s", VEH.STAND_WAIT_S)), standoff_s = f(VEH.tuned("standoff_s", VEH.STANDOFF_S)),
+    -- crossing cars and narrow meetings
+    cross_stop_gap = f(VEH.CR.STOP_GAP), cross_gap = f(sty.crossGap), cross_pad = f(sty.crossPad),
+    meet_gap = f(sty.meetGap), narrow_meet = f(sty.narrowMeet),
+  }
+end
+
+-- One "crash_knobs" log record when the knobs' values differ from the last one logged this run (the first call of a
+-- run always logs): why = "start" at the run's start; a value learned and applied mid-run would call it again.
+function VEH.crashKnobsLog(c, why)
+  local knobs, keys = VEH.crashKnobs(), {}
+  for key in pairs(knobs) do keys[#keys + 1] = key end
+  table.sort(keys)
+  local parts = {}
+  for i, key in ipairs(keys) do parts[i] = key .. "=" .. tostring(knobs[key]) end
+  local sig = table.concat(parts, ";")
+  if st.knobSig == sig or not (type(c) == "table" and c.send) then return end
+  st.knobSig = sig
+  knobs.why, knobs.tuned = why, st.tune ~= nil and 1 or 0
+  c.send("crash_knobs", st.runId, knobs)
+end
+
 function M.start(r, _, opts, c)
   local w = window(opts)
   -- a profiling move's path is its exact geometry (fearless_vprofile): the
@@ -8599,6 +9048,8 @@ function M.start(r, _, opts, c)
   VEH.powerLoad(r.profile) -- (L1) the car's envelope from its profile
   st.geo.centreLat = M.centreLat()
   st.passageOf = VEH.passage -- rebuildProfile's passage caps (above VEH's declaration)
+  st.calmOf = VEH.calmOf -- and the calm side's limits (q103 phase 3)
+  st.hiGrip = VEH.hiGrip -- and the permanent bend share above 100 % (q162)
   st.turnCapsOf = VEH.turnCaps -- and its wide turns' caps
   VEH.hwPrep(w.pts) -- the first window's width memory (0.4.2 9a)
   -- the menu cap before the first window: its bounds read it (searching)
@@ -8667,6 +9118,7 @@ function M.start(r, _, opts, c)
     -- (L1: the opposing-lane log is active this run, VEH.oppStep; a run
     -- without a crossing then reads 0 s, not unknown)
     c.send("opp", r.id, {phase = "on"})
+    VEH.crashKnobsLog(c, "start")
   end
   driveStep(c, k, 0)
   return true
@@ -9464,24 +9916,29 @@ function VEH.passExplore(id)
 end
 
 -- (q109) A separate draw after passExplore, held for this lead's generation across plans and retries.
+-- (q151) Drawn lazily among the lengths that fit (fit), in the first plan round of the generation with more than one:
+-- explore with PASS_FLEX_P, the wanted length uniform over fit (p = PASS_FLEX_P / #fit), else no want (p = 1 - P).
+-- No fit to choose from (one length) and no draw held: nil, the plan's row says void "no_fit".
 VEH.PASS_FLEX_P = 1 / 2
 VEH.PASS_FLEX = {10, 35, 60}
-function VEH.passFlexDraw(id)
+function VEH.passFlexDraw(id, fit)
   local e, gen = st.explore, VEH.trackGen(id)
   local draw = e.passFlex[id]
-  if not draw or draw.gen ~= gen then
+  if (not draw or draw.gen ~= gen) and #fit > 1 then
+    local n = #fit
     local u, p = e.rng(), VEH.PASS_FLEX_P
     local want
     if u < p then
-      p = p / #VEH.PASS_FLEX
-      want = VEH.PASS_FLEX[1 + math.floor(u / p)]
+      p = p / n
+      want = fit[min(n, 1 + math.floor(u / p))]
     else
       p = 1 - p
     end
     draw = {gen = gen, want = want, p = p}
     e.passFlex[id] = draw
   end
-  return draw
+  if draw and draw.gen == gen then return draw end
+  return nil
 end
 
 function VEH.meetExplore(id, gen)
@@ -11404,6 +11861,14 @@ function VEH.meetOnc(m)
   return m ~= nil and (m.class == "oncoming" or (m.class == "stopped" and VEH.meetStripKeep(m)))
 end
 
+-- (q161) meetStep's record hysteresis: a probing record (no strip yet) is
+-- dropped "fits" only when the room exceeds the need by MEET_FIT_MARGIN (m)
+-- for MEET_FIT_HOLD_S (s) without a break; a new record for the same car
+-- waits MEET_REPROBE_T (s) after that drop unless the room is under the need
+-- by MEET_FIT_MARGIN.
+VEH.MEET_FIT_MARGIN = 0.3 -- m
+VEH.MEET_FIT_HOLD_S = 0.5 -- s
+VEH.MEET_REPROBE_T = 1.5 -- s
 function VEH.meetStep(c, k, pr)
   local m, ml, MT = st.laneMeet, st.meetLane, VEH.MT
   local tracks = st.traffic and st.traffic.tracks
@@ -11450,7 +11915,14 @@ function VEH.meetStep(c, k, pr)
       -- (no new strip record on a bad picture, VEH.picHold, 0.4.4 P6)
       if VEH.zonePending() or not VEH.planPic() then return end
       local _, room = VEH.narrowSpan(pr, m, d, tr, false, true)
-      if room >= 2 * d.halfWidth + 2 * VEH.meetSpare(tr) then return end
+      local need = 2 * d.halfWidth + 2 * VEH.meetSpare(tr)
+      if room >= need then return end
+      -- (q161) not again at once for the car a "fits" drop just ended, unless
+      -- the room is now clearly under the need (room hovering at the
+      -- threshold made 8 probe/drop pairs in 1.3 s, log 220832)
+      local rp = st.meetReprobe
+      if rp and rp.id == m.id and rp.gen == tr.gen and st.t - rp.t < VEH.MEET_REPROBE_T
+        and room > need - VEH.MEET_FIT_MARGIN then return end
       ml = {id = m.id, gen = tr.gen, ver = 0, sig = 0}
       st.meetLane = ml
     end
@@ -11458,10 +11930,19 @@ function VEH.meetStep(c, k, pr)
       -- (0.4.3 5e: a record started on a path before the meeting zone, or
       -- on a meeting that came closer, given up once the road's own bound
       -- fits B1's meeting: that meeting is B1's, at the cap)
+      -- (q161) only when it fits by MEET_FIT_MARGIN for MEET_FIT_HOLD_S
+      -- without a break: the create and drop thresholds were the same room
       local _, room = VEH.narrowSpan(pr, m, d, tr, false, true)
-      if room >= 2 * d.halfWidth + 2 * VEH.meetSpare(tr) then
-        VEH.meetDrop(c, "fits")
-        return
+      local need = 2 * d.halfWidth + 2 * VEH.meetSpare(tr)
+      if room >= need + VEH.MEET_FIT_MARGIN then
+        ml.fitT = ml.fitT or st.t
+        if st.t - ml.fitT >= VEH.MEET_FIT_HOLD_S - 1e-9 then
+          st.meetReprobe = {id = m.id, gen = tr.gen, t = st.t}
+          VEH.meetDrop(c, "fits")
+          return
+        end
+      else
+        ml.fitT = nil
       end
     end
     ml.m, ml.liveT = m, st.t
@@ -11556,6 +12037,254 @@ function VEH.meetCtx(a)
   return {inner = ml.inner, sA = a.fromS + min(y, z) - half - VEH.CAP_PAST,
     sZ = a.fromS + max(y, z) + half + VEH.CAP_PAST, shoulder = VEH.PK.MEET_SHOULDER - EV.MARGIN,
     slack = CN.STRIP_SLACK, strip = strip and function(pts) return CN.stripProfile(pts, strip.pts) end or nil}
+end
+
+-- (q140a) An oncoming car whose lateral band overlaps the own line's where
+-- they meet, on a road the meeting code calls wide (a car that turned round
+-- at a junction and drives at us in our lane, the 0.4.29 drive 236 s): the
+-- line goes to the free side by the car's real lateral position (the lane it
+-- vacated, or the outer side), at the speed the profile gives; no stop for
+-- it. st.swerve = {id, gen, d0 (the own line's offset when the record began;
+-- the overlap is judged against it, so the line moving off does not end it),
+-- side, bound (meet.swerve), built (the bound the window was built with), sig
+-- (in VEH.laneKey), lastT (when the overlap last held)}. Dropped when the car
+-- has cleared the band by SWERVE_REL m for SWERVE_HOLD s, is no longer
+-- oncoming/moving, or passed. Where no corridor of LANE_MIN_W fits the line
+-- stays in its lane (meet.swerveRaise) and the vehicle guard brakes as ever.
+VEH.SWERVE_REL = 0.3   -- m: the overlap must clear this much more before the record ends
+VEH.SWERVE_HOLD = 1.0  -- s: ... for this long
+VEH.SWERVE_MAX_SHIFT = 3.0 -- m: the longest lateral shift of the own line a swerve asks
+VEH.SWERVE_SETTLE = 0.6 -- m: the own car this near its line may start a swerve
+VEH.SWERVE_SLACK = 0.25 -- share of the way to the meeting: the stretch's slack each side (swerveCtx)
+VEH.SWERVE_SLACK_MIN = 8 -- m: ... at least
+VEH.SWERVE_REPLAN = 0.3 -- m: the bound moving this much since the build rebuilds the window
+function VEH.swerveInput(tr, m, ownD, hold, pad)
+  local sty = VEH.style()
+  local dpsi = tr.dpsi
+  if num(tr.byaw) and tr.pr and num(tr.pr.yaw) then dpsi = tr.byaw - tr.pr.yaw end
+  return {d = tr.d, len = num(tr.len) and tr.len or m.len or 4.5,
+    wid = num(tr.wid) and tr.wid > 0 and tr.wid or VEH.TR.DEFAULT_WID, dpsi = dpsi, ownD = ownD,
+    halfWidth = st.dims.halfWidth, pad = pad or ((sty.guardLat0 or 0) + (sty.meetGap or 0.3)),
+    hold = hold, rhd = st.rhd == true}
+end
+
+-- The swerve's bounds, full pad and least pad, per side (meet.swerve): pref, {neg, pos}.
+-- The full pad of a swerve's free-side bound: the guard's own envelope at the end of the bodies' overlap (its
+-- lateral uncertainty guardLat0 + UNC_LAT_RATE t, t the time to that end at the closing speed), SWERVE_PAD_SLACK
+-- more. The fixed guardLat0 + meetGap left the planned line 0.2 m inside the guard's box at 3 s and it braked.
+VEH.SWERVE_PAD_SLACK = 0.1 -- m
+function VEH.swerveFullPad(m, v)
+  local d = st.dims
+  local span = max(m.gap or 0, 0) + (d and d.front + d.rear or 4.5) + (m.len or 4.5)
+  local t = span / max(v + (num(m.vO) and m.vO or 0), VEH.LM.CLOSE_MIN)
+  return (VEH.style().guardLat0 or 0) + VEH.TR.UNC_LAT_RATE * t + VEH.SWERVE_PAD_SLACK
+end
+
+function VEH.swerveBounds(tr, m, d0, padFull)
+  -- (the trigger: the bodies themselves, the least pad, overlap the own line; a car that holds its lane with
+  -- room is the meeting cap's, not a swerve's. The bounds then take the full pad first, the least second)
+  local least, pref = VEH.MT.swerve(VEH.swerveInput(tr, m, d0, 0, VEH.style().meetGap or 0.3))
+  if not least then return nil end
+  local full = VEH.MT.swerve(VEH.swerveInput(tr, m, d0, math.huge, padFull))
+  -- (a side whose line shift is longer than SWERVE_MAX_SHIFT is no swerve's: a car on the centre line is passed on
+  -- the near side or not at all, not by crossing in front of it)
+  local b = {neg = {full.neg, least.neg}, pos = {full.pos, least.pos}}
+  if d0 - least.neg > VEH.SWERVE_MAX_SHIFT then b.neg = {} end
+  if least.pos - d0 > VEH.SWERVE_MAX_SHIFT then b.pos = {} end
+  if #b.neg == 0 and #b.pos == 0 then return nil end
+  if #b[pref] == 0 then pref = pref == "neg" and "pos" or "neg" end
+  return pref, b
+end
+
+-- Whether a pass, a pass plan or wish, or a manoeuvre is pending or running: its reservations rule the oncoming
+-- lane, so neither the swerve nor the guard's skip of a clearing car apply (q140a: the 0.4.30 behaviour).
+function VEH.passBusy()
+  return st.pass ~= nil or st.passPlan ~= nil or st.passWant ~= nil or st.man ~= nil
+    or (st.ev ~= nil and st.ev.rec ~= nil)
+end
+
+-- Whether the free side of a swerve (the lane the car vacated, pref) holds another car on the meeting's
+-- stretch: a moving or standing track other than the met car's, on the free side of its offset, that is on the
+-- stretch (from the own place to SWERVE_FREE_M past the met car) or reaches it before the own car has passed
+-- (its speed over the time the own car needs to the stretch's end). A track without a place counts as there.
+VEH.SWERVE_FREE_M = 15 -- m: the margin past the met car
+VEH.SWERVE_FREE_SIDE = 0.8 -- m: a track this far to the free side of the met car's offset is on it
+function VEH.swerveFreeSideBusy(tr, m, pref, pr, k)
+  local T, d = st.traffic, st.dims
+  if not (T and T.tracks and d and st.path and pr and num(pr.s)) then return true end
+  local v = max(num(k.u) and k.u or 0, 1)
+  local sEnd = m.s + (m.len or 4.5) / 2 + d.front + VEH.SWERVE_FREE_M
+  local tEnd = max(sEnd - pr.s, 0) / v
+  for id, o in pairs(T.tracks) do
+    if id ~= m.id and (o.class == "oncoming" or o.class == "stopped") then
+      local pq = num(o.x) and num(o.y) and P.project(st.path, o.x, o.y, nil, o.z) or nil
+      if not (pq and num(pq.s) and num(o.d)) then return true end
+      local free = pref == "neg" and o.d < tr.d - VEH.SWERVE_FREE_SIDE or pref == "pos" and o.d > tr.d + VEH.SWERVE_FREE_SIDE
+      local vo = o.class == "oncoming" and num(o.speed) and o.speed or 0
+      if free and pq.s > pr.s - d.rear and pq.s - vo * tEnd - (o.len or 4.5) / 2 <= sEnd then return true end
+    end
+  end
+  return false
+end
+
+-- (q140A review) The bounds a record may use: swerveRaise switches to the other side when the preferred one has no
+-- room, so each side whose bounds are kept has passed swerveFreeSideBusy; a busy other side is emptied (swerveRaise
+-- then skips it). nil (no swerve, the guard decides) when the preferred side itself is busy.
+VEH.SWERVE_RECHECK = 0.25 -- s: the traffic check of a running record is repeated this often
+function VEH.swerveSafe(tr, m, pref, b, pr, k)
+  local other = pref == "neg" and "pos" or "neg"
+  if #b[pref] == 0 or VEH.swerveFreeSideBusy(tr, m, pref, pr, k) then return nil end
+  local out = {neg = b.neg, pos = b.pos}
+  if #b[other] > 0 and VEH.swerveFreeSideBusy(tr, m, other, pr, k) then out[other] = {} end
+  return pref, out, pref .. (#out[other] > 0 and "+" or "")
+end
+
+-- SWERVE_ON: the swerve (A) is on (0.4.33, q140a): the bounds' own steeper slope (meet.SWERVE_SLOPE), the guard's
+-- envelope in the free side's pad (swerveFullPad), the stretch's slack (swerveCtx) and the speed cap where the shift
+-- would not be made (swerveCap) let the line be out before the bodies meet (docs/briefs/q140a_oncoming_swerve.md).
+VEH.SWERVE_ON = true
+function VEH.swerveStep(c, k, pr)
+  if not VEH.SWERVE_ON then
+    -- (switched off: a record left over would keep its lane|w key and bounds)
+    if st.swerve then st.swerve, st.profDirty = nil, true end
+    return
+  end
+  local sw, L = st.swerve, st.laneL
+  local m = L and L.meetOnc
+  local tracks = st.traffic and st.traffic.tracks
+  local tr = m and tracks and tracks[m.id]
+  local live = tr ~= nil and tr.class == "oncoming" and not m.narrow and num(tr.d) and num(m.s) and num(m.vO)
+    and m.vO >= VEH.MEET_MOVE_V and st.laneMode == "lane" and not VEH.passBusy()
+    and not st.narrowStop and st.dims ~= nil and st.path ~= nil and st.path.lineMode == "lane"
+    and not VEH.meetPassed(tr, pr)
+  local ownD = live and VEH.devAtS(st.path, m.s) or nil
+  if not num(ownD) then live = false end
+  if sw then
+    local same = live and sw.id == m.id and sw.gen == tr.gen
+    if same then
+      -- (the overlap judged against the own line when the record began)
+      -- (q140A review: the frozen pad never falls but grows with the remaining time, as the guard's box does when the own
+      -- car brakes)
+      sw.padFull = max(sw.padFull, VEH.swerveFullPad(m, max(num(k.u) and k.u or 0, 0)))
+      local pref, b = VEH.swerveBounds(tr, m, sw.d0, sw.padFull)
+      if pref then
+        sw.lastT, sw.m, sw.mt = st.t, m, st.t
+        local due = abs(b[pref][1] - sw.built) > VEH.SWERVE_REPLAN
+        if due or st.t - sw.chkT >= VEH.SWERVE_RECHECK then
+          local p2, b2, key = VEH.swerveSafe(tr, m, pref, b, pr, k)
+          -- (the replan's preferred side is busy: the other, if it passes the same check, else none)
+          if not p2 then p2, b2, key = VEH.swerveSafe(tr, m, pref == "neg" and "pos" or "neg", b, pr, k) end
+          sw.chkT = st.t
+          if not p2 then
+            -- (no side the traffic check passes: the line stays in its lane, the guard is the last resort)
+            st.swerve, st.profDirty = nil, true
+            return
+          end
+          if due or key ~= sw.key then
+            sw.pref, sw.b, sw.built, sw.key, sw.sig = p2, b2, b2[p2][1], key, sw.sig + 1
+          end
+        end
+      elseif VEH.MT.swerve(VEH.swerveInput(tr, m, sw.d0, VEH.SWERVE_REL, VEH.style().meetGap or 0.3)) then
+        -- (q140A re-review: the held bounds get the same periodic traffic check; a side that turned busy ends the hold)
+        if st.t - sw.chkT >= VEH.SWERVE_RECHECK then
+          sw.chkT = st.t
+          local p2, b2, key = VEH.swerveSafe(tr, m, sw.pref, sw.b, pr, k)
+          if not p2 then
+            st.swerve, st.profDirty = nil, true
+            return
+          end
+          if key ~= sw.key then sw.b, sw.key, sw.sig = b2, key, sw.sig + 1 end
+        end
+        sw.lastT, sw.m, sw.mt = st.t, m, st.t
+      end
+    end
+    if (live and not same) or st.t - sw.lastT >= VEH.SWERVE_HOLD then
+      st.swerve, st.profDirty = nil, true
+    end
+    return
+  end
+  if not live or tr.gen == nil or (tr.dFix or 0) < VEH.GD.SETTLE_FIXES or not VEH.picOk() or not VEH.planPic() then
+    return
+  end
+  -- (the own car on its line: one still returning from a pass or a manoeuvre has a lateral move of its own)
+  if not (pr and num(pr.lat) and abs(pr.lat) <= VEH.SWERVE_SETTLE) then return end
+  -- (q156o) nor one coming back into its lane from a pass out past the divider: the return's line starts at the car
+  -- (pr.lat ~ 0), so its offset at the meeting was still in the oncoming lane, beyond the oncoming car's centre, and the
+  -- swerve went to that outer side (bound -4.27): the line held out there, the guard waited and the car stood in the
+  -- oncoming lane until the car it waited for hit it
+  if st.laneEntry and st.passOutT and st.t - st.passOutT < VEH.LANE_AFTER_PASS then return end
+  -- (the pad frozen at the start: it falls as the cars close, and a bound that moved back would pull the line back)
+  local padFull = VEH.swerveFullPad(m, max(num(k.u) and k.u or 0, 0))
+  local pref, b = VEH.swerveBounds(tr, m, ownD, padFull)
+  if not pref then return end
+  local key
+  pref, b, key = VEH.swerveSafe(tr, m, pref, b, pr, k)
+  if not pref then return end
+  st.swerve = {id = m.id, gen = tr.gen, d0 = ownD, pref = pref, b = b, built = b[pref][1], sig = 1, padFull = padFull,
+    lastT = st.t, m = m, mt = st.t, chkT = st.t, key = key}
+  if st.swerveLogged ~= m.id then
+    st.swerveLogged = m.id
+    c.send("meet", st.runId, {id = m.id, phase = "swerve", reason = "oncoming_lat", side = pref, bound = round2(b[pref][1]),
+      own = round2(ownD), car = round2(tr.d), ds = round2(m.ds), v = round2(max(k.u, 0))})
+  end
+end
+
+-- The swerve's speed cap (q140a): only when the shift still left (to the least bound, from the line at the car) cannot be
+-- made before the bodies meet at the current speed: the fastest speed at which the soft-start slide of line.laneEntryLength
+-- (LANE_ALAT m/s^2 sideways, the lane change's own limit) fits in the way to the first overlap. nil while it fits, no
+-- general slowdown; never under SWERVE_VMIN (below that the guard decides). Steps of 0.5 m/s: the caps are rebuilt on change.
+VEH.SWERVE_VMIN = 8 -- m/s
+function VEH.swerveCap(k)
+  local sw = st.swerve
+  local m = sw and sw.m
+  if not (m and st.path and st.dims and num(k.rx) and num(k.ry) and num(m.ds) and num(m.gap)) then return nil end
+  local pr = P.project(st.path, k.rx, k.ry, nil, k.z)
+  local dev = pr and num(pr.s) and VEH.devAtS(st.path, pr.s)
+  local bound = sw.b[sw.pref]
+  bound = bound and (bound[2] or bound[1])
+  if not (num(dev) and num(bound)) then return nil end
+  local h = sw.pref == "pos" and bound - dev or dev - bound
+  if h <= 0.05 then return nil end
+  local v = max(num(k.u) and k.u or 0, 0)
+  local moved = v * (st.t - (sw.mt or st.t))
+  local half = ((st.dims.front + st.dims.rear) + (m.len or 4.5)) / 2
+  local vO = num(m.vO) and m.vO or 0
+  -- (q140A review: the way to the first overlap is read at the speed asked about: slowing down lets the oncoming car
+  -- cover more of the closing gap, so the own share gap * vc / (vc + vO) falls with vc)
+  local function room(vc)
+    local y = max(m.gap, 0) * vc / max(vc + vO, VEH.LM.CLOSE_MIN) - moved
+    return min(y, m.ds - moved) - half
+  end
+  if LN.laneEntryLength(h, v) <= room(v) then return nil end
+  local lo = VEH.SWERVE_VMIN
+  if v <= lo then return nil end
+  -- (the fit is not monotone in the speed once the room depends on it: the fastest half-m step that fits, from the top)
+  for c = math.floor(v * 2) / 2, lo, -0.5 do
+    if c < v and LN.laneEntryLength(h, c) <= room(c) then return c end
+  end
+  return lo
+end
+
+-- line.bounds' opts.swerve for a window anchored by a (anchorFor; nil without
+-- a record): the cap on the meeting's stretch as VEH.meetCtx places it (the
+-- car's speed, no slowing cap), the own side's bound open from the car's
+-- place.
+function VEH.swerveCtx(a)
+  local sw = st.swerve
+  local m = sw and sw.m
+  if not (m and a and num(a.fromS)) then return nil end
+  local k = kinematics()
+  local v = k and max(num(k.u) and k.u or 0, 0) or 0
+  local moved = v * (st.t - (sw.mt or st.t))
+  local z = m.ds - moved
+  local y = max(m.gap, 0) * v / max(v + m.vO, VEH.LM.CLOSE_MIN) - moved
+  local half = ((st.dims and st.dims.front + st.dims.rear or 4.5) + (m.len or 4.5)) / 2
+  -- (the meeting's place is read at today's speeds: the plan speeds up or slows down and the cars meet earlier or
+  -- later. The stretch is SWERVE_SLACK of the way wider each side, else the line came back before the guard's sweep
+  -- reached the cars: its planned line there was 0.5 m short of the box and it braked)
+  local slack = max(VEH.SWERVE_SLACK_MIN, VEH.SWERVE_SLACK * max(y, z, 0))
+  return {pref = sw.pref, b = sw.b, sA = a.fromS + min(y, z) - half - VEH.CAP_PAST - slack,
+    sZ = a.fromS + max(y, z) + half + VEH.CAP_PAST + slack, openA = a.fromS - (st.dims and st.dims.rear or 0)}
 end
 
 -- After a solved lane build of pts (opts: windowOpts'; path: the build):
@@ -12140,8 +12869,12 @@ end
 
 -- (q125 B) The bold sight of a pull-out that has waited (VEH.sightWaited), at its acceptance and (R.waited) its re-checks.
 function VEH.waitedSight(iv, ego, prof, style, sight, need, needSp, skip, hyst)
-  if not (num(sight) and num(needSp) and sight >= VEH.SIGHT_SHARE * needSp) then return nil end
+  if not (num(sight) and num(needSp)) then return nil end
   local hm, dv = VEH.RS.boldNeed(iv, ego, prof, style, {stopA = stopCap()})
+  -- (q164d) The share must hold at the divider's crossing: the sight and the respawn need both lose the stretch dv as the
+  -- car closes in (a wall's sight shrinks 1:1), so sight - dv >= SHARE x (needSp - dv). A flat share decayed on a wall
+  -- bend, committed the pass and aborted it 1.5 s later.
+  if not (num(dv) and sight >= VEH.SIGHT_SHARE * needSp + (1 - VEH.SIGHT_SHARE) * max(dv, 0)) then return nil end
   return VEH.passSightOk(sight, need, needSp, {tol = 0, bold = VEH.passBold(need, skip, hm, dv, hyst)})
 end
 
@@ -12564,17 +13297,26 @@ function VEH.parkProbe(k)
   return obs
 end
 
--- (q134b, docs/briefs/q134_standing_car.md) The standstill escalation of a standing car's
+-- (q134b, docs/briefs/q134_standing_car.md, q140) The standstill escalation of a standing car's
 -- probe: the own car stood still (below STILL_V) behind a standing blocker
 -- for stuckWait + ESCALATE_S[n] s, measured from the moment stuckWait was
 -- reached, in both the car's own standstill and the blocker's. Level 1:
 -- the active old static constraints' margin drops to the squeeze gap and
 -- their passing side may flip; 2: the shoulder allowance grows by
--- cons EDGE_EXTRA; 3: reserved (a crawl over a low obstacle). It resets as
--- soon as the own car moves, the blocker moves or changes, or the probe
--- no longer reports it (a gap of ESCALATE_GAP s between calls).
+-- cons EDGE_EXTRA; 3: by cons EDGE_EXTRA3 (q156) and (q134c,
+-- docs/briefs/q134c_over.md) a failed candidate also gets an over twin that crawls over the movable
+-- static obstacles (<= EVR.OVER_MAX high, at the squeeze speed, never over a car).
+-- (q140) The clock (st.esc.seen: since a near standing blocker was first reported) is the
+-- car's: VEH.escMotion runs every frame and drops it when the car moves. It does NOT
+-- end when the probe stops reporting a blocker: the pass planner and the parked probe pass a standing car
+-- between them (a pass plan's cars are skipped by the probe, VEH.parkProbe), and the
+-- probe's gaps or another car's turn (the one standing beyond, ESCALATE_NEAR) reset
+-- the clock in the 0.4.29 drive (docs/briefs/q140_standing_centre.md), so level 1 came
+-- after 22 s and level 2 was lost again. A blocker that moves resets its own
+-- stillFor (the held time takes the lesser of the two), a blocker that is not near
+-- is no blocker the car waits behind (no level, no reset).
 VEH.ESCALATE_S = {8, 15, 30}
-VEH.ESCALATE_GAP = 1.5
+VEH.ESCALATE_NEAR = 25 -- m: the front gap within which a standing car is the one waited behind
 -- Whether active constraint cn is a static obstacle the escalation may change
 -- (never a car: a parked car's or an overtake's, fearless/parked, fearless/pass).
 function VEH.escalateMovable(cn)
@@ -12582,24 +13324,40 @@ function VEH.escalateMovable(cn)
   return id ~= nil and VEH.PK.trackOf(id) == nil and VEH.PS.trackOf(id) == nil
 end
 
+-- (q140) Every frame: the own standstill clock of the escalation. Standing = below STILL_V in the
+-- drive direction and as a body (rolling back or sliding is movement). Returns whether it stands.
+function VEH.escMotion(k)
+  local still = abs(k.u) < STILL_V and not (num(k.speed) and k.speed >= STILL_V)
+  if not still then
+    st.esc = nil
+    return false
+  end
+  if not st.esc then st.esc = {since = st.t, level = 0} end
+  return true
+end
+
 -- The ctx.escalate of obstacle obs (the standing car's probe) at the own car k,
 -- or nil below level 1. Logs "evade_escalate" when the level rises.
 function VEH.escalate(c, k, obs)
-  local e = st.esc
   local tr = obs and obs.track and st.traffic and st.traffic.tracks and st.traffic.tracks[obs.track]
   local wait = VEH.style().stuckWait
-  local still = abs(k.u) < STILL_V and not (num(k.speed) and k.speed >= STILL_V) and tr ~= nil and (tr.speed or 0) < VEH.TR.STILL_V
-  if not (e and e.id == obs.id and st.t - e.last <= VEH.ESCALATE_GAP) then
-    e = {id = obs.id, level = 0}
-    st.esc = e
-  end
-  e.last = st.t
-  if not still then
-    e.since, e.level = nil, 0
+  if not VEH.escMotion(k) then return nil end
+  local e = st.esc
+  if not (obs and num(obs.d)) or obs.d > VEH.ESCALATE_NEAR then return nil end
+  if not (tr ~= nil and (tr.speed or 0) < VEH.TR.STILL_V) then
+    e.level, e.seen, e.blk = 0, nil, nil
     return nil
   end
-  e.since = e.since or st.t
-  local held = num(wait) and min(st.t - e.since, num(tr.stillFor) and tr.stillFor or 0) - wait or -1
+  -- (q140 review) Another near blocker continues the clock only while the one it started
+  -- behind still stands (the probe's turn to the car beyond); one that left or moved in a
+  -- probe lapse ends that wait, and the new blocker's starts now.
+  if e.seen and e.blk ~= obs.track then
+    local was = e.blk and st.traffic.tracks[e.blk]
+    if not (was and (was.speed or 0) < VEH.TR.STILL_V) then e.level, e.seen = 0, nil end
+  end
+  -- (the car's standstill before the probe first reported a near standing blocker is another wait's: not counted)
+  if not e.seen then e.seen, e.blk = st.t, obs.track end
+  local held = num(wait) and min(st.t - e.seen, num(tr.stillFor) and tr.stillFor or 0) - wait or -1
   local level = 0
   for i, t in ipairs(VEH.ESCALATE_S) do
     if held >= t then level = i end
@@ -13035,14 +13793,22 @@ function VEH.nearInputs(plan, pw, v, now)
   local a = plan.abilities and plan.abilities.aAcc
   local opts = {rhd = st.rhd ~= true, others = others, obstacles = obstacles, vMax = max(v, num(plan.vWish) and plan.vWish or v),
     aAcc = num(a) and a or nil}
+  -- (q163) off 100 % (a bolder level: narrower, below it wider) a strip, a smaller gap beside the car and less speed surplus (the planner's ABS clamps)
+  local f = VEH.levelF()
+  if f ~= 0 then
+    local D, K = VEH.SH.DEFAULT, VEH.Q163
+    opts.strip, opts.side, opts.surplus = D.strip - K.STRIP_CUT * f, D.side - K.SIDE_CUT * f, D.surplus - K.SURPLUS_CUT * f
+  end
   return ego, cars, room, opts
 end
 
 -- Whether the oncoming plan's lane is clearly free: no oncoming car known on the path and the sight at the
--- plan's full need (the near side is tried otherwise).
+-- plan's full need (the near side is tried otherwise). (q103 phase B review) Below 100 % the need is the level's
+-- scaled one (VEH.passSightScale): the oncoming lane the acceptance would refuse for its extra sight is not clear.
 function VEH.nearClear(plan)
+  local k = VEH.passCalm() and VEH.passSightScale(plan) or 1
   return plan.mode == "oncoming" and not plan.oncAny and num(st.sightDist) and num(plan.need)
-    and st.sightDist >= plan.need
+    and st.sightDist >= plan.need * k
 end
 
 -- A near-side plan for the lead: PS.plan on the lanes-like footing (plan.mode "near", no oncoming lane, no sight),
@@ -13062,7 +13828,7 @@ function VEH.nearPlan(pw, v, wish, abilities, id)
     local vc = 0
     for _, c in ipairs(cars) do vc = max(vc, c.v) end
     local atEnd = res and (res.why == "unknown" or res.s and res.s - ego.s > max(EDGE.REACH, EDGE.REACH_T * v) - VEH.NEAR_LAG
-      or res.why == "speed" and opts.vMax >= vc + VEH.SH.DEFAULT.surplus)
+      or res.why == "speed" and opts.vMax >= vc + (opts.surplus or VEH.SH.DEFAULT.surplus))
     -- (only where the far reach brings NEAR_LAG m more than the ordinary one: below ~26 m/s it is the same ground, and
     -- the records beyond the ordinary reach change what the other drivers' line and meeting caps know)
     local gain = min(EDGE.REACH_MAX, EDGE.REACH_FAR_T * v) - max(EDGE.REACH, EDGE.REACH_T * v)
@@ -13867,6 +14633,7 @@ function VEH.passDecisionOutcome(c, dec)
   -- (q131 B3) a return with the oncoming car under ENC_NEAR_T s counts for the encounter; its summary follows the last
   -- outcome, a delayed one (VEH.passDecisionFlush) included
   if num(dec.oncT) and dec.oncT < VEH.ENC_NEAR_T then enc.near = true end
+  if num(dec.oncT) then enc.oncMin = min(enc.oncMin or dec.oncT, dec.oncT) end
   enc.open = enc.open - 1
   VEH.encSend(c, enc)
 end
@@ -13884,6 +14651,43 @@ function VEH.encEnd(c, enc, how, t1)
   VEH.encSend(c, enc)
 end
 
+-- (q155) The encounter's near surrogates for the learner, beside the near flag, sampled while its own lead (id and
+-- track generation) is the lead: the smallest gap to it and the smallest time to reach it (gap / closing speed, its
+-- speed known) while following behind it (a started pass closes on the lead by design: not sampled), and the hardest
+-- own braking (the speed's smoothed derivative, m/s^2, negative). A frame without that lead breaks the derivative.
+VEH.ENC_A_TAU = 0.25 -- s: the own speed's per-frame steps are noisy; their derivative is smoothed over this
+VEH.ENC_A_MAX = 15 -- m/s^2: a step beyond this is a hit or a teleport (the crash flag's), not braking
+VEH.ENC_A_DT = 0.5 -- s: a longer step (a pause, a reset) has no derivative
+VEH.ENC_TTC_DV = 0.1 -- m/s: closing slower than this is no time to reach
+function VEH.encSample(id, gap, v, vL)
+  local enc = st.enc
+  if not (enc and not enc.fin) then return end
+  local t = st.t
+  if not (num(v) and num(t) and id ~= nil and id == enc.tgt and VEH.trackGen(id) == enc.gen) then
+    enc.aT = nil
+    return
+  end
+  local tr = st.traffic and st.traffic.tracks and st.traffic.tracks[id]
+  if num(gap) and not (st.pass and not st.pass.done) then
+    enc.gapMin = min(enc.gapMin or gap, gap)
+    if num(vL) and not (tr and tr.vUnk) and v - vL > VEH.ENC_TTC_DV then
+      local ttc = max(gap, 0) / (v - vL)
+      enc.ttcMin = min(enc.ttcMin or ttc, ttc)
+    end
+  end
+  local tP, vP = enc.aT, enc.aV
+  local dt = tP and t - tP
+  if dt and dt > 0 and dt <= VEH.ENC_A_DT then
+    local a = (v - vP) / dt
+    if abs(a) <= VEH.ENC_A_MAX then
+      local a0 = enc.aF or 0
+      enc.aF = a0 + (a - a0) * min(1, dt / VEH.ENC_A_TAU)
+      enc.aMin = min(enc.aMin or 0, enc.aF)
+    end
+  end
+  enc.aT, enc.aV = t, v
+end
+
 function VEH.encSend(c, enc)
   if not enc.fin or enc.open > 0 or enc.sent then return end
   enc.sent = true
@@ -13893,7 +14697,8 @@ function VEH.encSend(c, enc)
   c.send("enc", st.runId, {arm = enc.arm, mid = enc.mid, opt = enc.opt, t0 = VEH.n2(enc.t0), t1 = VEH.n2(enc.t1),
     ts = VEH.n2(st.t),
     ["end"] = enc.fin, behind = VEH.n2(max(0, (enc.passT or enc.t1) - enc.t0)), starts = enc.starts, aborts = enc.aborts,
-    crash = enc.crash == true, near = enc.near})
+    crash = enc.crash == true, near = enc.near, gap_min = VEH.n2(enc.gapMin), ttc_min = VEH.n2(enc.ttcMin),
+    a_min = VEH.n2(enc.aMin), onc_min = VEH.n2(enc.oncMin)})
 end
 
 -- A leave can be confirmed after the pass ends, with a snapshot from within
@@ -14123,6 +14928,7 @@ end
 -- "go", "wait", "spent" (it would wait, its time is used up), "try" (it would wait, an experiment: not held, and
 -- its sight scale is the experiment's own) or "rule" (it has no say: the draw, a standing lead it would wait behind).
 function VEH.passModel(all, plan, hold, choice, choose, held, v, hw)
+  if VEH.passCalm() then return plan, hold, choice end -- (q103 phase B) the calm side: the rules alone, no release
   local arm, model = VEH.pmArm(plan)
   -- (q131 D2) an mfv 3 model judges the option too: near and lanes plans and the sight scale of a held far one
   if model and model.mfv == 3 then return VEH.passModelOpt(model, plan, hold, choice, held, v, hw) end
@@ -14157,7 +14963,7 @@ function VEH.passModel(all, plan, hold, choice, choose, held, v, hw)
     plan.pm, plan.pmK = "go", VEH.PM_K
   elseif go == false and plan.standing then
     plan.pm = "rule"
-  elseif go == false and L.held >= VEH.PM_HOLD_S then
+  elseif go == false and L.held >= VEH.pmHoldS() then
     plan.pm = "spent"
   elseif go == false then
     plan.pm, hold = "wait", "model"
@@ -14204,7 +15010,7 @@ function VEH.passModelOpt(model, plan, hold, choice, held, v, hw)
     plan.pm = "wait"
   elseif plan.standing then
     plan.pm = "rule"
-  elseif VEH.pmLead(plan.id).held >= VEH.PM_HOLD_S then
+  elseif VEH.pmLead(plan.id).held >= VEH.pmHoldS() then
     plan.pm = "spent"
   else
     local L = VEH.pmLead(plan.id)
@@ -14249,7 +15055,8 @@ function VEH.passDecision(c, f, plan, v, hw, check, abilities)
   -- (q109) Keep a change of fitted options visible even when the wait reason is the same.
   local flex, prev = plan and plan.flex, dec.rowFlex
   local sameFlex = flex == prev or flex and prev and flex.want == prev.want and flex.p == prev.p
-    and flex.got == prev.got and #flex.fit == #prev.fit
+    and flex.got == prev.got and #flex.fit == #prev.fit and flex.void == prev.void
+    and flex.freeWhy == prev.freeWhy
   -- (q131 review F8) a change of the option's side, void or the candidate sides is a new row too
   local rowKey = plan and table.concat({tostring(plan.mode), tostring(plan.optVoid), table.concat(plan.cand or {}, ","), tostring(plan.pmK),
     tostring(plan.pm)}, "|") or ""
@@ -14282,7 +15089,8 @@ function VEH.passDecision(c, f, plan, v, hw, check, abilities)
     local side = plan.mode == "oncoming" and "far" or plan.mode
     local pol = arm == "draw" and VEH.passExplore(plan.id) or nil
     opt = {side = side, k = VEH.passSightScale(plan), tail = style.reserveTail, gapS = 0, runT = style.runT,
-      src = arm, p = pol and pol.p or 1, knob = pol and pol.knob or nil, void = pol and plan.optVoid or nil}
+      src = arm, p = pol and pol.p or 1, knob = pol and pol.knob or nil, void = pol and plan.optVoid or nil,
+      voidWhy = pol and plan.optVoid and plan.voidWhy or nil}
     cand = plan.cand or {side}
   end
   local x = {mode = plan and plan.mode, v = n2(v), vL = n2(plan and plan.vL or f.vL or lead and lead.vL),
@@ -14297,7 +15105,12 @@ function VEH.passDecision(c, f, plan, v, hw, check, abilities)
     vt = n2(f.vt), vlat = n2(f.vlat), hw = n2(f.hw or hw), aAcc = a.aAcc, aBrk = a.aBrk, aLat = a.aLat}
   -- (q131 D review) the option's sight scale is part of x: `m` scores the scaled pass an mfv 3 model judged
   if opt then x.k = opt.k end
-  if plan and dec.enc then dec.enc.arm, dec.enc.mid, dec.enc.opt = arm, model and model.id, opt end
+  -- (q132b, item 3) the encounter keeps the arm of the first plan row of its lead and track generation: a later plan
+  -- of the same encounter (a re-plan after an abort or a lost return, another arm's draw) must not rewrite the arm
+  -- its outcome is compared with (the owner's 0.4.23 log: a draw encounter ended with the champ arm)
+  if plan and dec.enc and not dec.enc.armPlan then
+    dec.enc.arm, dec.enc.mid, dec.enc.opt, dec.enc.armPlan = arm, model and model.id, opt, true
+  end
   -- (q131 review F7) an encounter of plan-less wait rows still has its arm (format 2 keeps it in pmLead, so the later
   -- plan rows use the same one): else its summary would be dropped
   if not plan and dec.enc and not dec.enc.arm and s.format == 2 then
@@ -14347,7 +15160,7 @@ end
 -- yet, the ready gap kept: "busy" (another decision first), "horizon"
 -- (no plan within the reach yet), "junction", "cross", "fit" (no lane
 -- counts and the passing side too narrow now: the lead may move aside).
-VEH.PASS_UNWANTED = {gain = true, lead = true, standing = true}
+VEH.PASS_UNWANTED = {gain = true, lead = true, standing = true, moving = true}
 
 -- Whether a pass of the lead is wanted (0.4.3 Q2, st.passWant: the lead's
 -- id once its last plan said the gain is there, a plan or a skip other than
@@ -14587,6 +15400,13 @@ function VEH.passRound(c, k, pr)
     VEH.readyOff()
     return false
   end
+  -- (q103 phase B) the levels under PASS_MIN (30, 40 %) never overtake a moving car: it is followed (a standing one
+  -- is gone round as before)
+  if tr.class == "lead" and VEH.passNoMoving() then
+    st.passObs, st.passPlan, st.passSince, st.passWant = nil, nil, nil, nil
+    VEH.readyOff()
+    return false
+  end
   local v = max(k.u, 0)
   -- (q115) lane driving on a one-way road changes lanes itself: a pass only once no lane gets the car on
   local lp = VEH.lanePickOn()
@@ -14643,9 +15463,10 @@ function VEH.passRound(c, k, pr)
   -- (q131 review F3) The first round the flip applies stores the side taken (pol.side): later rounds of the policy aim
   -- at it (near: ask, rate-limited; far: the oncoming plan); a stored side that does not hold this round is void.
   local pol = st.explore and VEH.passExplore(lead.id)
-  local void
+  local void, voidWhy
   if type(pol) == "table" and pol.flip and plan then
-    local want = pol.side
+    local stored = pol.side
+    local want = stored
       or (plan.mode == "near" and "far" or plan.mode == "oncoming" and VEH.nearClear(plan) and "near" or nil)
     if want == "near" and plan.mode == "oncoming" then
       nearHeld = VEH.passNearAsk(c, lead, pw, v, wish, abilities)
@@ -14658,11 +15479,31 @@ function VEH.passRound(c, k, pr)
       pol.side = want
     else
       void = true
+      -- (q153) why the flip did not hold, for the row
+      voidWhy = stored and "lost" or took == nil and "lanes" or want == "far" and "no_far" or "no_near"
+      -- (q153) A side flip infeasible in its first round (no side stored yet, a near or oncoming plan) is drawn again as
+      -- the k knob: among the feasible open knobs, p = e.p / (#open - 1) / nk. This round's plan was made with the
+      -- default k (its row stays void); the new policy table applies from the next round, so this plan keeps its own.
+      local open, e = VEH.optOpen(), st.explore
+      local hasK = false
+      for _, knob in ipairs(open) do hasK = hasK or knob == "k" end
+      if not stored and took and hasK and #open > 1 and e.pass and e.pass.policy == pol then
+        local ks = e.optK or VEH.OPT_K
+        local nk = #ks
+        e.pass.policy = {u = pol.u, knob = "k", k = ks[min(nk, 1 + math.floor(e.rng() * nk))],
+          p = e.p / (#open - 1) / nk, redraw = "side"}
+        voidWhy = "redraw"
+      end
     end
   end
   -- (q131 D2) A champion or challenger with an mfv 3 model chooses the side too
   if plan and type(pol) ~= "table" and (plan.mode == "oncoming" or plan.mode == "near") then
     plan, nearHeld = VEH.passSide(c, k, lead, pw, v, wish, abilities, plan, far0, nearHeld)
+  end
+  -- (q103 phase B review) the levels without passes: the group of a plan holds standing cars only
+  if plan and VEH.passNoMoving() then
+    plan = VEH.passStillOnly(plan, tracks)
+    if not plan then why, gain = "moving", nil end
   end
   local wanted = (plan or not VEH.PASS_UNWANTED[why]) and lead.id or nil
   if wanted ~= st.passWant then st.passWant, st.passWantT = wanted, st.t end
@@ -14672,7 +15513,7 @@ function VEH.passRound(c, k, pr)
   if far0 then cand[#cand + 1] = "far" end
   if nearHeld then cand[#cand + 1] = "near" end
   if plan.mode == "lanes" then cand[#cand + 1] = "lanes" end
-  local flex = st.explore and VEH.passFlexDraw(lead.id)
+  local explore = st.explore
   -- the decision takes time (the ground probes) while the car still follows:
   -- the end padded by the lead's travel over the decision's age (the
   -- longest one measured for this lead; for a new lead, or after a pass
@@ -14689,15 +15530,21 @@ function VEH.passRound(c, k, pr)
   for _, p in ipairs(all) do
     p.path = st.win
     p.abilities = abilities
-    p.cand, p.optVoid = cand, void
+    p.cand, p.optVoid, p.voidWhy = cand, void, voidWhy
     p.usedMeasuredAge = measured and true or nil
     -- (0.4.19 68b) Both shortfalls measure the extra pad above the age pad.
     -- (q93) a moving lead passed into a free lane, no oncoming car tracked: room for it to speed up (PASS_SPARE)
     -- (q106) and the long spare when it fits the window (VEH.passLong)
-    local free = p.mode == "oncoming" and not plan.oncAny and not p.gap and not plan.alts and not p.standing
+    -- (q151) A tracked oncoming car no longer blocks it when its meeting point with the own car lies beyond the line
+    -- (VEH.passOncFar, per length); why it failed goes to the flex row (freeWhy, the first reason).
     local pad0 = agePad + max(short, young and young[VEH.passShape(p)] or 0)
-    p.long = free and VEH.passLong(p, pad0, VEH.PASS_LONG) or nil
-    if flex then VEH.passFlexPlan(p, pad0, free, flex) end
+    local function far(len) return not plan.oncAny or VEH.passOncFar(p, pad0, len, v) end
+    local base = p.mode == "oncoming" and not p.gap and not plan.alts and not p.standing
+    local free = base and far(VEH.PASS_SPARE)
+    local freeWhy = p.mode == "oncoming" and not free
+      and (p.gap and "gap" or not far(VEH.PASS_SPARE) and "onc" or plan.alts and "alts" or "standing") or nil
+    p.long = free and far(VEH.PASS_LONG) and VEH.passLong(p, pad0, VEH.PASS_LONG) or nil
+    if explore then VEH.passFlexPlan(p, pad0, free, lead.id, far, freeWhy) end
     p.spare = p.long and (p.flex and p.flex.got or VEH.PASS_LONG)
       or free and (p.vL or 0) >= VEH.PASS_SPARE_V and VEH.PASS_SPARE or nil
     local pad = pad0 + (p.spare or 0)
@@ -14720,7 +15567,7 @@ function VEH.passRound(c, k, pr)
   local function sightHeld(p)
     return p.mode == "oncoming" and not VEH.passSightStart(st.sightDist, p.need, p.needSpawn,
       VEH.passBold(p.need, VEH.passIds(p), p.boldMin, p.boldDiv, VEH.RS.SIGHT_HYST, p), VEH.passSightScale(p), p.boldDiv,
-      p.pmK ~= nil)
+      VEH.passPlainFirst(p))
   end
   local endWin = VEH.passEndWin(tr)
   local winHold = VEH.passWinWait(plan, pw, v) or endWin
@@ -14830,9 +15677,58 @@ end
 -- without the bold need (VEH.passSightStart: "seen" or "trust"), and no
 -- known oncoming car meets its line (p.onc). VEH.passRound's order and the
 -- acceptance's (a bold group with a clean gap return: "gap_first").
-function VEH.passSightScale(plan)
-  return plan.pmK or plan.explore and plan.explore.k or nil
+-- (q103 phase B) Below 100 % a NEW pass (its choice, its hold, its acceptance) is asked the level's extra sight, the
+-- scale on the need (LV.of(L).sightX > 1): the model's release (plan.pmK) and data mode's scale are off there. The
+-- re-checks of an accepted pass (committed true: passStep's sight rounds) never take it: they keep the 100 % need
+-- (the level change itself waits for the pass's end, VEH.setLevel). Nil at 100 %: the scale as before.
+function VEH.passCalm()
+  local L = st.level
+  return num(L) and L < VEH.LV.DEFAULT
 end
+
+-- (q103 phase B review) The levels under PASS_MIN (30, 40 %): a moving car is followed, never passed (neither by a
+-- pass nor by a lane change); a standing one is gone round as before.
+function VEH.passNoMoving()
+  return VEH.passCalm() and not VEH.LV.of(st.level).passes
+end
+
+-- The plan, or the first of its fallbacks (plan.alts: the gap returns over the group's first cars), whose passed cars
+-- all stand (below STILL_V, or the track's class stopped / parked: fearless/pass still()); nil when none does.
+function VEH.passStillOnly(plan, tracks)
+  local function still(p)
+    for _, c in ipairs(p.cars or {}) do
+      local tr = tracks and tracks[c.id]
+      if not ((num(c.v) and c.v < STILL_V) or tr and (tr.class == "stopped" or tr.class == "parked")) then return false end
+    end
+    return true
+  end
+  if still(plan) then return plan end
+  for _, a in ipairs(plan.alts or {}) do
+    if still(a) then
+      a.alts = nil
+      return a
+    end
+  end
+  return nil
+end
+
+function VEH.passSightScale(plan, committed)
+  if not committed and VEH.passCalm() then return VEH.LV.of(st.level).sightX end
+  local k = plan.pmK or plan.explore and plan.explore.k
+  if k then return k end
+  -- (q163) every lead above 100 % without an experiment's own scale: the level's, 1 - SIGHT_CUT f
+  local f = VEH.levelF()
+  return f > 0 and 1 - VEH.Q163.SIGHT_CUT * f or nil -- (above 100 % only: the calm side's sightX below)
+end
+
+-- Whether the plain need is tried first (VEH.passSightOk plainFirst): a plan the model released, and the level's scale
+-- (q163), so a pass the 100 % rules would start is never refused for the scaled check's extra conditions.
+function VEH.passPlainFirst(plan)
+  return plan.pmK ~= nil or not (plan.explore and plan.explore.k) and VEH.levelF() > 0
+end
+
+-- The model's hold per lead (s): PM_HOLD_S, shorter above 100 %, longer below (q163).
+function VEH.pmHoldS() return VEH.PM_HOLD_S - VEH.Q163.HOLD_CUT * VEH.levelF() end
 
 function VEH.passClean(p)
   local k = VEH.passSightScale(p)
@@ -14999,7 +15895,7 @@ function VEH.passAccept(c, cons, sol, pw, v)
       fresh.dPass, fresh.sEnd = fresh.dPass - (fresh.sEnd - sB), sB
     end
     fresh.flex = plan.flex -- (q109) the rebuilt plan keeps the probed line's draw and length.
-    fresh.cand, fresh.optVoid = plan.cand, plan.optVoid -- (q131 C1)
+    fresh.cand, fresh.optVoid, fresh.voidWhy = plan.cand, plan.optVoid, plan.voidWhy -- (q131 C1, q153)
     fresh.path = st.win
     VEH.pmKeep(plan, fresh)
     plan, st.passPlan = fresh, fresh
@@ -15139,7 +16035,7 @@ function VEH.passAccept(c, cons, sol, pw, v)
     if early and R.div <= 0 and num(style.passDividerT) and VEH.passOut(sol, d) then early = false end
     -- (after RS.check of every tracked car: the trust branch's condition, 0.4.3 5f)
     R.by = ok and VEH.passSightStart(R.sight, need, needSpawn, bold, VEH.passSightScale(plan), dv,
-      plan.pmK ~= nil) or nil
+      VEH.passPlainFirst(plan)) or nil
     -- (no car: the profile never leaves the interval, fearless/reserve tOut huge)
     -- ("stopped": the car RS.check met stands or creeps, reserve stopped; 0.4.7 pass-047)
     why = not ok and (id == nil and "no_exit" or rwhy == "stopped" and "stopped" or "oncoming")
@@ -15316,7 +16212,8 @@ end
 -- behind it refused "alongside", (a) out of reach). The queue's cars (the
 -- passed ones and the gap's front car) on the driving path now: none
 -- alongside the own body, one behind it and one ahead at least (else no gap:
--- "behind" | "clear", the pass's own choices decide); the nearest one behind
+-- "behind" | "clear", the pass's own choices decide; none ahead and an oncoming car the cause: the rear alone,
+-- q164d); the nearest one behind
 -- and ahead braking at their seen rate (fearless/guard LEAD_BRAKE_A) to a
 -- stop, the own car from v braking after the reaction (none while the
 -- guard brakes it) at max(fearless/pass GAP_BRAKE, stopCap) (0.4.8 fix K
@@ -15326,7 +16223,7 @@ end
 -- the own front min(minGap, passGap / 2) (G1b) behind the one ahead. -> ok,
 -- info {why ("alongside" | "behind" | "clear" | "rear" | "front" | "fits"), id,
 -- back, front, dRear, dFront (the least ones, m)}
-function VEH.passGapNow(plan, pr, v, style, d)
+function VEH.passGapNowT(plan, pr, v, style, d, noReact, onc)
   local tracks = st.traffic and st.traffic.tracks or {}
   local ids = {}
   for _, id in ipairs(plan.ids or {}) do ids[#ids + 1] = id end
@@ -15349,8 +16246,13 @@ function VEH.passGapNow(plan, pr, v, style, d)
     end
   end
   if not back then return false, {why = "behind"} end
-  -- (ahead of every queue car: no gap to return into, the pass's own end decides)
-  if not ahead then return false, {why = "clear", back = back.id} end
+  -- (q164d, G1b s802 92) ahead of every queue car: no slot's front car to judge. The pass's own end decides
+  -- ("clear") unless an oncoming car refused the way on (onc): then the return into the start lane is judged on
+  -- the rear alone, the own car not braking (vT = v below). With the oncoming car respawned out there the way on
+  -- (the planned return far ahead) stayed refused after the last passed car was behind, nothing took the car back
+  -- and the guard braked it to a stop in the oncoming lane (head-on at 16.9 s, 801 and 802 both 8-36 m behind).
+  -- Not for any other refusal (a passed car speeding up, a thin margin): that pass goes on to its own end.
+  if not ahead and not onc then return false, {why = "clear", back = back.id} end
   local function travel(cr, t)
     if cr.a > 0 then
       local tS = cr.v / cr.a
@@ -15359,7 +16261,7 @@ function VEH.passGapNow(plan, pr, v, style, d)
     end
     return cr.v * t
   end
-  local vT = ahead.a > 0 and 0 or min(v, ahead.v)
+  local vT = not ahead and v or ahead.a > 0 and 0 or min(v, ahead.v)
   -- (0.4.8 fix K G1b) the own braking into the slot: the car's real hard
   -- braking (stopCap, the guard's stop), not the gentle GAP_BRAKE, and no
   -- reaction while the guard already brakes the car (st.vehBrake). The
@@ -15374,7 +16276,7 @@ function VEH.passGapNow(plan, pr, v, style, d)
   -- the car (VEH.gapEaseOn); a misjudged metre there is a nudge at a small
   -- speed difference, the stop out there a head-on.
   local braking = st.vehBrake ~= nil and st.vehBrake.action == "brake"
-  local tR = braking and 0 or VEH.GD.REACT + (style.obsDelay or 0)
+  local tR = (braking or noReact) and 0 or VEH.GD.REACT + (style.obsDelay or 0)
   -- (0.4.8 Codex fix 1) the car's real capability as the ceiling: a
   -- stopCap under GAP_BRAKE (low grip, hot brakes) is all the car has (over
   -- it, stopCap as G1b); the following after the return brakes into the slot at this same rate
@@ -15392,7 +16294,7 @@ function VEH.passGapNow(plan, pr, v, style, d)
   -- growing ~10 m/s; noneWay "stop" then braked the car to a stop in the
   -- oncoming lane (head-on, the worst outcome).
   local rearNeed, rearMin = passGap, style.sideGap or 0.5
-  local info = {back = back.id, front = ahead.id, dRear = math.huge, dFront = math.huge, aO = aO}
+  local info = {back = back.id, front = ahead and ahead.id or nil, dRear = math.huge, dFront = math.huge, aO = aO}
   local xo, vo, t = 0, v, 0
   while t <= VEH.PASS_GAPNOW_T + 1e-9 do
     local dRear = (r0 + xo) - (back.s + back.hl + travel(back, t))
@@ -15406,11 +16308,13 @@ function VEH.passGapNow(plan, pr, v, style, d)
       info.why, info.id, info.dRear = "rear", back.id, VEH.n2(info.dRear)
       return false, info
     end
-    local dFront = (ahead.s - ahead.hl + travel(ahead, t)) - (f0 + xo)
-    info.dFront = min(info.dFront, dFront)
-    if dFront < minGap then
-      info.why, info.id, info.dRear, info.dFront = "front", ahead.id, VEH.n2(info.dRear), VEH.n2(info.dFront)
-      return false, info
+    if ahead then
+      local dFront = (ahead.s - ahead.hl + travel(ahead, t)) - (f0 + xo)
+      info.dFront = min(info.dFront, dFront)
+      if dFront < minGap then
+        info.why, info.id, info.dRear, info.dFront = "front", ahead.id, VEH.n2(info.dRear), VEH.n2(info.dFront)
+        return false, info
+      end
     end
     local dt = VEH.PASS_GAPNOW_DT
     local vN = t + dt <= tR and vo or max(vT, vo - aO * dt)
@@ -15418,8 +16322,26 @@ function VEH.passGapNow(plan, pr, v, style, d)
     xo, vo, t = xo + (vo + vN) / 2 * dt, vN, t + dt
   end
   info.why = "fits"
-  info.dRear, info.dFront = VEH.n2(info.dRear), VEH.n2(info.dFront)
+  info.dRear, info.dFront = VEH.n2(info.dRear), ahead and VEH.n2(info.dFront) or nil
   return true, info
+end
+
+-- (q141, 0.4.29 log 20261213_012516 ge_t 974.9) The slot refused on its front only, while the car does not brake
+-- yet: the reaction (REACT + obsDelay) is the perception of a car not known before, not the pass's own decision
+-- to return into a slot whose front car it has followed for seconds. This is the last resort (the way on and the
+-- way back both refused, the guard's stop out in the oncoming lane the alternative), so it is judged again with
+-- the braking starting at once: the 0.5 s of full throttle at ~15 m/s closing was ~8 m of the slot (the car
+-- went alongside the front car, the slot gone, and stopped in the oncoming lane: head-on). info.now: the
+-- return holds only with the braking from this frame (VEH.gapEaseOn brakes into the slot at info.aO).
+function VEH.passGapNow(plan, pr, v, style, d, onc)
+  local ok, info = VEH.passGapNowT(plan, pr, v, style, d, false, onc)
+  if ok or not info or info.why ~= "front" or VEH.PASS_GAPNOW_NOW == false then return ok, info end
+  local ok2, info2 = VEH.passGapNowT(plan, pr, v, style, d, true, onc)
+  if ok2 then
+    info2.now = true
+    return true, info2
+  end
+  return ok, info
 end
 
 -- (0.4.8 fix A F3, the customer's 23:15: d4 A3.3) the standing escape: a
@@ -15719,6 +16641,7 @@ function VEH.passEnd(c, k, phase, why, extra, urgent)
   if phase == "early" then ps.early = true else st.pass = nil end
   -- (0.4.8 N2b) the way back behind the lead: the late slow cap's floor (VEH.retFloor)
   st.passBack = phase == "back" and {id = ps.plan.id} or nil
+  if ps.crossed then st.passOutT = st.t end -- (q156o: VEH.swerveStep waits for the return into the lane)
   VEH.passPadClear(ps.plan.id)
   local f = {phase = phase, why = why, id = ps.plan.id, t = VEH.n2(st.t - ps.t0), crossed = ps.crossed}
   VEH.nearDone(ps, f)
@@ -15751,8 +16674,9 @@ function VEH.passEnd(c, k, phase, why, extra, urgent)
     st.winEnd = {win = win, t = st.t} -- anchored to the car's place (VEH.passEndWin)
     if pend then st.goalW = validGoal(pend.goalDist) end
     -- Stand and emergency gap returns also need the immediate steering path.
+    -- (q165 review) an abort's way back is urgent: no curvature limit timed on the passed car
     setDrive(st.win, c, why, (phase == "back" or phase == "early") and "pass_back" or nil, ps.plan.id, nil,
-      phase == "back" and (urgent or why ~= "back"))
+      phase == "abort" or (phase == "back" and (urgent or why ~= "back")))
   end
   VEH.leadStep(c, k, project(k))
   return win ~= nil
@@ -15782,16 +16706,60 @@ function VEH.passLong(p, pad, length)
 end
 
 -- (q109) 10 names the usual line, whose spare still depends on the lead and lane.
-function VEH.passFlexPlan(p, pad, free, draw)
+-- (q151) fit first, then the held or lazy draw (VEH.passFlexDraw); a row with one length carries void "no_fit", a held
+-- want that no longer fits void "lost" (got falls back to the rule's); far(len): the oncoming meeting beyond the line.
+function VEH.passFlexPlan(p, pad, free, id, far, freeWhy)
   local usual, long, extra = VEH.PASS_SPARE, VEH.PASS_LONG, VEH.PASS_FLEX[3]
   local fit = {usual}
   if p.long then fit[#fit + 1] = long end
-  local extraFits = free and VEH.passLong(p, pad, extra)
+  local extraFits = free and (not far or far(extra)) and VEH.passLong(p, pad, extra)
   if extraFits then fit[#fit + 1] = extra end
   local got = p.long and long or usual
-  if draw.want == usual or (draw.want == extra and extraFits) then got = draw.want end
+  local draw = VEH.passFlexDraw(id, fit)
+  local want, void = draw and draw.want, draw == nil and "no_fit" or nil
+  if want then
+    if want == usual or want == long and p.long or want == extra and extraFits then got = want else void = "lost" end
+  end
   p.long = got ~= usual and true or nil
-  p.flex = {want = draw.want, p = draw.p, fit = fit, got = got}
+  p.flex = {want = want, p = draw and draw.p, fit = fit, got = got, void = void, freeWhy = freeWhy}
+end
+-- (q151) Whether every tracked oncoming car is still short of the own car when a line of this length (m) ends: the own
+-- return ends at tOut = plan.tPass + plan.ramp / vEnd (the speed profile's pass end, bends included), the longer line
+-- (pad + length) later at vEnd, and the car's front, closing at its speed, is then still beyond the own front (the end
+-- of the line, own length) after PASS_ONC_FAR_T s (at least reserveTail). A track older than PASS_ONC_AGE or with an
+-- unreliable speed or heading is not far, a car fully behind is skipped, one beside the own car is not far. No car
+-- found, or no timing in the plan: not far.
+VEH.PASS_ONC_FAR_T = 3 -- s
+VEH.PASS_ONC_AGE = 0.3 -- s
+-- (v: the own speed now)
+function VEH.passOncFar(p, pad, length, v)
+  local d, found = st.dims, false
+  local vEnd = num(p.vEnd) and p.vEnd or 0
+  if not (d and num(p.s) and num(p.sRet) and num(p.tPass) and num(p.ramp) and vEnd > 0) then return false end
+  local front = p.s + d.front
+  local limit = p.sRet + pad + length + d.front + d.rear
+  local tail = max(VEH.style().reserveTail or 2, VEH.PASS_ONC_FAR_T)
+  local tEnd = p.tPass + p.ramp / vEnd + (pad + length) / vEnd + tail
+  for id, tr in pairs(st.traffic and st.traffic.tracks or {}) do
+    if tr.class == "oncoming" then
+      local c = VEH.passCar(id)
+      local age = num(tr.t) and max(0, st.t - tr.t) or 0
+      if not c then return false end
+      -- (a car fully behind is skipped even when its track is old: it no longer meets the line)
+      if c.s + c.hl >= p.s - d.rear then
+        if tr.velBad or tr.vUnk or tr.dirBad or age > VEH.PASS_ONC_AGE then return false end
+        found = true
+        -- (passCar moves a track on by speed * age along the path: away from the own car for an oncoming one)
+        local sNow = c.s - 2 * c.v * age
+        if not (sNow - c.hl - c.v * tEnd > limit) then return false end
+        -- (and the first version's, at the own speed now: the closing distance of the same seconds before it; the lane
+        -- test of a 5 m/s car 330 m ahead met a guard brake with the timed check alone)
+        local gap = sNow - c.hl - front
+        if not (v and v > 0 and gap > 0 and front + gap * v / (v + c.v) > limit + tail * (v + c.v)) then return false end
+      end
+    end
+  end
+  return found
 end
 -- A long line refused by the acceptance: the usual one for PASS_LONG_OFF_T s (a decision's round and its quick
 -- retry), the refusal's reason "pass_long" (fearless/evader QUICK_REFUSE); nil for a usual line.
@@ -15839,6 +16807,160 @@ function VEH.passEarly(plan, view, pr, v, gap, style, d)
   return true
 end
 VEH.PASS_EXIT_HOLD = 0.5 -- s
+-- (q132b, the owner's 0.4.23 drive, GE 223) A lost pass (the planned end closed, the way back chosen) whose way back
+-- is the speed match: the car brakes from the pass speed to the passed car's speed in the oncoming lane, tRet s,
+-- then drives the return ramp. At motorway speed (50 -> 25 m/s) that is more time out there than the oncoming car
+-- leaves, and the car ended at 4 m/s in its lane. The return behind the passed car now (fearless/pass backTrack
+-- opts.preferNow, braking in the own lane under the following bound) replaces it only when a model says the way back
+-- is too late. Three ways out of the oncoming lane are timed against the meeting with the oncoming car:
+--   * the speed match: tMatch = its braking time tRet + its return ramp at the match speed. Its meeting time is that
+--     of its own profile, not the constant-speed ttc: braking to the passed car's speed slows the closing, so the
+--     oncoming car is met later than ttc says (the q51C returns at ttc 5.8 s are met at 7.8 s and clear in 6.5 s);
+--   * the way on ahead of the passed car (reach its nose + passGap at the surplus speed, then the whole body over the
+--     return ramp): tAhead, met at ttc (the car does not slow);
+--   * the return now: tNow = the return ramp at the own speed.
+-- The return now replaces the way back when the way back is late (tMatch + PREF_NOW_MARGIN_T after its meeting), the
+-- way on is no better than the meeting (tAhead >= ttc: the way on ahead of the gap wins as before, X-C1) and the
+-- return now is out earlier than the way back. The swap takes a return that meets the following bound at once; a
+-- return under the bound (info.soft) is allowed too: with both the way back and the way on late, a tight return
+-- behind the passed car beats meeting the oncoming car in its lane.
+-- -> prefer, {tMatch, tMeet, tAhead, tNow, ttc}
+VEH.PREF_NOW_MARGIN_T = 0.5 -- s: the way back's tail (body length over the ramp, track noise) before the meeting
+function VEH.passReturnNowPrefer(plan, pr, v, style, d, ttc, dOnc, info)
+  if not (num(ttc) and num(dOnc) and info and num(info.tRet) and num(info.vRet)) then return false end
+  local nose, vP = nil, 0
+  for _, id in ipairs(plan.ids or {}) do
+    local cr = VEH.passCar(id)
+    if cr and (not nose or cr.s + cr.hl > nose) then nose, vP = cr.s + cr.hl, max(0, cr.v) end
+  end
+  if not nose then return false end
+  local tMatch = info.tRet + CN.rampReach(info.vRet) / max(info.vRet, 1)
+  -- the meeting along the way back's own profile: the own front brakes from v to vRet in tRet s, then keeps vRet;
+  -- the oncoming car (dOnc nose to nose now, closing at v + vO) drives at vO
+  local vO = ttc > 0 and dOnc / ttc - v or 0
+  local tMeet = 0
+  if ttc > 0 then
+    local aB = info.tRet > 0 and (v - info.vRet) / info.tRet or 0
+    local metBraking = (v + info.vRet) / 2 * info.tRet + vO * info.tRet
+    if aB > 1e-6 and metBraking >= dOnc then
+      tMeet = ((v + vO) - math.sqrt(max(0, (v + vO) * (v + vO) - 2 * aB * dOnc))) / aB
+    else
+      tMeet = info.tRet + (dOnc - metBraking) / max(info.vRet + vO, 1)
+    end
+  end
+  local dv = v - vP
+  local tAhead = math.huge
+  if dv > 0.5 then
+    local dist = max(0, nose + (style.passGap or 5) - (pr.s - d.rear))
+    tAhead = dist / dv + CN.rampReach(v) / max(v, 1)
+  end
+  local tNow = CN.rampReach(v) / max(v, 1)
+  return tMatch + VEH.PREF_NOW_MARGIN_T > tMeet and tAhead >= ttc and tNow < tMatch,
+    {tMatch = tMatch, tMeet = tMeet, tAhead = tAhead, tNow = tNow, ttc = ttc}
+end
+-- (q164d, G1b s802 92) Whether the way on ahead of the passed cars still beats the meeting with the oncoming car
+-- although the planned profile's own return is late (fearless/pass noneWay "guard"): the own rear passGap past the
+-- nose of the last passed car at the surplus speed, then the return into the start lane over PASS_GAPNOW_MERGE_T
+-- (VEH.passGapNow's own timing for that return), PASS_AHEAD_MARGIN_T before the meeting ttc. Then the return right
+-- after the last passed car (VEH.passGapNow, no front car) is the way out, and the guard's brake out in the
+-- oncoming lane would only spoil it (41 -> 26 m/s before the car was past 802: the lane came too late, the car
+-- slowed to a stop in the oncoming lane, head-on). Not with a slot's front car ahead (passGapNow judges that one).
+-- (q164d) Whether an oncoming car refused the way on: the car carA that refused it, or noneId, the car noneWay's guard
+-- brakes for (the early return of VEH.passGapNow must open whenever VEH.passAheadFits released that brake).
+function VEH.passOncoming(T, carA, noneId)
+  for _, id in ipairs({carA or false, noneId or false}) do
+    local tr = id and T.tracks[id]
+    if tr and tr.class == "oncoming" then return true end
+  end
+  return false
+end
+VEH.PASS_AHEAD_MARGIN_T = 0 -- s: the physical bound (the return done by the meeting); learnable
+-- (q156n) The time until the way on ahead is done (see above), or nil when it does not apply: a slot's front car, no
+-- passed car, no real speed surplus over the last one (with a: the car brakes at a meanwhile, nil if it never clears).
+function VEH.passAheadT(plan, pr, v, d, style, a)
+  if plan.gap and plan.gap.front ~= nil then return nil end
+  local nose, vP = nil, 0
+  for _, id in ipairs(plan.ids or {}) do
+    local cr = VEH.passCar(id)
+    if cr and (not nose or cr.s + cr.hl > nose) then nose, vP = cr.s + cr.hl, max(0, cr.v) end
+  end
+  if not nose or v - vP <= 0.5 then return nil end
+  local need, vr = max(0, nose + (style.passGap or 5) - (pr.s - d.rear)), v - vP
+  if num(a) and a > 0 then
+    -- (q156n) the car brakes at a meanwhile: need = vr t - a t^2 / 2 (nil when the surplus runs out first)
+    local disc = vr * vr - 2 * a * need
+    if disc < 0 then return nil end
+    return (vr - sqrt(disc)) / a + VEH.PASS_GAPNOW_MERGE_T
+  end
+  return need / vr + VEH.PASS_GAPNOW_MERGE_T
+end
+function VEH.passAheadFits(plan, pr, v, d, style, ttc)
+  if not (num(ttc) and ttc > 0) then return false end
+  local tAhead = VEH.passAheadT(plan, pr, v, d, style)
+  return tAhead ~= nil and tAhead + VEH.PASS_AHEAD_MARGIN_T <= ttc
+end
+-- (q156n) The time until the way back behind the passed lead (plan.id, at its constant speed) is done: the own car
+-- braking at a (stopCap) until its front is minGap behind the lead's rear (the own speed never below 0: past v / a it
+-- stands and the lead drives away from it), then the return over PASS_GAPNOW_MERGE_T. nil without the lead; huge when
+-- the lead stands and the own car never gets behind it.
+function VEH.passBackT(plan, pr, v, d, style, a)
+  local cr = plan.id ~= nil and VEH.passCar(plan.id) or nil
+  if not (cr and num(a) and a > 0 and num(v)) then return nil end
+  local minGap = style.minGap or 4
+  local vL, v0 = max(0, cr.v), max(0, v)
+  local c = (pr.s + d.front) - (cr.s - cr.hl) + minGap -- > 0: the own front is not yet minGap behind the rear
+  local dv = v0 - vL
+  local disc = dv * dv + 2 * a * c
+  local t = 0
+  if disc >= 0 then t = max(0, (dv + sqrt(disc)) / a) end
+  local ts = v0 / a
+  if t > ts then -- the own car stands before it gets there
+    local cs = c + dv * ts - a * ts * ts / 2 -- the same c at ts, the lead's drive on from there
+    if cs <= 0 then t = ts elseif vL > 0.01 then t = ts + cs / vL else return math.huge end
+  end
+  return t + VEH.PASS_GAPNOW_MERGE_T
+end
+-- (q156n) The time until the own car meets the oncoming one while it brakes at a from now: the bumper distance
+-- D = ttc * (v + vo) closes at the own speed (down to a stand at v / a) plus the oncoming speed vo; after the stand only
+-- the oncoming car closes it. math.huge when it never arrives (vo ~ 0 and the own car stands short of it).
+function VEH.passMeetBrakeT(ttc, v, vo, a)
+  if not (num(ttc) and num(v) and num(vo) and num(a) and a > 0 and ttc >= 0) then return nil end
+  v, vo = max(0, v), max(0, vo)
+  local D, ts = ttc * (v + vo), v / a
+  if (v + vo) * ts - a * ts * ts / 2 >= D then -- met while it still rolls: the smaller root of (v+vo)t - a t^2/2 = D
+    return ((v + vo) - sqrt(max(0, (v + vo) * (v + vo) - 2 * a * D))) / a
+  end
+  if vo < 0.01 then return math.huge end
+  return (D - v * v / (2 * a)) / vo
+end
+-- (q156n) Whether way "a" (on ahead) is the better way out of the oncoming lane for the oncoming track trW the guard
+-- would brake for: it fits before the meeting (VEH.passAheadFits), or its slack to the meeting (ttc - tA) is no
+-- smaller than the guard's: the meeting time while the car brakes at a (VEH.passMeetBrakeT) less the earlier exit of
+-- that braking, the way back (VEH.passBackT) or on ahead at the braking (VEH.passAheadT with a).
+function VEH.passSlackFits(plan, pr, v, d, style, ttc, trW, a)
+  if VEH.passAheadFits(plan, pr, v, d, style, ttc) then return true end
+  -- (q156n, Codex P2) the slack is that car's own: ttc (the earliest meeting of any oncoming track) may belong to
+  -- another one off the driving line, and its time with trW's speed would mix the two
+  local _, ttcW = VEH.oncMeeting(trW, v)
+  ttc = ttcW
+  if not (num(ttc) and ttc > 0 and num(trW.speed) and num(trW.cosPsi)) then return false end
+  local tA = VEH.passAheadT(plan, pr, v, d, style)
+  local tMB = VEH.passMeetBrakeT(ttc, v, max(0, -trW.speed * trW.cosPsi), a)
+  if not (tA and tMB) then return false end
+  local tBrake = VEH.passAheadT(plan, pr, v, d, style, a) or math.huge
+  -- the way back counts only while the braking leaves the car a real speed at the exit (>= 0.7 of the lead's): one
+  -- that ends crawling out there is the stand this rule exists to avoid (scene B: v 8 against a lead at 18)
+  -- (q156o) ... or when it is out before the meeting even so (tB <= tMB): 2.4 m behind the lead's rear at 24 vs 18 m/s,
+  -- ttc 2.6, the way back is out at 3.15 s (the meeting while braking 3.80 s) with v ~10 at the exit; refused, way "a"
+  -- won with a slack of -1.5 s (tBrake huge), the car sped up alongside and met the oncoming car out there
+  local tB, lead = VEH.passBackT(plan, pr, v, d, style, a), plan.id ~= nil and VEH.passCar(plan.id) or nil
+  -- (Codex q156o: not one that stands before the gap opens: the merge from a stand is not the 1.3 s passBackT adds)
+  local vX = tB and v - a * max(0, tB - VEH.PASS_GAPNOW_MERGE_T)
+  if tB and tB < tBrake and lead and (vX >= 0.7 * max(0, lead.v) or tB <= tMB and vX > 0) then
+    tBrake = tB
+  end
+  return ttc - tA >= tMB - tBrake
+end
 VEH.PASS_RETURN_GRACE = 0.65 -- s from the track's first observation
 -- (q117) A conflict with a car being passed this far ahead on the profile (s) is no abort while the divider is still
 -- more than PASS_FAR_DIV_T away: the car keeps accelerating in its own lane and the profile is checked again every
@@ -16173,7 +17295,7 @@ function VEH.passStep(c, k, pr)
       end
       -- a scan between results (unknown) is short sight only once it lasts
       if sight then ps.sightT = st.t end
-      local sightOpts = {bold = bold, sightScale = VEH.passSightScale(plan), div = dv, plainFirst = plan.pmK ~= nil}
+      local sightOpts = {bold = bold, sightScale = VEH.passSightScale(plan, true), div = dv, plainFirst = VEH.passPlainFirst(plan)}
       local short = sight and not VEH.passSightOk(sight, need, needSpawn, sightOpts)
       if short and divider and tDiv == math.huge then
         local _, _, _, info = VEH.RS.times(st.path, cp, ego, iv)
@@ -16189,7 +17311,7 @@ function VEH.passStep(c, k, pr)
           needSpawn = VEH.n2(needSpawn), np = VEH.RS.needLog(VEH.RS.needInfo(iv, ego, cp, {commit = true})),
           v = VEH.n2(v)}
         return VEH.passEnd(c, k, "abort", "sight",
-          VEH.boldWhyLog(f, sight, needSpawn, bold, VEH.passSightScale(plan), 0))
+          VEH.boldWhyLog(f, sight, needSpawn, bold, VEH.passSightScale(plan, true), 0))
       end
     end
     local opts = {plan = view, sRet = view.sRet, keep = true}
@@ -16265,7 +17387,7 @@ function VEH.passStep(c, k, pr)
       if exitClosing then okA, mA = false, nil end
     end
   end
-  local _, ttc, _, noOncoming = VEH.passBackMeeting(v)
+  local dOnc, ttc, _, noOncoming = VEH.passBackMeeting(v)
   local urgentOncoming = ttc and ttc < VEH.LANE_ENTRY_TTC
   -- (q122) the cars being passed, or one ahead of them, moved the end: the return moves on, no turning back
   if exitClosing and not okA and not urgentOncoming and not lock and (carA ~= nil or drift and drift > VEH.PASS_DRIFT)
@@ -16295,6 +17417,19 @@ function VEH.passStep(c, k, pr)
     -- (fearless/pass backTrack) still beats none, as the last resort
     okB, mB, _, info = VEH.PS.backTrack(T, st.path, ego, view, style, st.t, {stopA = stopCap(), now = true,
       soft = true})
+    -- (q132b) a way back that is the speed match, the lost pass's end closed and the oncoming car meeting the car
+    -- before it is out of the lane: the return now instead, if it meets the following bound
+    local prefer = false
+    if okB and info and not info.now and not info.soft and not (okA and mA >= (style.passMargin or 30) / 2) then
+      prefer = VEH.passReturnNowPrefer(plan, pr, v, style, d, ttc, dOnc, info)
+    end
+    if prefer then
+      local okP, mP, _, iP = VEH.PS.backTrack(T, st.path, ego, view, style, st.t, {stopA = stopCap(), now = true,
+        soft = true, preferNow = true})
+      -- (the swap's return meets the following bound, info.bound, or is a soft one: the model has said that both the
+      -- way back and the way on end after the meeting)
+      if okP and iP and iP.pref then okB, mB, info = okP, mP, iP end
+    end
   end
   -- (0.4.7 pass-047 6b, Codex C1) a locked way back (b) that no longer
   -- passes its check is no choice any more: its lock and its speed cap go,
@@ -16311,13 +17446,17 @@ function VEH.passStep(c, k, pr)
     ps.lock, lock = nil, nil
   end
   local choice, nl = "a", nil
+  local noneWay, noneId = nil, nil -- VEH.PS.noneWay's way and car, computed once in the "none" branch
   if trigger or lock then
     choice, nl = VEH.PS.choose({ok = okA, margin = mA}, {ok = okB, margin = mB}, style, lock)
   end
   -- (C1) no way on and none back behind the passed car: the return into the
   -- current gap when the own car is already ahead of a passed car
   if choice == "none" then
-    local okG, gi = VEH.passGapNow(plan, pr, v, style, d)
+    -- (q164d) onc: the car that refused (a) is an oncoming one, or the one noneWay's guard would brake for (carA is
+    -- nil when the drive profile ends before the planned return; the way "guard" -> "a" below is the same car)
+    noneWay, noneId = VEH.PS.noneWay(T, st.path, st.prof, ego, style, st.t, {stopA = stopCap()})
+    local okG, gi = VEH.passGapNow(plan, pr, v, style, d, VEH.passOncoming(T, carA, noneId))
     if okG then
       -- (0.4.8 fix K G1) the slot's front car followed by its motion and
       -- eased back from, as after a done gap pass (VEH.gapEaseOn: no late
@@ -16361,7 +17500,22 @@ function VEH.passStep(c, k, pr)
   -- than (a) (VEH.guardStep holds its braking on "a")
   local way, wid = nil, nil
   if choice == "none" then
-    way, wid = VEH.PS.noneWay(T, st.path, st.prof, ego, style, st.t, {stopA = stopCap()})
+    -- (the branch above has judged it already, unless the hard return changed the choice)
+    way, wid = noneWay, noneId
+    if way == nil then way, wid = VEH.PS.noneWay(T, st.path, st.prof, ego, style, st.t, {stopA = stopCap()}) end
+    -- (q164d) the guard's brake only waits for the car the way on ahead beats (see VEH.passAheadFits)
+    local trW = wid ~= nil and T.tracks[wid] or nil
+    if way == "guard" and trW and trW.class == "oncoming" then
+      -- (q156n, diag cases 2 and 3 of 13.12.: alongside the lead / just behind it at a speed surplus of ~12 m/s) neither
+      -- way is left and the guard would brake out in the oncoming lane: ~4-5 s to fall behind the lead, the car stood /
+      -- crawled there with the oncoming car 0.15-0.6 s away. Judged by the SLACK to the meeting, not the exit time
+      -- alone (braking delays the meeting): slackA = ttc - tA for the way on ahead (VEH.passAheadT), slackB = the
+      -- meeting time while the car brakes (VEH.passMeetBrakeT at stopCap) less the exit of its braking: the way back
+      -- (VEH.passBackT) or on ahead at the braking (VEH.passAheadT with a), whichever is earlier; way "a" when it fits
+      -- (slackA >= 0) or its slack is no smaller than the guard's.
+      local fits = VEH.passSlackFits(plan, pr, v, d, style, ttc, trW, stopCap())
+      if fits then way = "a" end
+    end
   end
   ps.noneCar = wid
   if way ~= ps.noneWay then
@@ -16369,6 +17523,7 @@ function VEH.passStep(c, k, pr)
     if way then VEH.passLog(c, {phase = "none", id = plan.id, way = way, car = wid, v = VEH.n2(v)}) end
   end
   VEH.passNoneCap(pr, v, plan, choice, way)
+  if choice ~= "b" then ps.matchObs = nil end
   if choice == "b" then
     local caps = okB and info and info.caps or st.passCaps
     local old = st.passCaps and st.passCaps[1]
@@ -16376,11 +17531,24 @@ function VEH.passStep(c, k, pr)
     if cp and not (old and abs(old[1] - cp[1]) < 0.5 and abs(old[2] - cp[2]) < 0.5 and abs(old[3] - cp[3]) < 0.2) then
       st.passCaps, st.profDirty = caps, true
     end
-    if behind and lead and (v <= max(0, lead.v) + VEH.PASS_MATCH_DV or okB and info and info.now) then
+    -- (q132c) the car brakes on until the line switch takes hold: the speed at the next observation (the achieved
+    -- deceleration over the last observation interval, for the next interval and the observation delay) is judged against
+    -- the lead's speed as well, so the return starts while the car is still above it (the match tolerance alone let one
+    -- observation's braking, 25.5 -> 24.96 m/s at 50 m/s approach, end the way back under the lead's speed)
+    -- (Codex q132c review) only the previous observation of an unbroken "b" (ps.matchObs is cleared when the choice
+    -- leaves it) and an ordinary interval (a long gap or a time jump reads no deceleration)
+    local mo = ps.matchObs
+    local dtO = mo and st.t - mo.t or 0
+    local okO = dtO > 0 and dtO <= VEH.MATCH_OBS_DT
+    local aAch = okO and max(0, (mo.v - v) / dtO) or 0
+    local tLook = (okO and dtO or 0) + (style.obsDelay or 0)
+    ps.matchObs = {t = st.t, v = v}
+    if behind and lead and (v <= max(0, lead.v) + VEH.PASS_MATCH_DV or v - aAch * tLook <= max(0, lead.v) or okB and info and info.now) then
       return VEH.passEnd(c, k, "back", "back", {gap = VEH.n2(leadRear - pr.s - d.front), v = VEH.n2(v),
         vL = VEH.n2(lead.v), trigger = trigger or ps.lock and ps.lock.trigger, carA = carA, exitIn = VEH.n2(view.sRet - pr.s),
         frontGap = VEH.n2(gap), drift = VEH.n2(drift), sReal = VEH.n2(sReal)},
-        urgentOncoming or info and (info.now or info.hard or info.soft))
+        -- (q132b) the return now the model preferred is no emergency: with time to the meeting the lane entry blends
+        urgentOncoming or info and not info.pref and (info.now or info.hard or info.soft))
     end
     return false
   end
@@ -16551,6 +17719,43 @@ function VEH.remapS(from, to, s)
   return P.project(to, p.x, p.y, nil, p.z).s
 end
 
+-- (q159) A confirmed obstacle that is lost within OBS_GHOST_D of the front keeps its stop as a
+-- "ghost" for OBS_GHOST_S while its place is still ahead and within the car's width + OBS_GHOST_LAT of
+-- the path. A line change (an aim jump of ~1.4 m) can move a cluster at the scan corridor's edge out of
+-- the corridor: it expires after 1 s without a hit, the stop went, the car sped up toward it (log
+-- 170757, ge_t 164-167, v 10 -> 20 into the obstacle). The ghost ends with the time, with the front
+-- passing it, with a lateral clearance beyond the width, and never starts for a cluster the evader skips
+-- (the obstacle being passed or already passed). Returns the ghost's stop point (rear axle s) or nil.
+VEH.OBS_GHOST_S = 2.5 -- s the stop of a lost confirmed obstacle stays
+VEH.OBS_GHOST_D = 60 -- m: the front's distance at the loss within which a ghost starts
+VEH.OBS_GHOST_LAT = 0.5 -- m beyond the car's half width: the lateral reach of the ghost
+VEH.OBS_GHOST_REBUILD = 0.5 -- s after a ghost ends without a park at the old profile end
+-- (q159 review) A farther obstacle that becomes the nearest does not end the ghost of a nearer one lost from the
+-- scan: obstacleStep keeps the nearer stop. The same obstacle (its id) or one at the ghost's place ends it.
+function VEH.obsGhost(obs, pr, skip)
+  local last = st.obsLast
+  st.obsLast = nil
+  if obs then
+    local d = num(obs.d) and obs.d or math.huge
+    st.obsLast = d <= VEH.OBS_GHOST_D and num(obs.x) and num(obs.y) and num(obs.s)
+      and {id = obs.id, x = obs.x, y = obs.y, z = obs.z, off = obs.s - d - pr.s} or nil
+  end
+  if last and not st.obsGhost and not (skip and skip({id = last.id, x = last.x, y = last.y})) then
+    last.t0 = st.t
+    st.obsGhost = last
+  end
+  local g = st.obsGhost
+  if not g or not st.path then return nil end
+  local pq = P.project(st.path, g.x, g.y, nil, g.z)
+  local beyond = not obs or (obs.id ~= g.id and num(obs.s) and pq and num(pq.s) and obs.s > pq.s + OBSTACLE_MOVE)
+  if beyond and st.t - g.t0 <= VEH.OBS_GHOST_S and pq and num(pq.s) and num(pq.lat)
+    and abs(pq.lat) <= halfWidth() + VEH.OBS_GHOST_LAT and pq.s - g.off - pr.s > 0 then
+    return pq.s - g.off - OBSTACLE_GAP
+  end
+  st.obsGhost, st.obsGhostEnd = nil, st.t -- (the drive loop's park waits for the profile beyond it)
+  return nil
+end
+
 -- The rear axle's stop point for the nearest confirmed obstacle (pr: the
 -- rear axle on the path, obs.d: the car's front to the obstacle).
 local function obstacleStep(r, c, pr)
@@ -16571,7 +17776,11 @@ local function obstacleStep(r, c, pr)
   if lim and lim.failed then return end
   -- (fix round A 7) a pole in the line's widened band: an edge record, a narrower line
   if obs then VEH.poleStep(obs) end
-  local stopS = obs and pr.s + obs.d - OBSTACLE_GAP or nil
+  local stopS = VEH.obsGhost(obs, pr, skip) -- (q159: nil unless a nearer lost obstacle's ghost holds)
+  if obs then
+    local obsS = pr.s + obs.d - OBSTACLE_GAP
+    stopS = stopS and min(stopS, obsS) or obsS
+  end
   -- (E3 fix 2) the scan hit it within its last revisit (nil age, an older scan: seen)
   if obs then
     st.obsSeen = not (num(obs.age) and lim and num(lim.tRev) and obs.age > VEH.OBS_SEEN_REV * lim.tRev)
@@ -16833,6 +18042,7 @@ function VEH.recover(c, k)
     st.ev = EVR.new()
   end
   st.prof, st.profV0, st.offHold, st.headingBefore = nil, nil, nil, nil
+  st.esc = nil -- (q140 review) a recovered run waits anew
   st.long, st.win, st.winHint = C.newLong(), path, nil
   setDrive(path, c, "recover")
   st.mode, st.stopReason, st.recovery = "drive", nil, nil
@@ -16856,6 +18066,7 @@ function VEH.tick(r, c)
       -- (q131 review F5) a run-stopping crash is the open encounter's crash (its summary is sent at the run end)
       if st.enc then st.enc.crash = true end
       VEH.obsSampleEnd(c, "contact")
+      VEH.knobCrash(c)
       return a, why
     end
   end
@@ -16864,8 +18075,10 @@ function VEH.tick(r, c)
   local k = kinematics()
   if not k then return "handover", "no_kinematics" end
   st.t = st.t + (num(c.simDt) and c.simDt or 0)
+  VEH.escMotion(k) -- (q140) the escalation's own standstill clock, whatever owns the standing car (before any early return)
   local fresh = false
   if VT() then st.traffic, fresh = VEH.measure(c.cost, "traffic", VT().tick, r.id, c, trafficEgo(k)) end
+  VEH.paceStep() -- (q103 phase 3) the calm side's road pace, 1 Hz
   VEH.picStep(c, k, fresh) -- (a bad picture's cap and guard rounds, 0.4.4 P6)
   local pr = st.path and st.mode ~= "stop_straight" and VEH.tickProjection(k) or nil
   local crawl = VEH.crawlOn() -- (q107: no new pass, evasion or window takes its line)
@@ -16935,7 +18148,10 @@ function VEH.tick(r, c)
       elseif st.obsStopS and st.obsStopS <= st.prof.endS + OBSTACLE_MOVE then
         -- an open evasion decision holds the car still for a while (it may
         -- pass from standstill: fearless/evader DECIDE_HOLD)
-        if not EVR.holds(st.ev) then VEH.obsSampleEnd(c, "stopped") return "park", "obstacle" end
+        -- (q159 review) a lost obstacle's ghost holds the car until it ends, it never parks the run
+        if not st.obsGhost and not EVR.holds(st.ev) then VEH.obsSampleEnd(c, "stopped") return "park", "obstacle" end
+      elseif st.obsGhostEnd and st.t - st.obsGhostEnd < VEH.OBS_GHOST_REBUILD then
+        -- (q159 review) a ghost that just ended left the profile's end at its stop: the rebuild beyond it comes first
       elseif not st.man then -- a profiling move ends itself (fearless_vprofile)
         return "park", st.goalS and "arrived" or "path_end"
       end
@@ -17079,6 +18295,7 @@ function VEH.reframeWindow(r, c, seq, pts, goalDist, rhd, k)
   st.lead, st.leadStopS, st.comfortV, st.gapLead = nil, nil, nil, nil
   st.vehBrake, st.guardStand, st.boShC = nil, nil, nil
   st.obsStopS, st.obstacle, st.boTrace = nil, nil, nil
+  st.obsGhost, st.obsLast, st.obsGhostEnd = nil, nil, nil -- (q159)
   st.obsSmp, st.prof, st.profV0 = nil, nil, nil
   st.offHold, st.winEnd, st.traffic = nil, nil, nil
   st.lanePick, st.laneRoad, st.laneCars = nil, nil, nil -- (the pick's d and the cars' ds are of the old frame)
@@ -17184,6 +18401,7 @@ function VEH.levelApply(c, L)
   if dec and not dec.started and c then VEH.passDecisionClose(c, dec.did, "gone") end
   if st.enc and c then VEH.encEnd(c, st.enc, "level") end
   st.level, st.levelPend = L, nil
+  st.profDirty = true -- (q103 phase 3) the calm side's limits change with the level
   -- (q103) a bend overshoot runs on only into a level that asks at least as much of it (a raise keeps its f)
   local nb = VEH.LV.of(L).bendOver
   if st.bendOver and not (nb and nb >= st.bendOver.f) then VEH.bendOverEnd(c, "level") end

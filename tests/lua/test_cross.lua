@@ -231,6 +231,47 @@ T.test("cross: yield -> the crossing car leaves the corridor -> release", functi
   T.eq(r4.byId.c and r4.byId.c.why, "release", "out of tracking: released")
 end)
 
+-- (q157) The 0.4.33 drive, 1424 s: a car crossing at ~1 m/s flickered out of the
+-- corridor's prediction for a round; the release lasted one round and the zone's
+-- return was a fresh "late" decision (no stop) -> a crash at 24 m/s.
+T.test("cross q157: a slow car's yield holds through its zone's brief loss, then releases", function()
+  local prev = CR.plan(traffic({{car("c", -8, 60, 2, 0)}, 0}), ego(15), STYLE, nil, {t = 10}).byId
+  T.eq(prev.c and prev.c.action, "yield", "yielding to the slow car")
+  T.eq(prev.c.yT, 10, "the yield's time")
+  local stopS = prev.c.stopS
+  local G = traffic({{car("c", 12, 60, 2, 0)}, 0}) -- out of the corridor: no zone
+  local r1 = CR.plan(G, ego(15), STYLE, prev, {t = 10.4})
+  T.eq(r1.n, 0, "no zone")
+  T.eq(r1.byId.c.action, "yield", "held")
+  T.eq(r1.byId.c.held, true, "marked held")
+  T.eq(r1.stopS, stopS, "the last stop binds")
+  T.eq(r1.id, "c", "binding id")
+  local r2 = CR.plan(G, ego(15), STYLE, r1.byId, {t = 10.9})
+  T.eq(r2.byId.c.action, "yield", "still held within GONE_HOLD_S of the last decided yield")
+  local r3 = CR.plan(G, ego(15), STYLE, r2.byId, {t = 10 + CR.GONE_HOLD_S + 0.05})
+  T.eq(r3.byId.c.action, "go", "released after GONE_HOLD_S")
+  T.eq(r3.byId.c.why, "release", "why release")
+  T.eq(r3.stopS, nil, "no stop")
+  -- the zone's return within the hold, closer: a fresh decision is "late", the held yield stays a yield
+  local B = traffic({{car("c", -4, 60, 2, 0)}, 0})
+  local fresh = CR.plan(B, ego(15, 140), STYLE, nil, {t = 10.5})
+  T.eq(fresh.byId.c and fresh.byId.c.action, "late", "control: no history -> late")
+  local back = CR.plan(B, ego(15, 140), STYLE, r1.byId, {t = 10.5})
+  T.eq(back.byId.c.action, "yield", "the returning zone is still yielded to")
+end)
+
+T.test("cross q157: a fast car's or a clockless yield releases at once when its zone goes", function()
+  local prev = CR.plan(traffic({{car("c", -40, 43, 15, 0)}, 0}), ego(15), STYLE, nil, {t = 10}).byId
+  T.eq(prev.c.action, "yield", "yielding to the fast car")
+  local G = traffic({{car("c", 12, 43, 15, 0)}, 0})
+  local r1 = CR.plan(G, ego(15), STYLE, prev, {t = 10.2})
+  T.eq(r1.byId.c.why, "release", "a fast car is released at once")
+  local slow = CR.plan(traffic({{car("c", -8, 60, 2, 0)}, 0}), ego(15), STYLE, nil, nil).byId
+  T.eq(slow.c.action, "yield", "yielding (no clock)")
+  local r2 = CR.plan(traffic({{car("c", 12, 60, 2, 0)}, 0}), ego(15), STYLE, slow, {t = 10.2})
+  T.eq(r2.byId.c.why, "release", "no yield time: released at once")
+end)
+
 -- (vi)
 T.test("cross: a crossing car stopped in the corridor keeps the yield (tAout = inf)", function()
   local prev = planOf(traffic({{car("c", -40, 43, 15, 0)}, 0}), ego(15)).byId

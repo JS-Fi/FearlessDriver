@@ -38,7 +38,7 @@ end
 
 -- A two-way road, the car at 20 m/s behind cars at 15 (o.cars: {s0, speed}). o: weights, sight (the scan's result,
 -- nil: the scan's own), ray (a static hit beyond that far), trust (the trust and bold sights on), onc (an oncoming
--- car's s0), explore (data mode's p), u (its first draw), d (its second: 0.9 = the option draw's k 0.6), armU (the third draw), maxS, stop (default: the first start).
+-- car's s0), explore (data mode's p), u (its first draw), d (its second: 0.9 = the option draw's k 0.6), armU (the arm draw, the third by default: o.armCall), maxS, stop (default: the first start).
 local function drive(o)
   local game = H.newGame({segments = {{len = 1500}}, car = {speed = 20}, setup = function(game)
     for i, name in ipairs(game.names) do
@@ -62,7 +62,7 @@ local function drive(o)
   local calls = 0
   rawset(game.venv, "pmTestRng", function()
     calls = calls + 1
-    return (calls == 3 and o.armU) or (calls % 2 == 1 and (o.u or 0.25)) or (calls == 2 and o.d) or 0
+    return (calls == (o.armCall or 3) and o.armU) or (calls % 2 == 1 and (o.u or 0.25)) or (calls == 2 and o.d) or 0
   end)
   local queue = game.gveh.queueLuaCommand
   game.gveh.queueLuaCommand = function(self, code)
@@ -431,7 +431,8 @@ T.test("passmodel: q131 the challenger decides in learning mode", function()
     src = "chall", p = 1})
   T.deepEq(d.cand, {"far"})
 
-  r = drive({weights = file, sight = 260, explore = 0.2, u = 0.31, armU = 0.5, maxS = 8})
+  r = drive({weights = file, sight = 260, explore = 0.2, u = 0.31, armU = 0.5, armCall = 2, maxS = 8})
+  -- (q151: the length is drawn once more than one fits, after the arm draw)
   T.eq(r.start, nil, "the champion waits at the other half of the draw")
   d = find(r.decs, function(entry) return entry.m and entry.pm == "wait" end)
   T.eq(d.arm, "champ")

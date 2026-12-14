@@ -2,6 +2,70 @@
 
 Step-by-step checks per version, run in BeamNG.drive; newest first.
 
+## 0.4.39
+
+1. Drive a two-lane road with traffic and watch lane changes (also into a pass and back). Expected: the steering eases in and out smoothly; no sudden jerk of the wheel and no quick left-right-left of the line within a second or two.
+2. Let the car start a pass close behind a faster-closing lead when an oncoming car appears soon. Expected: the car either completes the pass or drops back behind the passed car in time; it never brakes to a stop or crawls in the oncoming lane.
+3. In the same situation when the car drops back, watch the steering as it returns. Expected: it steers straight back into its own lane; it does not swing out further towards the road's outer edge.
+4. Repeat the 0.4.38 checks 1-2 (no pedal pumping behind a slow car; no stop in the oncoming lane). Expected: unchanged.
+
+## 0.4.38
+
+1. Follow a slow car (or stop behind a standing one) on a road where passing is blocked by oncoming traffic. Expected: the throttle and brake stay steady; no pumping back and forth.
+2. Let the car start a pass of one or more cars when an oncoming car appears. Expected: the car either completes the pass or goes back into its own lane; it never stops or waits in the oncoming lane.
+3. Drive a road with blind bends and slow traffic. Expected: the car does not start a pass into a blind bend and then abort it; passes start where the view ahead is long enough.
+4. Watch lane changes near a car just ahead in the target lane. Expected: the car does not cut into that lane right behind the car it is closing on.
+5. At a junction, let a slow car cross ahead and turn off out of the own lane. Expected: the car does not stop for it once it is turning away.
+
+## 0.4.37
+
+1. Set the level to 150 % on a two-lane road with traffic. Expected: passes happen more often than at 100 %, bends are taken a little faster, and the following distance looks the same.
+2. Set the level to 50 %. Expected: the car drives calmer and makes fewer passes.
+3. Watch lane changes (into a pass, back, around a parked car). Expected: they feel smooth, not jerky.
+4. Stop at a junction at crawl speed. Expected: the steering wheel does not wobble.
+5. Meet an oncoming car on a narrow road. Expected: no pumping of throttle/brake.
+6. Let a slow car drift into the lane ahead. Expected: the car brakes for it instead of driving into it.
+
+## 0.4.36
+
+1. Set the driving level to 30 % on a road with traffic. Expected: the car follows a slower car without overtaking, stays around the traffic's pace, and still goes round a standing car.
+2. Set the level to 60-70 %. Expected: the car drives calmly and passes only when there is plenty of sight.
+3. Set the level to 100 %. Expected: the car drives as before.
+4. After a drive, check the log. Expected: `knob_sample` lines and `tune` change records for `evade_margin`, `squeeze_gap` and `lead_confirm_s`, while the car's applied values stay at the defaults (shadow).
+5. (Depends on q132c.) A lost pass at speed with an oncoming car. Expected: the car clears the oncoming lane without dropping well below the passed car's speed.
+
+## 0.4.35
+
+1. A narrow road with cars standing in both lanes (a queue or a jam) and a flat shoulder beside them. Expected: the car waits behind them, and after about 32 s standing (`evade_escalate` `level` 3) it passes on the shoulder; the `crash_knobs` row shows `edge_extra3` 1.
+2. A junction where a car crosses or creeps slowly across the road ahead. Expected: the car brakes and stops before the crossing car and does not drive on into it; the `cross` rows show no `release` followed by `late` for the same car within about a second.
+
+## 0.4.34
+
+1. A two-lane road with an oncoming car far ahead (several hundred metres) and a slower car to pass. Expected: the car passes without waiting for the oncoming car to go by; the pass `dec` row's `flex` has no `freeWhy`.
+2. Driving level 120 % with several passes. Expected: long passes vary in length (not always 10 m); when only one length fits, the `dec` row's `flex.void` says `no_fit`.
+
+## 0.4.33
+
+1. An oncoming car drifting near the centre line. Expected: the own car eases aside within its lane before the bodies meet, without hard braking.
+2. A car stuck in traffic at a corner that still "moves" (reports a speed but does not advance). Expected: the own car no longer waits for it forever; it treats the car as standing and goes round or on.
+3. A reset backwards in data mode. Expected: the car keeps its route (log `route_keep`).
+4. Driving level 120 %. Expected: noticeably more experimental passes than before (share about 0.5 instead of 0.3).
+
+## 0.4.32
+
+1. A two-lane road with wide oncoming traffic (trucks, vans) keeping its lane. Expected: the car drives on past them without braking and releasing over and over; no `veh_guard brake` chatter in the log for a car that stays in its own lane.
+2. An oncoming car that drifts towards the centre line or brakes hard: the car still brakes or makes room as before.
+3. A pass of two cars in a row when an oncoming car shows up mid-pass. Expected: if there is room between the two cars, the car brakes into it at once and pulls in, rather than staying beside the front car in the oncoming lane.
+
+## 0.4.31
+
+1. Data mode on, a long Earth route. When the car is reset backwards (stuck or after a crash), expected: it drives on along the same road toward the same goal; the remaining distance to the goal stays about what it was before the reset (no jump of kilometres, no loop). Log: `route_keep` with result `kept` or `goal`, not `fallback`.
+
+## 0.4.30
+
+1. As 0.4.29 test 1: a standing car the own car cannot pass at the normal margins. Expected: `evade_escalate` level 1 about 10 s and level 2 about 17 s after the own car stopped behind it (the log field `still` about 10 and 17), even when the log shows `pass skip` or `lead gone`/`new` lines for that car in between.
+2. Drive normally with traffic. Expected: no `evade_escalate` while moving; one `crash_knobs` event at each run start.
+
 ## 0.4.29
 
 1. A narrow gravel road where a parked car and another object leave a tight gap, or traffic stands still in both lanes with a level shoulder beside it. Expected: after waiting about 10–20 s the car squeezes past slowly or uses the shoulder, instead of waiting about a minute for the stuck recovery. Log: `evade_escalate` level 1 and 2, then an `evade` start.

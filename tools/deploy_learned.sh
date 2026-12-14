@@ -63,7 +63,8 @@ local PN = dofile(arg[1])
 local ok, tbl = pcall(dofile, arg[2])
 if not ok then print("cannot read file: " .. tostring(tbl)) os.exit(1) end
 if type(tbl) == "table" and next(tbl) == nil then os.exit(0) end -- the rules drive (vown: why ~= nil, model off)
-local model, why = PN.load(tbl)
+-- (a format 2 file carries a champion and a challenger: the same loader vown uses, PN.loadFile)
+local model, why = (PN.loadFile or PN.load)(tbl)
 if not model then print(tostring(why)) os.exit(1) end
 LUA
 status=0

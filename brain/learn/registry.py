@@ -39,9 +39,14 @@ def atomic_write(path: Path, text: str) -> None:
 
 
 def new_meta(model_id: str, lua_text: str, *, mfv: int, train_sessions: list[str], eval_cutoff: str | None,
-             parent: str | None, status: str, origin: str, table_id: str | None) -> dict[str, Any]:
-    return {"id": model_id, "sha256": sha256(lua_text), "mfv": mfv, "train_sessions": sorted(train_sessions),
+             parent: str | None, status: str, origin: str, table_id: str | None,
+             heads_from: dict[str, str] | None = None) -> dict[str, Any]:
+    """``heads_from`` (a hybrid): head name -> id of the model it was taken from; the other heads are this model's own."""
+    meta = {"id": model_id, "sha256": sha256(lua_text), "mfv": mfv, "train_sessions": sorted(train_sessions),
             "eval_cutoff": eval_cutoff, "parent": parent, "status": status, "origin": origin, "table_id": table_id}
+    if heads_from:
+        meta["heads_from"] = dict(sorted(heads_from.items()))
+    return meta
 
 
 def found_model(lua_text: str, status: str = "champion") -> tuple[dict[str, Any], str]:

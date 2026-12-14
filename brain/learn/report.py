@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import math
 from collections import defaultdict
+from dataclasses import dataclass
 
 from brain.dataset.schema import PASS_ABILITIES
 
 from .features import raw_input
+from .model import HEADS
 from .train import FAILED, MIN_OPT, Row, Training, is_start
 
 
@@ -18,6 +21,47 @@ def readiness(rows: list[Row]) -> list[str]:
         (sum(row.get("res") in FAILED for row in starts), 20, "failed AI starts"),
     )
     return [f"{actual}/{minimum} {name}" for actual, minimum, name in requirements if actual < minimum]
+
+
+BINARY_HEADS = tuple(name for name in HEADS if name != "wait")
+CALIBRATION_BINS = 5  # equal-width probability bins; the last one includes 1
+
+
+@dataclass(frozen=True)
+class Bin:
+    n: int  # rows
+    mean_p: float | None  # mean predicted probability (weighted), None for an empty bin
+    rate: float | None  # observed rate of the positives (weighted)
+
+
+@dataclass(frozen=True)
+class Calibration:
+    brier: float | None
+    ece: float | None  # expected calibration error: bins' |rate - mean_p| weighted by their share of the weight
+    bins: tuple[Bin, ...]
+
+
+def calibration(p: list[float], y: list[float], weights: list[float] | None = None) -> Calibration:
+    """Brier score, reliability bins and ECE of predicted probabilities ``p`` against outcomes ``y`` (0 or 1).
+
+    Weighted (e.g. by episode weights) so that it measures what the held-out scores do. ``brain.meet.model.brier`` is
+    unweighted, so the weighted mean is computed here.
+    """
+    w = weights if weights is not None else [1.0] * len(p)
+    total = math.fsum(w)
+    sums = [[0, 0.0, 0.0, 0.0] for _ in range(CALIBRATION_BINS)]  # rows, weight, weight * p, weight * y
+    for prob, outcome, weight in zip(p, y, w):
+        cell = sums[min(int(prob * CALIBRATION_BINS), CALIBRATION_BINS - 1)]
+        cell[0] += 1
+        cell[1] += weight
+        cell[2] += weight * prob
+        cell[3] += weight * outcome
+    bins = tuple(Bin(n, wp / wt, wy / wt) if wt else Bin(n, None, None) for n, wt, wp, wy in sums)
+    if not total:
+        return Calibration(None, None, bins)
+    score = math.fsum(weight * (prob - outcome) ** 2 for prob, outcome, weight in zip(p, y, w)) / total
+    ece = math.fsum(cell[1] / total * abs(b.rate - b.mean_p) for cell, b in zip(sums, bins) if cell[1])
+    return Calibration(score, ece, bins)
 
 
 def _value(value: float | int | None) -> str:

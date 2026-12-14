@@ -361,3 +361,58 @@ T.test("control: closed loop on a 50 m circle stays within 0.5 m at 10 m/s", fun
   T.ok(steps > 700, "drove the circle: " .. steps)
   T.ok(worst < 0.5, "max |lat| " .. worst)
 end)
+
+-- (q160) the steering law the way vown composes it (kCmd = pursuit + trackCorrection, then
+-- steer), with betaR as the noisy rear-axle slip angle. fade(v) is the weight vown applies
+-- to betaR: C.betaFade (the fix) or 1 (the law before q160).
+local function q160Steer(v, betaR, fade)
+  local car = {x = 0.05, y = 0, fx = 0, fy = 1} -- 0.05 m right of a straight north path
+  local b = betaR * fade(v)
+  local k = C.pursuit({x = car.x, y = car.y, fx = 0, fy = 1, beta = b * C.trackFade(v)}, 0, 6.5)
+  k = k + C.trackCorrection(0.05, C.courseError(0, 1, 0, 1, b), v)
+  return (C.steer(k, v, 0, {G0 = 0.17, K = 0}))
+end
+
+local function q160Run(v, fade)
+  local out, flips, maxStep, prev, prevD = {}, 0, 0, nil, 0
+  for i = 1, 90 do
+    local s = q160Steer(v, (i % 2 == 0 and 1 or -1) * math.rad(5), fade)
+    out[i] = s
+    if prev then
+      local d = s - prev
+      maxStep = math.max(maxStep, math.abs(d))
+      if math.abs(d) > 1e-9 then
+        if prevD ~= 0 and (d > 0) ~= (prevD > 0) then flips = flips + 1 end
+        prevD = d
+      end
+    end
+    prev = s
+  end
+  return out, flips, maxStep
+end
+
+T.test("control: betaFade ramps 0 -> 1 over 3..6 m/s (q160)", function()
+  T.eq(C.betaFade(0), 0, "standstill")
+  T.eq(C.betaFade(3), 0, "3 m/s")
+  T.near(C.betaFade(4.5), 0.5, 1e-12, "4.5 m/s")
+  T.eq(C.betaFade(6), 1, "6 m/s")
+  T.eq(C.betaFade(40), 1, "40 m/s")
+  T.eq(C.betaFade(0 / 0), 0, "NaN")
+end)
+
+T.test("control: crawl speed ignores a noisy betaR, no steering twitch (q160)", function()
+  local _, flips, maxStep = q160Run(2, C.betaFade)
+  T.ok(maxStep < 0.03, "max per-sample steering change " .. maxStep)
+  T.ok(flips < 4, "steering sign flips " .. flips)
+  -- the law before q160 does twitch with the same input (the test's reason to exist)
+  local _, flips0, maxStep0 = q160Run(2, function() return 1 end)
+  T.ok(maxStep0 > 0.1 and flips0 > 20, "old law: step " .. maxStep0 .. " flips " .. flips0)
+end)
+
+T.test("control: from 6 m/s betaR acts as before q160 (identical output)", function()
+  for _, v in ipairs({6, 12, 25, 60}) do
+    local new = q160Run(v, C.betaFade)
+    local old = q160Run(v, function() return 1 end)
+    for i = 1, #old do T.near(new[i], old[i], 1e-9, "v " .. v .. " sample " .. i) end
+  end
+end)

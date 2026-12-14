@@ -308,7 +308,8 @@ def encounter_rows(log: RawLog, session: str) -> list[dict[str, Any]]:
         except (ValueError, RecursionError):
             continue
         row = dict(rec, enc_id=_sha(f"{log.name}|enc|{i}")[:16], session=session, file=log.name,
-                   mod=log.mod_version, car=car or log.fallback_car)
+                   mod=log.mod_version, car=car or log.fallback_car,
+                   **{k: _opt_num(rec.get(k)) for k in ("gap_min", "ttc_min", "a_min", "onc_min")})
         rows.append({k: row.get(k) for k in ENC_KEYS})
     return rows
 

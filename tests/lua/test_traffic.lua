@@ -546,3 +546,125 @@ T.test("traffic: a car without a length or width -> tr.dimsKnown false, both giv
   T.eq(Tt.tracks[2].len, TR.DEFAULT_LEN, "the default length")
   T.eq(Tt.tracks[3].dimsKnown, false, "no width")
 end)
+
+-- q143 (ge_t 859-874 of beamng_earth_20261213_012516): an oncoming track at 10-13 m/s whose position stood at
+-- s = 9.48 for 15 s held a closed corner's wait (VEH.cornerClear) for good: a speed the position does not follow.
+local function ghostFeed(S, secs, o)
+  o = o or {}
+  local now = 100
+  for i = 0, math.floor(secs * 10) do
+    now = 100 + i * 0.1
+    local y = o.moves and (40 - 11 * i * 0.1) or -0.5 -- (the ghost stands at y = -0.5 beside the own car, the log: ds -0.43)
+    run(S, {car(212, -1.75, y, 0, -11, {len = 4.5})}, now, straight(), EGO)
+  end
+  return now
+end
+
+T.test("traffic: a reported speed the position does not follow (q143) -> speed 0 and stillFor after STALL_S, "
+  .. "moving again -> its speed back", function()
+  local S = TR.new({})
+  ghostFeed(S, 1.5)
+  T.ok(S.tracks[212].speed > 10 and not S.tracks[212].vStall, "1.5 s in: the window has not closed, the speed stands")
+  ghostFeed(S, 3)
+  local tr = S.tracks[212]
+  T.eq(tr.vStall, true, "after STALL_S the track stalls")
+  T.eq(tr.speed, 0, "its speed is the observed one")
+  T.ok(tr.stillFor > 0.5, "stillFor runs: " .. tostring(tr.stillFor))
+  -- a car that really drives (the same 11 m/s) is never flagged
+  local S2 = TR.new({})
+  ghostFeed(S2, 5, {moves = true})
+  T.eq(S2.tracks[212].vStall, nil, "a moving car is no stall")
+  T.ok(S2.tracks[212].speed > 10, "its speed stands")
+  -- the stalled ghost starts to move: the window after it clears the flag
+  local now = 103.1
+  for i = 1, 40 do
+    now = 103 + i * 0.1
+    run(S, {car(212, -1.75, -0.5 - 11 * i * 0.1, 0, -11)}, now, straight(), EGO)
+  end
+  T.eq(S.tracks[212].vStall, nil, "moving with its speed: no stall again")
+  T.ok(S.tracks[212].speed > 10, "its speed is back")
+end)
+
+T.test("traffic: a long observation gap is no travel: no stall after it (q143 review)", function()
+  local S = TR.new({})
+  for i = 0, 5 do run(S, {car(213, -1.75, 0, 0, -5, {len = 4.5})}, 100 + i * 0.1, straight(), EGO) end
+  -- 4 s unseen, then 2 m moved at 5 m/s: the gap's 20 m of expected travel must not count
+  run(S, {car(213, -1.75, -2, 0, -5, {len = 4.5})}, 104.5, straight(), EGO)
+  T.eq(S.tracks[213].vStall, nil, "after the gap: no stall")
+  T.ok(S.tracks[213].speed > 4.9, "its reported speed stands: " .. tostring(S.tracks[213].speed))
+  for i = 1, 25 do run(S, {car(213, -1.75, -2 - 5 * i * 0.1, 0, -5, {len = 4.5})}, 104.5 + i * 0.1, straight(), EGO) end
+  T.eq(S.tracks[213].vStall, nil, "moving with its speed: still no stall")
+  T.ok(S.tracks[213].speed > 4.9, "its speed stands")
+end)
+
+T.test("traffic: a stalled track is released at the first sample that moves with its speed (q143 review)", function()
+  local S = TR.new({})
+  ghostFeed(S, 4)
+  T.eq(S.tracks[212].vStall, true, "stalled")
+  local y0 = -0.5
+  run(S, {car(212, -1.75, y0, 0, -11)}, 104.1, straight(), EGO)
+  T.eq(S.tracks[212].vStall, true, "still frozen: stalled")
+  run(S, {car(212, -1.75, y0 - 1.1, 0, -11)}, 104.2, straight(), EGO)
+  T.eq(S.tracks[212].vStall, nil, "the first sample moving with its speed releases the stall")
+  T.ok(S.tracks[212].speed > 10, "its speed is back at once: " .. tostring(S.tracks[212].speed))
+  T.eq(S.tracks[212].stillFor, 0, "no longer standing")
+end)
+
+T.test("traffic: an observation gap keeps a stall unless the position followed the speed (q143 review)", function()
+  local S = TR.new({})
+  for i = 0, 40 do run(S, {car(212, -1.75, -0.5, 0, -20, {len = 4.5})}, 100 + i * 0.1, straight(), EGO) end
+  T.eq(S.tracks[212].vStall, true, "stalled at a reported 20 m/s")
+  run(S, {car(212, -1.75, -0.5, 0, -20, {len = 4.5})}, 104.7, straight(), EGO) -- (0.6 s gap, position unchanged)
+  T.eq(S.tracks[212].vStall, true, "the gap alone does not drop the stall")
+  T.eq(S.tracks[212].speed, 0, "its speed stays the observed one")
+  local S2 = TR.new({})
+  for i = 0, 40 do run(S2, {car(212, -1.75, -0.5, 0, -20, {len = 4.5})}, 100 + i * 0.1, straight(), EGO) end
+  T.eq(S2.tracks[212].vStall, true, "stalled")
+  run(S2, {car(212, -1.75, -0.5 - 12, 0, -20, {len = 4.5})}, 104.7, straight(), EGO) -- (moved 20 * 0.6 m)
+  T.eq(S2.tracks[212].vStall, nil, "the position followed the speed across the gap: released")
+  T.ok(S2.tracks[212].speed > 19, "its speed is back: " .. tostring(S2.tracks[212].speed))
+end)
+
+T.test("traffic: a reported speed over a frozen position for 15 s is marked standing within ~2 s (q143 review)", function()
+  local S = TR.new({})
+  local stalledAt
+  for i = 0, 150 do
+    local now = 100 + i * 0.1
+    run(S, {car(212, -1.75, -0.5, 0, -12, {len = 4.5})}, now, straight(), EGO)
+    if S.tracks[212].vStall and not stalledAt then stalledAt = now end
+  end
+  T.ok(stalledAt ~= nil and stalledAt - 100 <= 2.2, "stalled within ~2 s: " .. tostring(stalledAt))
+  T.eq(S.tracks[212].vStall, true, "still stalled after 15 s")
+  T.eq(S.tracks[212].speed, 0, "its speed is the observed one")
+  T.ok(S.tracks[212].stillFor > 10, "stillFor ran: " .. tostring(S.tracks[212].stillFor))
+end)
+
+T.test("traffic: a track kept through a bad read is dropped after KEEP_MAX_S, not kept for good (q143)", function()
+  local S = TR.new({})
+  TR.track(S, {car(7, 0, 50, 0, 10), car(8, 0, 80, 0, 10)}, 1)
+  for i = 1, 90 do TR.track(S, {car(8, 0, 80 + 10 * i * 0.1, 0, 10)}, 1 + i * 0.1, {keep = true}) end
+  T.ok(S.tracks[7] == nil, "unseen for 9 s of bad reads: gone")
+  local S3 = TR.new({})
+  TR.track(S3, {car(7, 0, 50, 0, 10), car(8, 0, 80, 0, 10)}, 1)
+  for i = 1, 70 do TR.track(S3, {car(8, 0, 80 + 10 * i * 0.1, 0, 10)}, 1 + i * 0.1, {keep = true}) end
+  T.ok(S3.tracks[7] ~= nil, "7 s of bad reads: still kept")
+end)
+
+T.test("vown lane corner clear: an oncoming track whose position stands still does not keep the corner closed (q143)",
+  function()
+  local game = newGame()
+  startOwn(game)
+  local V, st = vown(game).debugVeh(), vown(game).debugState()
+  T.ok(st ~= nil and V ~= nil, "the driver's state")
+  if not (st and V) then return end
+  st.prof = nil
+  local S = TR.new({})
+  ghostFeed(S, 1.5)
+  st.traffic = S
+  T.eq(V.cornerClear(30, 0), false, "a fresh oncoming track at 11 m/s alongside: closed (as before)")
+  ghostFeed(S, 3)
+  T.eq(S.tracks[212].vStall, true, "stalled")
+  io.write(string.format("q143 ghost: class %s ds %s cosPsi %s speed %s\n", tostring(S.tracks[212].class),
+    tostring(S.tracks[212].ds), tostring(S.tracks[212].cosPsi), tostring(S.tracks[212].speed)))
+  T.eq(V.cornerClear(30, 0), true, "the stalled ghost is a standing car beside the own: clear")
+end)

@@ -186,7 +186,11 @@ T.test("own AI on DIRT, profile carried: no stop, slides keep the est, run 2 >= 
     -- before it 43.42 s with an "ok" one). The controlled slide's own cases
     -- stay covered where they are built to happen: test_learn ("a controlled
     -- cheap slide ... is no loss") and vlearn's slide episode test.
-    T.ok(#m2.slideObs >= 1, "run 2 slides: " .. fmt(m2))
+    -- (q160 faded the rear-axle slip angle out of the steering below 6 m/s: the launch from standing is steered
+    -- without that noise (max beta 0.4 -> 0.1 deg in run 1), and the R 50 bend's power slide that run 2 used to start 6 s in (v 11.5 m/s, beta 4 deg)
+    -- does not start any more (max beta 0.1 deg, same time 43.1 s). A slide is no longer required here: the
+    -- slide classification below is checked for every slide that does happen, the controlled slide's own cases
+    -- stay in test_learn and vlearn.)
     for _, m in ipairs({m1, m2}) do
       for _, o in ipairs(m.slideObs) do
         local cost = (o.v_loss or 0) > LN.SLIDE_COST or (o.beta_max or 0) >= LN.SLIDE_NEAR_BETA_DEG

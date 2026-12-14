@@ -12,7 +12,11 @@
 --     above DAMAGE_JUMP since the run began is recovered: the run (if any) is
 --     released, the car is teleported (and so repaired) to the newest road
 --     point of the car's own earlier driving at least BACK_M behind the
---     problem, and after SETTLE_S a run starts toward a NEW random destination;
+--     problem, and after SETTLE_S a run starts toward a NEW random destination
+--     -- unless the route's GOAL was remembered (q144): a route that is still there
+--     is left alone, a dropped one is set again to the same goal position (a fresh
+--     random destination would replace e.g. the owner's Earth route and the car
+--     drove a wrong branch until the route came back);
 --     the second such recovery at the same place (SAME_PLACE_M, within WINDOW_S;
 --     not for damage) moves the car FORWARD_M along its route instead, past the
 --     problem, and the run goes on to the SAME destination (0.4.20: a cut road
@@ -47,6 +51,8 @@ M.CFG = {
   START_FAIL_S = 2,      -- s: a start that is manual again this soon was refused (later: the owner took over)
   ROUTE_WAIT_S = 5,      -- s: the GPS route of a new destination must exist by then
   DEST_TRIES = 4,        -- destinations tried in a row before the mode gives up
+  KEEP_MATCH_M = 20,     -- m: the teleport point must lie this close to the planned route to leave it as it is (q144)
+  KEEP_BEHIND_M = 70,    -- m: ... or this far behind its first point (the game cuts the route at the car), on its line
 }
 
 local sqrt = math.sqrt
@@ -67,6 +73,11 @@ D.__index = D
 -- name is reused as the destination), hasRoute(), routeStamp() -> a string that changes
 -- when a new route replaces the old one (optional; nil without a route), routeAhead(pos, m) -> a free pose on the
 -- route at least m beyond pos, and the route's goal name (nil: none; optional),
+-- routeGoal() -> the planned route's goal {pos = {x, y, z}, wp = node name, stamp = routeStamp(), key = destKey()}
+-- (optional; nil: none), destKey() -> a string that names the game's current destination (nil: none; optional),
+-- routeOff(pos, behindM) -> the distance of pos from the planned route's lines (also up to behindM behind
+-- its first point; nil: no route; optional), setGoal(goal) -> ok, goal name (the GPS destination = that
+-- position; optional),
 -- event(phase, fields), notice(msg).
 function M.new(env, cfg)
   local c = {}
@@ -87,6 +98,7 @@ function D:reset()
   self.recPlaces = {}    -- {pos, t}: where the recoveries were (repeats go forward)
   self.dest = nil        -- the destination of the current run
   self.fwdDest = nil     -- the destination to keep after a forward recovery
+  self.keep = nil        -- {goal, pose, reason}: the route's goal before a backward teleport (q144)
   self.anchor = nil      -- {pos, t}: where the stuck test started
   self.base = nil        -- the run's lowest damage
   self.last = nil        -- last {pos, damage}
@@ -126,7 +138,7 @@ end
 
 function D:cancel(why)
   self.phase, self.pending = "idle", nil
-  self.fwdDest = nil -- (q87 review) the jump's settle/route ended without a run: not for a later recovery
+  self.fwdDest, self.keep = nil, nil -- (q87 review) the jump's settle/route ended without a run: not for a later recovery
   self.env.event("cancel", {phase = "cancel", why = why})
 end
 
@@ -138,6 +150,7 @@ end
 function D:clearPositions()
   self.ring, self.fails, self.anchor, self.last = {}, {}, nil, nil
   self.recPlaces, self.fwdDest, self.dest, self.failPos = {}, nil, nil, nil
+  self.keep = nil -- (q144) the goal is in the old frame
   local p = self.pending
   if p then
     p.pos = nil
@@ -171,6 +184,7 @@ function D:runEnded(kind, reason, pos)
       self.fails[#self.fails + 1] = f
     end
   end
+  if why == "arrived" then self.keep = nil end
   local damaged = self:damaged()
   local action = "retry"
   local recoverWhy = nil
@@ -229,7 +243,7 @@ end
 -- Recovery ------------------------------------------------------------------------------
 
 function D:giveUp(why, pos)
-  self.phase, self.fwdDest = "gave_up", nil
+  self.phase, self.fwdDest, self.keep = "gave_up", nil, nil
   self:log("give_up", why, pos, {recoveries = #self.recoveries})
   self.env.event("data_mode", {on = true, state = "giving_up", why = why})
   self.env.notice("Fearless Driver: data mode giving up (" .. tostring(why) .. ")")
@@ -292,6 +306,10 @@ function D:recover(why, pos)
     -- no road point behind (a hairpin, a car in the way): the route ahead before a skip
     if not pose and canAhead and not asked then fwdPose, fwdGoal = env.routeAhead(pos, c.FORWARD_M) end
   end
+  -- (q144, q146) the goal of the route the car is on, read before the release may drop it (forward
+  -- recoveries too: the route's last point is no node name, so fwdGoal alone loses an Earth route)
+  local mem = (fwdPose or pose) and env.routeGoal and env.hasRoute() and env.routeGoal() or nil
+  self.keep = nil
   if self.env.state() ~= "manual" then env.release() end
   local f = place(self, pos)
   local retries = f and f.n - 1 or 0
@@ -316,9 +334,18 @@ function D:recover(why, pos)
   if fwdPose then
     -- the road behind the jump is on the other side of the problem: forget it;
     -- a failed teleport keeps no destination (q87 review)
-    self.ring, self.fwdDest = {}, ok ~= false and (self.dest or fwdGoal) or nil
+    self.ring = {}
+    if ok ~= false and mem and mem.pos and env.setGoal then
+      -- (q146) the jump lands ON the route (routeAhead): it is kept like a backward reset's, never a
+      -- node name or the last random destination (0.4.31: that turned the car off Earth's route)
+      self.fwdDest, self.keep = nil, {goal = mem, pose = pose}
+    else
+      self.fwdDest = ok ~= false and (fwdGoal or self.dest) or nil
+    end
   else
     -- the road behind the target stays, the problem's side is dropped
+    self.keep = ok ~= false and env.routeGoal and {goal = mem and mem.pos and mem or nil, pose = pose,
+      reason = not mem and "no_route" or nil} or nil
     for i = #self.ring, idx + 1, -1 do self.ring[i] = nil end
   end
   self.base = nil
@@ -350,6 +377,52 @@ function D:destinationLater(why)
   self.phase, self.backWhy, self.until_ = "backoff", why, self.t + self.cfg.BACKOFF_S
 end
 
+-- (q144) What a backward recovery does about the route the car was on: leaves a route that is still
+-- there and passes the teleport point alone (Earth's own feed owns it), sets the remembered GOAL
+-- again when it is gone, and leaves a route of another destination alone. Returns "kept", "goal"
+-- (+ the setGoal results) or nil (a random destination; the memory is dropped).
+function D:keepGoal(why, k)
+  local env, c = self.env, self.cfg
+  local first = why == "recovered"
+  local g = k.goal
+  local function drop(result, reason, extra)
+    self.keep = nil
+    local f = {result = result, reason = reason}
+    for key, v in pairs(extra or {}) do f[key] = v end
+    self:log("route_keep", why, nil, f)
+  end
+  if not (g and env.setGoal) then drop("fallback", k.reason or "no_setter") return nil end
+  local cur = env.destKey and env.destKey() or nil
+  if cur and g.key and cur ~= g.key then
+    -- someone set another destination meanwhile (the owner, the menu, Earth's feed)
+    self.stamp = nil
+    drop("kept", "changed")
+    return "kept"
+  end
+  local reason = "dropped"
+  if first and env.hasRoute() then
+    local st = env.routeStamp and env.routeStamp() or nil
+    if st and g.stamp and st ~= g.stamp then
+      self.stamp = nil
+      drop("kept", "other_goal")
+      return "kept"
+    end
+    local off = env.routeOff and env.routeOff(k.pose.pos, c.KEEP_BEHIND_M) or nil
+    if off and off <= c.KEEP_MATCH_M then
+      self.stamp = nil -- the route stays: nothing to wait for
+      self.dest = g.wp or self.dest
+      self:log("route_keep", why, nil, {result = "kept", off = round1(off)})
+      return "kept"
+    end
+    reason = "off_route"
+  end
+  local ok, name = env.setGoal(g.pos)
+  if ok == false then drop("fallback", "set_failed") return nil end
+  g.key = env.destKey and env.destKey() or g.key
+  self:log("route_keep", why, nil, {result = "goal", reason = reason})
+  return "goal", ok, name or g.wp
+end
+
 -- keep: the name of the destination to reuse (after a forward recovery), only for the first try.
 function D:destination(why, keep)
   local c = self.cfg
@@ -370,9 +443,16 @@ function D:destination(why, keep)
   -- the old route still exists for a moment after the new destination: remember it
   self.stamp = self.env.routeStamp and self.env.routeStamp() or nil
   self.freshAt = self.t + c.ROUTE_FRESH_S
-  local ok, name = self.env.setDestination(keep)
-  if ok ~= false then self.dest = name or self.dest end
-  self:log("destination", why, nil, {ok = ok ~= false, tries = self.destTries, same = keep and ok ~= false or nil})
+  local ok, name, how
+  if self.keep and not keep then how, ok, name = self:keepGoal(why, self.keep) end
+  if how == "kept" then
+    ok = true
+  elseif not how then
+    ok, name = self.env.setDestination(keep)
+  end
+  if ok ~= false and how ~= "kept" then self.dest = name or self.dest end
+  self:log("destination", why, nil, {ok = ok ~= false, tries = self.destTries, same = keep and ok ~= false or nil,
+    route = how})
   self.phase, self.until_ = "route", self.t + c.ROUTE_WAIT_S
 end
 
@@ -425,7 +505,7 @@ function D:update(dt)
     if OWNED[st] then self:cancel("owner") elseif self.t >= self.until_ then self:destination(self.backWhy) end
   elseif ph == "starting" then
     if st == "driving" then
-      self.phase, self.destTries = "idle", 0
+      self.phase, self.destTries, self.keep = "idle", 0, nil
       self.anchor, self.failPos, self.rescued = nil, nil, false
     elseif st == "manual" then
       -- the car's refusal or the ack timeout comes within ~1 s; later it is the owner

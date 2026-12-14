@@ -935,3 +935,140 @@ T.test("own driver: pathLat is |k| v^2 of the path ahead (straight ~0, an R 100 
     T.near(x.lat, x.v * x.v / 100, 0.2 * x.v * x.v / 100, "bend: pathLat ~v^2 / R")
   end
 end)
+
+-- (q159) A confirmed box at the scan corridor's edge (lat ~ -1 m) leaves the corridor (log 170757, ge_t 164.5:
+-- the line moved 1.4 m sideways; here the same relative move, the box 1.4 m to the side of the car's line):
+-- the tracker loses it after 1 s without a hit. The car must not drop the obstacle stop and speed up toward it
+-- at once; the stop ends with the ghost's time (VEH.OBS_GHOST_S) and the car passes the box without contact.
+local function ghostRun(shift)
+  local boxY, speed = 300, 22
+  local world = R.newWorld()
+  local box = {min = {x = -1.15, y = boxY, z = 0}, max = {x = -0.85, y = boxY + 1, z = 1}}
+  R.addBox(world, box)
+  local game = newGame({world = world, speed = speed})
+  local total = 800
+  start(game, "r1", (track({{len = total}})), total, "evasion = false")
+  local rec = {gapMin = math.huge, log = {}, checked = 0, dropped = 0}
+  local tMoved
+  run(game, "r1", 60, function(g)
+    local stt, v = vown(g).debugState(), FC.speed(g.car)
+    local d = boxY - frontY(g)
+    if not tMoved and stt and stt.obsStopS and d <= 55 then
+      tMoved, rec.vMoved, rec.dMoved = g.t, v, d
+      box.min.x, box.max.x = box.min.x - shift, box.max.x - shift
+    end
+    if tMoved then
+      local stopped = stt and stt.obsStopS ~= nil
+      rec.log[#rec.log + 1] = string.format("%.2f v %.1f d %.1f x %.2f stop %s", g.t - tMoved, v, d, g.car.x,
+        tostring(stopped))
+      -- the loss comes ~1 s after the move; the ghost lives 2.5 s from it; checked while well short of the box
+      if g.t - tMoved >= 1.3 and g.t - tMoved <= 3 and d > 12 then
+        rec.checked = rec.checked + 1
+        if not stopped then rec.dropped = rec.dropped + 1 end
+      end
+    end
+    if d < 1 and d > -6 then rec.gapMin = math.min(rec.gapMin, abs(g.car.x - (box.min.x + box.max.x) / 2)) end
+    return parked(g) or d < -10
+  end)
+  return game, rec
+end
+
+T.test("own driver: a confirmed box lost only because it left the scan corridor keeps its stop for a while (q159)", function()
+  local game, rec = ghostRun(1.4)
+  for i = 1, #rec.log, 15 do print(rec.log[i]) end
+  print(string.format("q159: moved at d %.1f v %.1f, checked %d dropped %d, lateral gap at the box %.2f",
+    rec.dMoved or -1, rec.vMoved or -1, rec.checked, rec.dropped, rec.gapMin))
+  T.ok(rec.vMoved, "the stop was confirmed before the move")
+  T.ok(rec.checked > 10, "frames checked: " .. rec.checked)
+  T.eq(rec.dropped, 0, "the obstacle stop stays while the box is ahead")
+  T.ok(rec.gapMin > 1.1, "no contact (car half width ~0.9 m): " .. rec.gapMin)
+end)
+
+-- (q159 review) A nearer confirmed box lost from the scan (it leaves the corridor) while a farther box in the car's
+-- line is visible: the farther obstacle does not end the ghost, obstacleStep keeps the nearer stop (min of the
+-- two) and the car does not speed up toward the nearer box while the ghost lasts.
+T.test("own driver: a lost nearer box keeps its stop while a farther box is visible (q159 review)", function()
+  local boxY, farY, speed = 300, 330, 22
+  local world = R.newWorld()
+  local near = {min = {x = -1.15, y = boxY, z = 0}, max = {x = -0.85, y = boxY + 1, z = 1}}
+  R.addBox(world, near)
+  R.addBox(world, {min = {x = -0.15, y = farY, z = 0}, max = {x = 0.15, y = farY + 1, z = 1}})
+  local game = newGame({world = world, speed = speed})
+  start(game, "r1", (track({{len = 800}})), 800, "evasion = false")
+  local rec = {checked = 0, dropped = 0, farSeen = 0, maxStop = -math.huge, vMax = 0}
+  local tMoved
+  run(game, "r1", 60, function(g)
+    local stt, v = vown(g).debugState(), FC.speed(g.car)
+    local d = boxY - frontY(g)
+    if not tMoved and stt and stt.obsStopS and d <= 55 then
+      tMoved, rec.stop0, rec.vMoved = g.t, stt.obsStopS, v
+      near.min.x, near.max.x = near.min.x - 1.4, near.max.x - 1.4
+    end
+    if tMoved and g.t - tMoved >= 1.3 and g.t - tMoved <= 3 and d > 12 then
+      -- the ghost holds (the same window as the q159 test): the stop stays the nearer box's
+      rec.checked = rec.checked + 1
+      if not (stt and stt.obsStopS) then rec.dropped = rec.dropped + 1
+      else rec.maxStop = max(rec.maxStop, stt.obsStopS) end
+      if stt and stt.obsGhost then rec.farSeen = rec.farSeen + 1 end
+      rec.vMax = max(rec.vMax, v)
+    end
+    return parked(g) or (tMoved and g.t - tMoved > 3.2)
+  end)
+  T.ok(tMoved, "the nearer box's stop was confirmed before the move")
+  T.ok(rec.checked > 10, "frames checked: " .. rec.checked)
+  T.ok(rec.farSeen > 5, "the ghost was active in the window: " .. rec.farSeen)
+  T.eq(rec.dropped, 0, "an obstacle stop holds throughout")
+  T.ok(rec.maxStop < boxY + 5, "the stop stays at the nearer box, not the one 30 m beyond: " .. rec.maxStop
+    .. " vs near stop " .. tostring(rec.stop0))
+  T.ok(rec.vMax <= rec.vMoved + 0.5, "the car does not speed up toward the nearer box: " .. rec.vMax
+    .. " vs " .. tostring(rec.vMoved))
+end)
+
+-- (q159 review) A car held at a lost obstacle's ghost is not parked "obstacle" while the ghost lasts: the stop
+-- point is reached (standstill) inside the ghost and the run keeps going. After the ghost ends the car drives on
+-- (the second test).
+local function ghostStandRun()
+  local boxY, speed = 60, 10
+  local world = R.newWorld()
+  local box = {min = {x = -1.15, y = boxY, z = 0}, max = {x = -0.85, y = boxY + 1, z = 1}}
+  R.addBox(world, box)
+  local game = newGame({world = world, speed = speed})
+  vown(game).debugVeh().OBS_GHOST_S = 14 -- long enough to brake to a standstill inside the ghost
+  start(game, "r1", (track({{len = 400}})), 400, "evasion = false")
+  local rec = {standGhost = 0, parkedInGhost = false, drove = false}
+  local tMoved
+  run(game, "r1", 60, function(g)
+    local stt, v = vown(g).debugState(), FC.speed(g.car)
+    local d = boxY - frontY(g)
+    if not tMoved and stt and stt.obsStopS and d <= 40 then
+      tMoved = g.t
+      box.min.x, box.max.x = box.min.x - 1.4, box.max.x - 1.4
+    end
+    local ghost = stt and stt.obsGhost ~= nil
+    if ghost and v < 0.3 then
+      rec.standGhost = rec.standGhost + 1
+      rec.parkedInGhost = rec.parkedInGhost or parked(g)
+    end
+    if tMoved and rec.standGhost > 0 and not ghost and v > 1 then rec.drove = true end
+    return parked(g) or d < -10
+  end)
+  rec.tMoved = tMoved
+  return game, rec
+end
+
+T.test("own driver: a car standing at a ghost's stop is not parked for the obstacle while the ghost lasts (q159 "
+  .. "review)", function()
+  local game, rec = ghostStandRun()
+  T.ok(rec.tMoved, "the stop was confirmed before the move")
+  T.ok(rec.standGhost > 20, "the car stood at the ghost's stop: " .. rec.standGhost .. " frames")
+  T.ok(not rec.parkedInGhost, "not parked while the ghost holds: " .. trail(game))
+  T.ok(not find(game, "parked", "obstacle"), "never parked for the obstacle: " .. trail(game))
+end)
+
+T.test("own driver: a car that stood at a ghost's stop drives on when the ghost ends, it does not park "
+  .. "'arrived' (q159 review)", function()
+  local game, rec = ghostStandRun()
+  T.ok(rec.standGhost > 20, "the car stood at the ghost's stop: " .. rec.standGhost .. " frames")
+  T.ok(not find(game, "parked", "arrived"), "not parked arrived 350 m short of the goal: " .. trail(game))
+  T.ok(rec.drove, "drives on when the ghost ends: " .. trail(game))
+end)

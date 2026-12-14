@@ -807,6 +807,10 @@ T.test("grip drive: ABS, a deficit, brakes back (fast recovery), then a hard sto
   local function hard(st) return (st.lastBrk or 0) >= 0.8 end
   drive(game, 240, function(g, st)
     local f, v = frontY(g.car), FC.speed(g.car)
+    -- (q159: a lost confirmed obstacle keeps its stop as a ghost for OBS_GHOST_S; this test's box simply goes
+    -- while the car brakes for it. Without this override the car stands at the ghost and, when it ends, parks
+    -- "arrived" (see test_vown "drives on when the ghost ends"), so the third stop never happens.)
+    vown(g).debugVeh().OBS_GHOST_S = 0
     cap0 = cap0 or st.lim.stop
     if phase == 4 then
       if not capAfter and g.t >= stopT + 1 then capAfter = st.lim.stop end

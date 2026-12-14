@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-BUILDER_VERSION = 16  # 2: wx_* columns; 3: mark column; 4: hand_meet rows, the split stratified per source;
+BUILDER_VERSION = 17  # 2: wx_* columns; 3: mark column; 4: hand_meet rows, the split stratified per source;
 # 5: exclude decision times near recoveries; 6: exclude decision-to-outcome spans overlapping recoveries
 # 7: explore column; 8: mod column, GE decision time t, outcome time t_out and telemetry damage hit for AI rows, a pass whose crash caused the recovery kept
 # 9: pm column (what the pass model did with the decision: go, wait, spent, try, rule; None = it does not drive)
@@ -17,6 +17,7 @@ BUILDER_VERSION = 16  # 2: wx_* columns; 3: mark column; 4: hand_meet rows, the 
 # 14: q123 hand_pass / hand_skip rows carry the three abilities (fv 2) when the log lets them be rebuilt (hand.abilities)
 # 15: confirmed episode faults, encounter summaries and optional decision/outcome columns
 # 16: level column (q103: the driving level, 30-150, of an AI decision; None = a log from before the level)
+# 17: q137c: the q155 encounter surrogates gap_min, ttc_min, a_min, onc_min on enc rows (cost/label only; None = older log)
 DV_SUPPORTED = frozenset({1})  # decision-schema versions the builder reads
 PASS_ABILITIES = ("aAcc", "aBrk", "aLat")
 PASS_V1 = ["v", "vL", "gapL", "ids", "gapMode", "dPass", "tPass", "sight", "need", "needSpawn", "boldMin",
@@ -59,4 +60,6 @@ ROW_KEYS = [
 ENC_KEYS = [
     "enc_id", "session", "file", "mod", "run_id", "car", "t0", "t1", "arm", "mid", "opt", "end",
     "behind", "starts", "aborts", "crash", "near",
+    # (q137c: the q155 encounter surrogates, None when the log has none; they feed the near cost, not a model input)
+    "gap_min", "ttc_min", "a_min", "onc_min",
 ]

@@ -34,7 +34,7 @@ T.test("bend over: level 100 draws nothing and logs nothing", function()
   T.eq(st.bendOver, nil)
 end)
 
-T.test("bend over: level 150 with a forced draw asks 1.10 x the lateral limit in the bend, logs start and end", function()
+T.test("bend over: level 150 with a forced draw asks 1.15 x the lateral limit (q162: the 1.15 grip share x 1.15 over) in the bend, logs start and end", function()
   local _, _, _, vBase = bendDrive(100)
   T.ok(vBase < 40, "the bend binds")
   local game, st, calls, vOver = bendDrive(150, 0)
@@ -42,21 +42,21 @@ T.test("bend over: level 150 with a forced draw asks 1.10 x the lateral limit in
   local ev = H.events(game, "bend_over")
   T.eq(#ev, 2)
   T.eq(ev[1].rec.phase, "start")
-  T.eq(ev[1].rec.f, 0.1)
+  T.eq(ev[1].rec.f, 0.15)
   T.eq(ev[1].rec.level, 150)
   T.ok(ev[1].rec.v > 5)
   T.eq(ev[2].rec.phase, "end")
   T.ok(ev[2].rec.result == "clean" or ev[2].rec.result == "loss")
   T.ok(ev[2].rec.dur > 1)
   T.eq(st.bendOver, nil, "the episode is over")
-  -- v^2 = a_lat / k: the bend's slowest planned speed rises by sqrt(1.10)
+  -- v^2 = a_lat / k: the slowest planned bend speed rises by sqrt(1.15 share x 1.15 over) = 1.15
   local ratio = vOver / vBase
-  T.near(ratio, math.sqrt(1.10), 0.02, "bend speed ratio " .. ratio)
+  T.near(ratio, 1.15, 0.03, "bend speed ratio " .. ratio)
   -- the control: a draw above p (0.6) is no experiment
   local g2, _, c2, vNo = bendDrive(150, 0.9)
   T.eq(c2(), 1)
   T.eq(#H.events(g2, "bend_over"), 0, "not drawn: no event")
-  T.near(vNo / vBase, 1, 0.02)
+  T.near(vNo / vBase, math.sqrt(1.15), 0.02, "no draw: only the permanent q162 share")
 end)
 
 -- The unit frames: a run whose state is scripted, no driving ----------------------------------------------------
@@ -92,7 +92,7 @@ T.test("bend over: one draw per bend; the episode ends 1 s after the last curve 
   T.eq(r.draws(), 0)
   bendFor(r, 2)
   T.eq(r.draws(), 1, "the rising edge draws once, not per frame")
-  T.eq(r.st.bendOver.f, 0.1)
+  T.eq(r.st.bendOver.f, 0.15)
   r.frame("none")
   r.frame("curve") -- a flicker inside the hold: the same bend
   straightFor(r, 0.5)
@@ -109,8 +109,8 @@ T.test("bend over: one draw per bend; the episode ends 1 s after the last curve 
   T.eq(r.draws(), 2, "the next bend draws again")
 end)
 
-T.test("bend over: levels 110 / 130 / 150 ask +2 / +6 / +10 %; a draw over p and level 100 ask nothing", function()
-  for _, case in ipairs({{110, 0.02}, {130, 0.06}, {150, 0.10}}) do
+T.test("bend over: levels 110 / 130 / 150 ask +3 / +9 / +15 % (q162); a draw over p and level 100 ask nothing", function()
+  for _, case in ipairs({{110, 0.03}, {130, 0.09}, {150, 0.15}}) do
     local r = unitRun(case[1], 0)
     bendFor(r, 1)
     T.eq(r.st.bendOver and r.st.bendOver.f, case[2])
@@ -147,20 +147,20 @@ T.test("bend over: the scale is the plan's lateral limit only; the probe search 
   local r = unitRun(150, 0)
   bendFor(r, 1)
   T.ok(r.st.profDirty, "the plan is rebuilt with the extra")
-  T.eq(r.st.bendOver.f, 0.1)
+  T.eq(r.st.bendOver.f, 0.15)
 end)
 
 T.test("bend over: a level change inside an episode: a raise keeps its f, a lower or none ends it at once", function()
   local r = unitRun(110, 0)
   bendFor(r, 1)
-  T.eq(r.st.bendOver and r.st.bendOver.f, 0.02)
+  T.eq(r.st.bendOver and r.st.bendOver.f, 0.03)
   r.own.setLevel({id = r.st.runId}, r.c, 150)
   T.eq(r.st.level, 150)
-  T.eq(r.st.bendOver and r.st.bendOver.f, 0.02, "a raise: the running episode keeps its f")
+  T.eq(r.st.bendOver and r.st.bendOver.f, 0.03, "a raise: the running episode keeps its f")
   straightFor(r, 1.2)
   T.eq(r.st.bendOver, nil)
   bendFor(r, 1)
-  T.eq(r.st.bendOver and r.st.bendOver.f, 0.1, "the next draw uses the new level's extra")
+  T.eq(r.st.bendOver and r.st.bendOver.f, 0.15, "the next draw uses the new level's extra")
   for _, to in ipairs({100, 110, 130}) do
     r = unitRun(150, 0)
     bendFor(r, 1)
@@ -535,7 +535,7 @@ T.test("bend over: the frame that ends the episode still tells the learning its 
     if seq[i - 1].on and not seq[i].on then ended = i break end
   end
   T.ok(ended, "the episode ended")
-  T.eq(seq[ended].over, 0.1, "the ending frame's plan was still scaled: over is told")
+  T.eq(seq[ended].over, 0.15, "the ending frame's plan was still scaled: over is told")
   T.eq(seq[ended + 1].over, nil, "the next frame's plan is rebuilt unscaled")
   T.ok(seq[ended].scaled, "the ending frame's plan is the scaled one")
   T.eq(seq[ended + 1].scaled, false)
@@ -554,7 +554,7 @@ T.test("bend over: a pass's wish profile (VEH.wishProf) leaves the live plan's s
   local n = H.stepUntil(game, function() return st.bendOver ~= nil and st.profOver ~= nil end, 2400)
   T.ok(n, H.trail(game))
   local over, id = st.profOver, st.profOverId
-  T.eq(over, 0.1)
+  T.eq(over, 0.15)
   T.ok(id, "the live plan is marked with the episode id")
   local prof = veh.wishProf(st.path, 10, 20)
   T.ok(prof, "the wish profile is built")
@@ -569,7 +569,7 @@ T.test("bend over: a pass's wish profile (VEH.wishProf) leaves the live plan's s
   H.step(game)
   lrn.step = orig
   T.ok(told, "the learning was stepped")
-  T.eq(told.over, 0.1, "the next frame's learn input carries the scale")
+  T.eq(told.over, 0.15, "the next frame's learn input carries the scale")
   T.eq(told.id, id)
 end)
 

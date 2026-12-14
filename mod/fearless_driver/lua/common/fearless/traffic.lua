@@ -59,6 +59,11 @@ local LANES = require("fearless/lanes")
 
 M.LOST_S = 1            -- s without an update: the track is dropped
 M.JUMP_M = 30           -- m off the velocity's prediction: a respawn, a new track
+M.KEEP_MAX_S = 8       -- s: a track kept through a bad read (opts.keep) is dropped after this long unseen (q143)
+M.STALL_S = 2           -- s: a track's reported speed is checked against its travel over this window (q143)
+M.STALL_MIN_M = 6       -- m: ... when the reported speed covers at least this much of it
+M.STALL_RATIO = 0.15    -- ... and the position moved under this share of that travel: the speed is no car's (q143)
+M.STALL_GAP_S = 0.5     -- s: a sample after a longer gap restarts the window (the gap is no travel; q143 review)
 -- (0.4.4 P2) a fresh track's lateral place: a respawned one (gen > 1) or a
 -- new id first projected within FRESH_DS of the own car is fresh, its first
 -- fixes' d not trusted; tr.dFix counts its fixes in a row whose d agrees with
@@ -71,6 +76,7 @@ M.JUMP_M = 30           -- m off the velocity's prediction: a respawn, a new tra
 -- FRESH_S after the first fix, whatever d does
 M.FRESH_DS = 150        -- m: a new track first projected this near (along the centre) appeared, it did not drive in
 M.FRESH_S = 0.4         -- s: a track is fresh at most this long after its first fix
+M.CALM_V = 0.25         -- m/s: tr.calmT runs while its sideways speed towards the own side is under this (q142)
 M.FRESH_FIXES = 3       -- agreeing fixes in a row: settled (fearless/guard SETTLE_FIXES)
 -- (Codex re-review of P1c) T.clock = the latest observation's time (M.track);
 -- a track not observed within SEEN_S of it is no longer fresh (fearless/guard
@@ -226,6 +232,32 @@ function M.track(T, list, now, opts)
       if dt == 0 and tr.first == now then tr.vUnk = (tr.gen > 1 and not bad and speed < M.SLOW_V) or nil end
       if guess then tr.vUnk = true
       elseif tr.vUnk and (speed >= M.SLOW_V or now - tr.first >= M.VUNK_S) then tr.vUnk, dt = nil, 0 end
+      -- (q143) a velocity the position does not follow: the reported speed over a STALL_S window moved the car
+      -- under STALL_RATIO of its travel (ge_t 859-874: s frozen at 9.48 for 15 s at a reported 10-13 m/s, the
+      -- corner wait held by a car that was not going anywhere). Its speed is then the observed one: standing
+      -- (stillFor runs, the standing waits and their escalation see it) until the position moves with it again.
+      if tr.mvT == nil then
+        tr.mvT, tr.mvX, tr.mvY, tr.mvExp = now, x, y, 0
+      else
+        local gap = dt > M.STALL_GAP_S
+        if gap or dt > 0 and not (tr.vUnk or (bad and not tr.velOk)) then
+          -- (q143 review) an observation gap restarts the window (its travel is unknown, it does not count); a
+          -- stall is released, also across a gap, only where the position followed the reported speed since the
+          -- previous fix (tr.x, tr.y: not yet overwritten); a gap alone does not drop a stall
+          local trav = speed * dt
+          local follows = trav >= 0.05 and sqrt((x - tr.x) ^ 2 + (y - tr.y) ^ 2) >= M.STALL_RATIO * trav
+          if not gap then tr.mvExp = tr.mvExp + trav end
+          local release = follows and tr.vStall
+          if release then tr.vStall = nil end
+          if gap or release then tr.mvT, tr.mvX, tr.mvY, tr.mvExp = now, x, y, 0 end
+        end
+        if now - tr.mvT >= M.STALL_S then
+          local pg = sqrt((x - tr.mvX) ^ 2 + (y - tr.mvY) ^ 2)
+          tr.vStall = (tr.mvExp >= M.STALL_MIN_M and pg < M.STALL_RATIO * tr.mvExp) or nil
+          tr.mvT, tr.mvX, tr.mvY, tr.mvExp = now, x, y, 0
+        end
+      end
+      if tr.vStall then vx, vy, vz, speed = 0, 0, 0, 0 end
       if (bad and not tr.velOk) or tr.vUnk then -- (an unknown speed: no stillness either way)
       elseif speed < M.STILL_V then tr.stillFor = tr.stillFor + dt else tr.stillFor = 0 end
       if (bad and not tr.velOk) or tr.vUnk then
@@ -250,7 +282,7 @@ function M.track(T, list, now, opts)
   end
   local keep = type(opts) == "table" and opts.keep == true
   for id, tr in pairs(T.tracks) do
-    if not keep and now - tr.t > M.LOST_S then T.tracks[id] = nil end
+    if now - tr.t > (keep and M.KEEP_MAX_S or M.LOST_S) then T.tracks[id] = nil end
     -- (0.4.8 fix D, M4) vUnk ends by the clock VUNK_S after the first fix, also on a retained track with no new
     -- sample (its last speed then stands: a really standing car is stopped from now on)
     if tr.vUnk and now - tr.first >= M.VUNK_S then
@@ -405,6 +437,23 @@ function M.project(T, centre, ego, rhd)
       if tr.fresh and (tr.dFix >= M.FRESH_FIXES or not (finite(tr.t) and finite(tr.freshT) and finite(clock))
           or clock - tr.freshT > M.FRESH_S or clock - tr.t > M.SEEN_S) then
         tr.fresh = nil
+      end
+      -- (q142) the sideways speed towards the own side, the time since it was last at least CALM_V (the
+      -- guard's wide-lane tolerance wants a steady lateral place, not one calm sample): tr.calmT = the
+      -- observation time the calm run began, nil while it drifts towards us or has no velocity
+      -- The chain breaks (calmT restarts) at a gap over FRESH_S between observations, a new association
+      -- (gen) or an invalid/drifting sample; evaluated once per observation, not per project call.
+      if tr.calmSeen ~= tr.t or tr.calmGen ~= tr.gen then
+        local vd = finite(tr.vx) and finite(tr.vy) and finite(pr.tx) and finite(pr.ty)
+          and tr.vx * pr.ty - tr.vy * pr.tx or nil
+        if vd and finite(tr.t) and (T.rhd and -vd or vd) < M.CALM_V and not (tr.velBad or tr.vUnk or tr.dirBad) then
+          if tr.calmT == nil or tr.calmGen ~= tr.gen or not finite(tr.calmSeen) or tr.t - tr.calmSeen > M.FRESH_S then
+            tr.calmT = tr.t
+          end
+        else
+          tr.calmT = nil
+        end
+        tr.calmSeen, tr.calmGen = tr.t, tr.gen
       end
     end
     tr.pr = pr

@@ -102,7 +102,7 @@ end)
 
 -- 1. A stopped car in our lane; TRAFFIC_WAIT; it leaves and we drive on ----------------------------
 
--- The own car at 30 m/s, a car standing in the lane 150 m ahead; it leaves
+-- The own car at 30 m/s, a car standing in the lane `ahead` m ahead (default 150); it leaves
 -- after wait s. Returns the facts the tests check. (0.4.3 fearless mode: a
 -- same-way car standing style.stuckWait is gone round when there is room -
 -- test_vown_standing; here a car facing the other way stands beside it in
@@ -110,7 +110,17 @@ end)
 -- kerb (m, optional): the stopped car that far kerbside of its lane's centre
 -- (it drives on there), the own line's offset off it towards the oncoming
 -- side that much larger (0.4.4 P7).
-local function stoppedCar(fps, wait, kerb)
+-- (q164d) The 60 / 68 / 24 fps tests below pass STOPPED_AT = 85 m, the kerb tests keep 150 m. The smoother comfort
+-- braking (q164) has the car at ~17-19 m/s when it decides, where the old pumping left it at ~21 m/s, so from 150 m a legal level-0 shoulder line (the edge margin +0.09 m at
+-- 60 / 68 fps) was accepted and the car never stood behind the car (this test is about standing and the escalation).
+-- From 85 m the car is still too fast for a level-0 line (speed / late / edge, as on main from 150 m) and brakes to a
+-- stop, then the level-3 shoulder pass from standstill takes it as before. Only the spawn distance changed.
+-- (Round 1: a ditch or a narrower road either still evades or blocks level 3 too: its line from standstill reaches
+-- further out than the level-0 line.)
+local STOPPED_AT = 85
+
+local function stoppedCar(fps, wait, kerb, ahead)
+  ahead = ahead or 150
   local game = newGame({noPass = true, segments = {{len = 900}}, car = {speed = 30}})
   if fps then game.frameDt = function() return 1 / fps end end
   local r = {game = game, minGap = math.huge, waitT = nil, parkedEarly = false}
@@ -120,15 +130,17 @@ local function stoppedCar(fps, wait, kerb)
     return min(20, 2.5 * (t - r.tGo))
   end
   local x301 = 1.75 + (kerb or 0)
-  local F = FT.install(game, {{id = 301, path = {{x301, 150 + 2.25, 0}, {x301, 2000, 0}}, speed = speed, len = 4.5,
+  local F = FT.install(game, {{id = 301, path = {{x301, ahead + 2.25, 0}, {x301, 2000, 0}}, speed = speed, len = 4.5,
     wid = 1.9},
-    {id = 309, path = {{-1.75, 150 + 2.25, 0}, {-1.75, -2000, 0}}, speed = speed, len = 4.5, wid = 1.9}})
+    {id = 309, path = {{-1.75, ahead + 2.25, 0}, {-1.75, -2000, 0}}, speed = speed, len = 4.5, wid = 1.9}})
   r.F = F
   local ev0 = #game.events + 1
   startOwn(game)
   local ok, hit = drive(game, F, wait + 80, ended, function(g, st)
     local box = FT.boxes(F)[301]
-    if box then r.minGap = min(r.minGap, (box.y - box.hl) - (g.car.y + OWN_FRONT)) end
+    -- (q156) measured while the car is still ahead: escalation level 3 may pass it on the shoulder
+    -- (a side gap, no bumper gap; any contact is r.hit)
+    if box and box.y > g.car.y and abs(g.car.x - box.x) < (box.hw or 0.95) + OWN_HW then r.minGap = min(r.minGap, (box.y - box.hl) - (g.car.y + OWN_FRONT)) end
     if st and st.trafficWait and not r.waitT then r.waitT, r.tGo = g.t, g.t + wait end
     if st and st.trafficWait then r.waited = g.t - r.waitT end
     if not r.tGo and geState(g) == "parked" then r.parkedEarly = true end
@@ -153,18 +165,27 @@ local function checkStopped(r, label)
   return w, go
 end
 
-T.test("vown traffic: a car stopped in our lane 150 m ahead at 30 m/s -> stops behind it, TRAFFIC_WAIT 60 s, "
-  .. "drives on to the goal", function()
-  local r = stoppedCar(nil, 60)
-  local _, go = checkStopped(r, "60 fps")
-  T.ok(r.waited and r.waited > 55, "waited ~60 s: " .. tostring(r.waited))
+-- (q156) The car and the one beside it in the oncoming lane block the road for 60 s: the own car waits
+-- (TRAFFIC_WAIT, held still) until the standstill escalation's level 3 (stuckWait + ESCALATE_S[3]) lets its
+-- corners over the shoulder allowance by cons EDGE_EXTRA3 and passes the car on the right shoulder.
+T.test("vown traffic: a car stopped in our lane 85 m ahead at 30 m/s -> stops behind it, TRAFFIC_WAIT, "
+  .. "escalation level 3 passes it on the shoulder, drives on to the goal", function()
+  local r = stoppedCar(nil, 60, nil, STOPPED_AT)
+  checkStopped(r, "60 fps")
+  T.ok(r.waited and r.waited > 30, "waited until level 3: " .. tostring(r.waited))
   local seq = {}
   for _, e in ipairs(events(r.game, "veh_guard", r.ev0)) do
     seq[#seq + 1] = string.format("%s@%d(%s)", e.rec.action, e.frame, tostring(e.rec.waited or e.rec.tc))
   end
-  T.ok(go and go.waited and go.waited > 55, "go logs the wait: " .. tostring(go and go.waited) .. " " .. table.concat(seq, " "))
-  T.eq(#guardEvents(r.game, "brake", r.ev0), 0, "no emergency braking for a car seen 150 m ahead")
+  T.eq(#guardEvents(r.game, "brake", r.ev0), 0, "no emergency braking for a car seen " .. STOPPED_AT .. " m ahead")
   T.eq(#guardEvents(r.game, "wait", r.ev0), 1, "one wait, held still (no creeping, no wait/go flapping): " .. table.concat(seq, " "))
+  local lvl3, done = false, nil
+  for _, e in ipairs(events(r.game, "evade_escalate", r.ev0)) do if e.rec.level == 3 then lvl3 = true end end
+  for _, e in ipairs(events(r.game, "evade", r.ev0)) do
+    if e.rec.phase == "start" and e.rec.id == "veh:301" then done = done or e.rec end
+  end
+  T.ok(lvl3, "escalation level 3 reached")
+  T.ok(done and done.shoulder == true, "the pass started on the shoulder after level 3")
   local lead = events(r.game, "lead", r.ev0)[1]
   T.ok(lead and lead.rec.phase == "new" and lead.rec.id == 301, "lead logged")
   io.write(string.format("vown traffic: stopped car, 60 fps: the least gap %.2f m, waited %.1f s\n", r.minGap,
@@ -173,7 +194,7 @@ end)
 
 for _, fps in ipairs({24, 68}) do
   T.test("vown traffic: the stopped car at " .. fps .. " fps, a short wait", function()
-    local r = stoppedCar(fps, 5)
+    local r = stoppedCar(fps, 5, nil, STOPPED_AT)
     checkStopped(r, fps .. " fps")
     io.write(string.format("vown traffic: stopped car, %d fps: the least gap %.2f m\n", fps, r.minGap))
   end)
@@ -496,6 +517,8 @@ local function wrongSide(plain)
       len = 4.5, wid = 1.9}})
     r.ev0 = #game.events + 1
     startOwn(game)
+    -- (plain: the premise is no way round, the guard's wait: the oncoming swerve (q140a) is a way round)
+    if plain then vown(game).debugVeh().SWERVE_ON = false end
     local _, hit = drive(game, F, 20, nil, function(g, st)
       local b = FT.boxes(F)[501]
       if b and not r.tBrake and b.y - g.car.y < 100 then r.tBrake = g.t end

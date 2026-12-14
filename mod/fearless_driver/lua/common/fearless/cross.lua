@@ -45,7 +45,10 @@
 --        (tIn > horizon) is not decided yet (no entry) unless it was yielded
 --        to. prev: the previous plan's byId; a car yielded to
 --        whose zone is gone (out of tracking or the corridor) -> "go", why
---        "release" (once). stopS, id: the binding stop, the least "yield"
+--        "release" (once); (q157) a yielded car slower than SLOW_V keeps its
+--        yield (its last stopS, held = true) until GONE_HOLD_S after its last
+--        decided round (opts.t: the clock; without it no hold). stopS, id:
+--        the binding stop, the least "yield"
 --        stopS (nil without one). n: zones found.
 -- Nothing here steers or brakes: fearless_vown makes stopS a hard stop.
 local M = {}
@@ -58,6 +61,8 @@ M.STOP_GAP = 1          -- m: the own front stops this short of the zone
 M.LEVEL_DZ = 3          -- m: a car farther above or below the path is on another level
 M.REFINE = 10           -- bisections of the entry and exit times
 M.HORIZON_MARGIN = 1    -- s: plan's horizon is at least the own stop's time + the delay + this
+M.GONE_HOLD_S = 1       -- s: (q157) a slow car's yield holds this long after its last decided round
+M.SLOW_V = 3            -- m/s: (q157) a yielded car slower than this keeps its yield through a zone's loss
 
 local abs, min, max, cos, sin, atan2 = math.abs, math.min, math.max, math.cos, math.sin, math.atan2
 local HUGE = math.huge
@@ -253,13 +258,28 @@ function M.plan(T, ego, style, prev, opts)
     if d.tIn <= H or (prev[z.id] and prev[z.id].action == "yield") then
       d.id, d.sIn, d.sOut, d.tAin, d.tAout, d.v = z.id, z.sIn, z.sOut, z.tAin, z.tAout, z.v
       res.byId[z.id] = d
+      if d.action == "yield" then d.yT = opts.t end
       if d.action == "yield" and (res.stopS == nil or d.stopS < res.stopS) then
         res.stopS, res.id = d.stopS, z.id
       end
     end
   end
   for id in pairs(keep) do
-    if not res.byId[id] then res.byId[id] = {action = "go", why = "release", id = id} end
+    if not res.byId[id] then
+      -- (q157) a slow car's yield survives its zone's brief loss: its
+      -- prediction flickers out of the corridor for a round, the release
+      -- record lasted one round and the zone's return was a fresh "late"
+      -- decision (the stop no longer fitting) - 0.4.33 drive, 1424 s
+      local p, now = prev[id], opts.t
+      local hold = finite(now) and finite(p.yT) and now - p.yT < M.GONE_HOLD_S
+        and finite(p.v) and p.v < M.SLOW_V and finite(p.stopS)
+      if hold then
+        res.byId[id] = {action = "yield", why = "yield", id = id, stopS = p.stopS, yT = p.yT, v = p.v, held = true}
+        if res.stopS == nil or p.stopS < res.stopS then res.stopS, res.id = p.stopS, id end
+      else
+        res.byId[id] = {action = "go", why = "release", id = id}
+      end
+    end
   end
   return res
 end

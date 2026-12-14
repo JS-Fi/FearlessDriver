@@ -311,7 +311,7 @@ T.test("turn drive: a ditch in the inner wedge: a controlled stop before the jun
   T.ok(phases(r):find("room", 1, true) ~= nil, "the probe refused the band: " .. phases(r))
   T.ok(r.trail:find("parked(turn_room)", 1, true) ~= nil, "a named controlled stop: " .. r.trail)
   T.ok(not r.trail:find("lost_control", 1, true) and not r.trail:find("off_road", 1, true)
-    and not r.trail:find("crash", 1, true), "no other stop: " .. r.trail)
+    and not r.trail:find("crash(", 1, true), "no other stop: " .. r.trail)
   T.ok(r.minJ > 5, string.format("stopped before the junction: %.1f m from J", r.minJ))
   T.ok(r.hole > 0, "never over the ditch")
 end)

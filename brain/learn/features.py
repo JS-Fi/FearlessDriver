@@ -106,6 +106,12 @@ class Scaling:
         return tuple(0.0 if f is None else max(-4.0, min(4.0, max(lo, min(hi, (f - mean) / sd))))
                      for f, mean, sd, lo, hi in zip(features, self.mean, self.sd, self.lo, self.hi))
 
+    def with_prefix(self, other: Scaling) -> Scaling:
+        """This scaling with the first inputs taken from ``other`` (a model whose heads are kept)."""
+        n = len(other.mean)
+        return Scaling(*(tuple(theirs) + tuple(mine[n:]) for theirs, mine in
+                         zip((other.mean, other.sd, other.lo, other.hi), (self.mean, self.sd, self.lo, self.hi))))
+
     @classmethod
     def fit(cls, examples: list[tuple[Features, float]], mfv: int = 1) -> Scaling:
         mean, sd, lo, hi = [], [], [], []

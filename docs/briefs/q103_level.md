@@ -86,3 +86,62 @@ profile unchanged, a clean one raises it · full Lua suite and Python green · R
 ## Acceptance test (owner)
 Same car and road, 5 min each. 30 %: goes with the traffic, no overtakes. 60 %: calm, passes only with plenty of room. 100 %: as now.
 120 %: visibly on the edge, now and then a slide or a tight pass.
+
+## Phase 3 (calm side) done — 13.12.2026
+Done (level < 100, ordinary drive only; `VEH.calmOf` in vown, pure helpers in `common/fearless/level.lua`):
+- Speed ceiling = road pace x table factor, as `vMax` of the profile (plan limit name "level"). Road pace = the traffic's median
+  (a 1 Hz sample of the median speed of moving, non-parked tracked cars, kept 60 s: `level.paceAdd` / `roadPace`), 80 km/h when
+  there is none. **The speed limit is not in the GE window yet** (no window field added in this task), so `roadPace(buf, limit)`
+  is called with limit nil; phase A's "send the limit with the window" is still open.
+- Bend grip share and acceleration share scale `dirLimit` (lat / accel) inside `rebuildProfile` after the prior and the surface
+  minimum; braking is untouched, `aAccel` of the pedal sum untouched. Both are `x 1` at 100 % (exact no-op).
+- Headway: `VEH.followT` and the lead step's style (`VEH.calmStyle`, a cached copy of the traffic style) take the level's headway as
+  a minimum (`headway`, `followT`). `guard.FOLLOW_T_MAX` 1.2 -> 2.0 so 1.8 s fits (no style asks over 1.2, 100 % unchanged).
+- Not applied when: a pass is live (`st.pass` not done), the pass's wish profile (`g.race`), a profiling move, an evasion is
+  active; guard, obstacle reach, braking and the evader read the 100 % numbers. A level change marks the profile dirty.
+- Tests: `test_level` (pace/median/ceiling helpers; 30 % follows a 16.7 m/s lead at its speed with ~1.8 s; 30 % alone holds 80 km/h;
+  100 % with a lead is frame-identical with and without the level; a hard lead stop: no contact at 30 %, same stop capability as
+  100 %), `test_guard` (followGap clamp).
+Codex review fixes (13.12.2026):
+- The grip share scales the bend speed only: the friction ellipse (braking / acceleration capability in a bend) gets the real
+  lateral limit (`latR`; `aLatEllipse` in both `SP.profile` calls of `rebuildProfile`), so braking in a bend equals 100 %.
+- The calm headway is the comfort target's only: `leadStop` (the protective stop point, `ego.followT`) gets the base style and
+  `VEH.followT(base, true)`; `VEH.calmLv(g)` is nil also during an active evasion, a profiling move or `g.race`, as `calmOf`.
+- Road pace is sampled at 1 Hz from the car's step (`VEH.paceStep`), not from the profile build; `level.roadPace(buf, limit, now)`
+  drops samples older than 60 s even with no new sample (an empty road falls back to 80 km/h); the plan is marked dirty when the
+  ceiling moves by more than `VEH.PACE_DIRTY` (0.5 m/s) from the one it was built with.
+Not done (phase B or later): calm passes / extra sight (`sightX`), the pass model's modes, data mode split, dataset column and
+training; the speed limit from the window; "no new limit search below 100 %" (`searching`, `probeOk`) was not touched; a ceiling
+for the evasion / pass profiles is deliberately absent.
+
+## Phase B (calm passes) done — 13.12.2026 (the Lua driving side only)
+Done (level < 100; `VEH.passCalm`, `VEH.passSightScale(plan, committed)` in vown):
+- Extra sight for a NEW pass: `LV.of(L).sightX` (50 % 1.6, 70 % 1.3, 90 % 1.1, linear between) is the sight scale on the need
+  for choosing, holding and accepting a new pass (`passSightScale(plan)`: the sight hold, `passClean`, the acceptance's `R.by`, the
+  start's log). The re-checks of an accepted pass (`passStep`'s committed sight rounds, their grace and abort log) call
+  `passSightScale(plan, true)` and keep the plan's own (100 %) scale. The scale is > 1, so `VEH.passSightOk` applies its
+  "shortening" checks (hard minimum, divider, sight ray) and `plainFirst` only to a scale < 1.
+- 30 and 40 % (`passes` false): `VEH.passRound` takes no pass of a moving lead (class "lead"): no plan, no probe, no log row; it is
+  followed (a standing car is gone round as before).
+- The model's release is off below 100 %: `VEH.passModel` returns the rules' choice untouched (no `pmK`, so no `plainFirst`);
+  data mode's experiments are above 100 anyway. L = 100 takes exactly today's path (`passCalm` false).
+- A level change during an accepted pass already waits for its end (`st.levelPend`, `VEH.setLevel`), so the pass keeps its level.
+- Tests (`test_level`): the scale per level / committed / plainFirst, 100 % start record equal with and without a level in the
+  run start, 50 / 70 / 90 % pass a free road, 30 / 40 % follow a 60 km/h car with no pass logged, a level change during a live
+  pass.
+Left: data mode split ("auto recovery"), the pass model's learning / learned mode by level, the dataset column and training
+(Python, rows under 100 left out); the speed limit in the window; "no new limit search below 100 %" (`searching`, `probeOk`).
+
+### Phase B review fixes (Codex review, 13.12.2026)
+- 30 / 40 % group pass: `VEH.passNoMoving()` (= `passCalm` and not `LV.passes`); `VEH.passRound` runs the plan through
+  `VEH.passStillOnly(plan, tracks)`: the plan, or the first of its gap-return fallbacks (`plan.alts`) whose passed cars all
+  stand (v < STILL_V, or class stopped / parked as `fearless/pass` `still()`), else no plan (skip reason "moving", unwanted
+  as "standing"). A standing car with a moving one 18 m ahead is gone round alone or not at all.
+- 30 / 40 % lane change: `VEH.lanePickEgo` hands `ego.calm`; `fearless/lanepick` `step` drops a "through" / "gain" change while
+  the own lane's lead moves (v >= STILL_V) and sets `P.clear` false so the guard follows the lead (no skipped braking). A standing
+  lead, a lane end ("lanes") and the change under way are as before.
+- Side choice: `VEH.nearClear` asks the level's scaled need (`need * passSightScale`, below 100 % only) so the near-side
+  option is evaluated when the oncoming lane would be refused for the extra sight. Unchanged at 100 % and at 30 / 40 %.
+- Tests (`test_level`): plan filter unit, 30 / 40 % standing + moving car (no pass takes 2 cars, the moving car stays ahead),
+  one-way two-lane road with a 5 m/s car 70 m ahead (30 / 40 %: no lane change, 100 % changes), a standing car is still gone
+  round by a lane change at 30 %, `nearClear` per level (70 / 90 / 100 / 30 %).

@@ -72,8 +72,8 @@ Owner decision 12.12.: all three steps approved. Steps 1 and 2 are implemented; 
 
 **Level.** `VEH.escalate(c, k, obs)` (vown.lua, called from `evasionStep` for a standing car's probe, `obs.src == "traffic"`) derives the level
 from `held = min(own standstill, blocker.stillFor) - stuckWait`: the own car below `STILL_V` (0.3 m/s) and the blocker track below `TR.STILL_V`.
-Level n holds from `held >= VEH.ESCALATE_S[n]` = {8, 15, 30} s. It resets when the own car moves, the blocker moves, the blocker changes or the probe
-does not call for `VEH.ESCALATE_GAP` (1.5 s). The result goes to the evader as `ctx.escalate = {level, movable}`; `movable` is `VEH.escalateMovable`
+Level n holds from `held >= VEH.ESCALATE_S[n]` = {8, 15, 30} s. It resets when the own car moves or the blocker moves (q140: no longer on a blocker change or a lapse of the probe's calls, see
+`docs/briefs/q140_standing_centre.md`). The result goes to the evader as `ctx.escalate = {level, movable}`; `movable` is `VEH.escalateMovable`
 (a constraint whose id is neither a parked car's nor an overtake's, i.e. a static obstacle). Nothing changes for moving traffic, an overtake or a decision
 without `ctx.escalate`.
 
@@ -86,7 +86,7 @@ the passing side mirrored, so the new solve may pass the old obstacle on its oth
 to the shoulder allowance (validate "edge" only). The solve's bounds are unchanged and the swept ground probe (step, ditch, blocked) still decides, so
 a shoulder with a step is still refused.
 
-**Step 3 (+30 s): not implemented, needs a decision.** The evader does not know an obstacle's height: the radar (`vobstacle` HEIGHTS {0.5, 1.0}) sees
+**Step 3 (+30 s): implemented in q134c (docs/briefs/q134c_over.md); the text below is the s14 analysis.** The evader does not know an obstacle's height: the radar (`vobstacle` HEIGHTS {0.5, 1.0}) sees
 an obstacle from 0.5 m up, so "id 8, h 0.5" means at least 0.5 m, the top unknown (up to 1.0 m); the ground probe's heights are {0.15, 0.35, 0.7, 1.2}
 (crawl {0.35, 0.7, 1.2}). "Height <= 0.5 m, never a vehicle" cannot be proven from these. Needed: a measured top (e.g. a ray tier at 0.5 m or a
 downward top scan in the probe, plus a class flag from the tracker so a vehicle is never crossed), a `over` constraint (no cut, speed cap `squeezeV`) and

@@ -31,11 +31,14 @@
 --    while the driving path comes back: no cut, its corridor from the
 --    window's start to retEnd, M.returnEnd; fearless/evader prune),
 --    edgeExtra = nil | m (q134b: a shoulder candidate's corners may exceed its
---    allowance by this much, at most M.EDGE_EXTRA; validate only),
+--    allowance by this much, M.EDGE_EXTRA or at level 3 M.EDGE_EXTRA3; validate only),
 --    margin = nil | m (0.4.3: the side margin to the footprint in place of
 --    EV.MARGIN, apply's cut and validate's clearance; a squeeze past a
 --    standing car, fearless/evader ctx.squeeze), vCap = nil | m/s (the
---    planned speed's cap over the influence interval: M.caps)}.
+--    planned speed's cap over the influence interval: M.caps),
+--    over = nil | true (q134c: a copy of a movable static obstacle's constraint that the car
+--    may drive over at level 3 of a standstill, fearless/evader over twin: apply, validate and
+--    cutStart ignore it (no cut, no clearance), M.caps still applies its vCap)}.
 --
 -- What path.build's opts.bounds function receives (the stage-1 frame): the
 -- stage-1 samples {s, x, y, z, hw, hwGiven, dev, k, kz, grade, tx, ty};
@@ -137,6 +140,9 @@ M.EDGE_TOL = 0.1
 -- m: the most a standstill's escalation (q134b, fearless/evader ctx.escalate level 2) lets a
 -- shoulder candidate's corners exceed the shoulder allowance (c.edgeExtra)
 M.EDGE_EXTRA = 0.4
+-- m: the same at escalation level 3 (q156: the 0.4.33 drive stood 60 s behind a queue on a
+-- narrow road, its corners 0.12 m over the level-2 allowance; the ground probe still decides)
+M.EDGE_EXTRA3 = 1.0
 -- m between validate's car rectangles
 M.VALIDATE_STEP = 1
 -- m/s: passTime's speed floor (a profile that stops costs time, not infinity)
@@ -467,8 +473,27 @@ end
 
 -- Bounds -------------------------------------------------------------------
 
+-- (q134c) list without its over constraints (a copy of an obstacle the car drives over,
+-- fearless/evader over twin): their footprint is neither cut nor kept clear of. The list
+-- itself when it has none, so a list without one behaves as before. M.caps is the one use
+-- that keeps them (their speed cap).
+local function clearing(list)
+  if type(list) ~= "table" then return list end
+  local any = false
+  for _, c in ipairs(list) do
+    if type(c) == "table" and c.over == true then any = true break end
+  end
+  if not any then return list end
+  local out = {}
+  for _, c in ipairs(list) do
+    if not (type(c) == "table" and c.over == true) then out[#out + 1] = c end
+  end
+  return out
+end
+
 -- See the header. opts: {edgeMap = fearless/edge map} (optional).
 function M.apply(pts, lo, hi, list, car, track, opts)
+  list = clearing(list)
   if type(pts) ~= "table" or #pts < 2 then return false, "pts" end
   local n = #pts
   for i = 1, n do
@@ -869,6 +894,7 @@ function M.validate(path, list, car, opts)
   if not half then return false, "car" end
   local info = {minGap = huge}
   local regions = {}
+  list = clearing(list)
   for _, c in ipairs(type(list) == "table" and list or {}) do
     if type(c) == "table" and c.returning then
       regions[#regions + 1] = onPathReturning(path, c)
@@ -1123,6 +1149,7 @@ function M.cutStart(pts, list, car)
   local _, front = carDims(car)
   if type(pts) ~= "table" or #pts < 2 or not front then return nil end
   local best = nil
+  list = clearing(list)
   for _, c in ipairs(type(list) == "table" and list or {}) do
     local f = type(c) == "table" and not c.returning and c.front
     if type(f) == "table" and finite(f.x) and finite(f.y) then
@@ -1195,6 +1222,8 @@ function M.caps(path, list, car)
       local r = onPathCons(path, c, front, rear)
       if r then
         out = out or {}
+        -- (q134c) an over constraint (driven over, no corridor) caps the speed over the rear axle's
+        -- influence interval [sA, sZ] like a squeeze: the obstacle's own range, not its corridor
         out[#out + 1] = {c.crawl and r.s0 or r.sA, r.sZ, c.vCap}
       end
     end

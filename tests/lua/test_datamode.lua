@@ -28,7 +28,11 @@ local function fake(opts)
     if f.refuse then return end
     f.st = "starting"
   end
-  function e.release() f.calls[#f.calls + 1] = "release" f.st = "manual" end
+  function e.release()
+    f.calls[#f.calls + 1] = "release"
+    f.st = "manual"
+    if f.dropOnRelease then f.route = false end -- (q144) the release drops the route
+  end
   function e.occupied() return false end
   function e.teleport(pose)
     f.calls[#f.calls + 1] = "teleport"
@@ -51,6 +55,27 @@ local function fake(opts)
     return {pos = {0, pos[2] + m, 0}, dir = {0, 1, 0}}, "GOAL"
   end
   function e.hasRoute() return f.route end
+  -- q144: the goal of the route before a teleport (opts.goal), the route's offset from the teleport
+  -- point (f.off), the game's destination key (f.key); every setGoal call is recorded as it came
+  f.goalSets = {}
+  if opts.goal then
+    f.key = opts.goal.key
+    f.stamp = opts.goal.stamp
+    function e.routeGoal() f.calls[#f.calls + 1] = "goal?" return f.route and opts.goal or nil end
+    function e.destKey() return f.key end
+    function e.routeOff(pos, behind)
+      f.calls[#f.calls + 1] = "off?"
+      f.offArgs = {pos, behind}
+      return f.route and f.off or nil
+    end
+    function e.setGoal(pos)
+      f.calls[#f.calls + 1] = "setGoal"
+      f.goalSets[#f.goalSets + 1] = pos
+      if f.noSetGoal then return false end
+      f.route, f.key, f.stamp = true, "G" .. #f.goalSets, "N" .. #f.goalSets
+      return true
+    end
+  end
   function e.routeStamp() return f.stamp end
   function e.routeBack() f.calls[#f.calls + 1] = "back" return f.back == true or (type(f.back) == "number" and f.back > 0 and (function() f.back = f.back - 1 return true end)()) end
   function e.event(name, fields) f.events[#f.events + 1] = {name = name, f = fields} end
@@ -195,6 +220,177 @@ T.test("datamode: the third park at one place -> teleport + repair 30+ m behind,
   T.ok(#f.notices >= 1, "a message on the screen")
 end)
 
+-- q144: the GOAL of the route before a backward teleport is remembered. A route that is still there
+-- (and passes the teleport point) is left alone, a dropped one gets the same goal position again,
+-- without a goal the old random destination is the fallback.
+local GOAL = {pos = {0, 5000, 3}, wp = "GOALN", stamp = "S1", key = "K1"}
+
+-- Three parks at y = 205 (two retries, then the recovery), time 5.1 s after the last one.
+local function crashAt205(f)
+  drive(f, 0, 200)
+  for _ = 1, 2 do
+    f.st = "parked"
+    f.dm:runEnded("parked", "obstacle", {0, 205, 0})
+    run(f, 5.1)
+    f.st = "driving"
+    run(f, 0.2)
+    drive(f, 200, 200)
+  end
+  f.st = "parked"
+  f.dm:runEnded("parked", "obstacle", {0, 205, 0})
+  run(f, 5.1)
+end
+
+local function keepEvents(f)
+  local out = {}
+  for _, ev in ipairs(f.events) do if ev.f.phase == "route_keep" then out[#out + 1] = ev.f end end
+  return out
+end
+
+T.test("datamode q144: a route that is still there and passes the teleport point is left alone", function()
+  local f = fake({goal = GOAL})
+  f.off = 3
+  crashAt205(f)
+  T.eq(count(f, "teleport"), 1, "teleported back")
+  T.eq(count(f, "goal?"), 1, "the goal was read once, before the release")
+  T.ok(f.calls[#f.calls - 2] == "goal?" or count(f, "release") == 1, "read before the release")
+  run(f, 3.5)
+  T.eq(count(f, "setGoal"), 0, "no route set")
+  T.eq(count(f, "destination"), 0, "no random destination")
+  T.eq(f.offArgs[1][2], f.pose.pos[2], "projected: the teleport pose")
+  T.eq(f.offArgs[2], 70, "up to KEEP_BEHIND_M behind the route's first point")
+  local k = keepEvents(f)
+  T.eq(#k, 1, "one route_keep event")
+  T.eq(k[1].result, "kept", "kept")
+  T.eq(k[1].off, 3, "offset")
+  run(f, 0.2)
+  T.eq(count(f, "start"), 3, "the run starts at once on the route that was there")
+  f.st = "driving"
+  run(f, 0.2)
+  T.eq(f.dm.keep, nil, "the memory ends when the run drives")
+end)
+
+T.test("datamode q144: a route the release dropped gets the original goal position again", function()
+  local f = fake({goal = GOAL})
+  f.dropOnRelease = true
+  crashAt205(f)
+  run(f, 3.5)
+  T.eq(count(f, "destination"), 0, "no random destination")
+  T.eq(#f.goalSets, 1, "the goal is set once")
+  T.deepEq(f.goalSets[1], {0, 5000, 3}, "exactly the goal position")
+  local k = keepEvents(f)
+  T.eq(k[1].result, "goal", "goal")
+  T.eq(k[1].reason, "dropped", "reason")
+  run(f, 0.2)
+  T.eq(count(f, "start") >= 3, true, "and a run")
+end)
+
+T.test("datamode q144: the route is there but the pose is off it -> the goal is set again; another goal is left alone", function()
+  local f = fake({goal = GOAL})
+  f.off = 55
+  crashAt205(f)
+  run(f, 3.5)
+  T.eq(#f.goalSets, 1, "set again so the game plans from the car")
+  T.eq(keepEvents(f)[1].reason, "off_route", "reason")
+  -- a route to another goal (the stamp differs) belongs to someone else
+  local g = fake({goal = GOAL})
+  g.off = 3
+  crashAt205(g)
+  g.stamp = "S2"
+  run(g, 3.5)
+  T.eq(#g.goalSets, 0, "left alone")
+  T.eq(count(g, "destination"), 0, "no random one either")
+  T.eq(keepEvents(g)[1].reason, "other_goal", "reason")
+  T.eq(g.dm.keep, nil, "memory dropped")
+end)
+
+T.test("datamode q144: no goal memory -> the old random destination, logged as a fallback", function()
+  local f = fake({goal = GOAL})
+  f.route = false -- no route when the car got stuck
+  crashAt205(f)
+  run(f, 3.5)
+  T.eq(count(f, "setGoal"), 0, "no goal")
+  T.eq(count(f, "destination"), 1, "a random destination")
+  local k = keepEvents(f)
+  T.eq(#k, 1, "one event")
+  T.eq(k[1].result, "fallback", "fallback")
+  T.eq(k[1].reason, "no_route", "reason")
+  -- a refused goal falls back too
+  local g = fake({goal = GOAL})
+  g.dropOnRelease, g.noSetGoal = true, true
+  crashAt205(g)
+  run(g, 3.5)
+  T.eq(count(g, "destination"), 1, "random after a refused goal")
+  T.eq(keepEvents(g)[1].reason, "set_failed", "reason")
+  -- no memory support in the env at all: as before, no event
+  local h = fake({})
+  crashAt205(h)
+  run(h, 3.5)
+  T.eq(count(h, "destination"), 1, "random")
+  T.eq(#keepEvents(h), 0, "no route_keep event")
+end)
+
+T.test("datamode q144: a destination someone else set during the settle is left alone", function()
+  local f = fake({goal = GOAL})
+  f.dropOnRelease = true
+  crashAt205(f)
+  f.key = "OWNER" -- the owner / the menu / Earth's feed
+  run(f, 3.5)
+  T.eq(#f.goalSets, 0, "the goal is not forced back")
+  T.eq(count(f, "destination"), 0, "nor a random one")
+  local k = keepEvents(f)
+  T.eq(k[1].result, "kept", "kept")
+  T.eq(k[1].reason, "changed", "reason")
+  T.eq(f.dm.keep, nil, "memory dropped")
+end)
+
+T.test("datamode q144: an Earth rebase during the settle clears the memory", function()
+  local f = fake({goal = GOAL})
+  f.dropOnRelease = true
+  crashAt205(f)
+  f.dm:clearPositions()
+  T.eq(f.dm.keep, nil, "cleared")
+  run(f, 3.5)
+  T.eq(#f.goalSets, 0, "the old frame's goal is not set")
+  T.eq(count(f, "destination"), 1, "a random destination")
+  T.eq(#keepEvents(f), 0, "no route_keep event")
+end)
+
+T.test("datamode q144: a route_back retry of the same recovery uses the goal again, not a random node", function()
+  local f = fake({goal = GOAL})
+  f.dropOnRelease = true
+  f.back = 1 -- the first planned route leaves backwards
+  crashAt205(f)
+  run(f, 3.5) -- the settle, the goal, then the new route leaves backwards -> the retry
+  T.eq(#f.goalSets, 2, "the goal and the goal again")
+  T.deepEq(f.goalSets[2], {0, 5000, 3}, "the same position")
+  T.eq(count(f, "destination"), 0, "never a random destination")
+  local last
+  for _, ev in ipairs(f.events) do if ev.f.phase == "destination" then last = ev.f end end
+  T.eq(last.why, "route_back", "the retry")
+  T.eq(last.route, "goal", "with the goal")
+  run(f, 0.5)
+  T.ok(count(f, "start") >= 3, "and a run")
+end)
+
+T.test("datamode q144: an arrival or an owner's takeover clears the memory", function()
+  local f = fake({goal = GOAL})
+  f.dropOnRelease = true
+  crashAt205(f)
+  f.st = "driving" -- the owner starts the AI during the settle
+  run(f, 3.5)
+  T.eq(f.dm.keep, nil, "takeover: cleared")
+  T.eq(#f.goalSets, 0, "nothing set")
+  local g = fake({goal = GOAL})
+  drive(g, 0, 100)
+  g.st = "parked"
+  g.dm:runEnded("parked", "arrived", {0, 105, 0})
+  run(g, 8)
+  T.eq(count(g, "setGoal"), 0, "no goal")
+  T.eq(count(g, "destination"), 1, "a new destination")
+  T.eq(#keepEvents(g), 0, "no route_keep")
+end)
+
 -- q87 (0.4.20 game test): a cut road brought the car back to the same place again
 -- and again. The second recovery at one place moves the car FORWARD_M along its
 -- route and the run goes on to the same destination.
@@ -243,7 +439,7 @@ T.test("datamode: a second recovery at the same place goes FORWARD_M along the r
   T.eq(count(f, "release"), 2, "the run is released")
   T.eq(count(f, "start"), first, "settling first")
   run(f, 3.2)
-  T.eq(f.destArgs[2], "D1", "the same destination is set again")
+  T.eq(f.destArgs[2], "GOAL", "the route's own goal (not the older random D1) is set again")
   T.eq(count(f, "start"), first + 1, "and a run to it")
   local dest = f.events[#f.events]
   T.eq(dest.f.phase, "destination", "last event")
@@ -328,6 +524,48 @@ T.test("datamode: no backward pose + a route -> the forward pose, to the same de
   g.dm:sample({pos = {0, 12, 0}, dir = {0, 1, 0}, speed = 0, damage = 4000})
   T.eq(count(g, "teleport"), 0, "no route: no teleport")
   T.eq(phases(g), "skip,retry", "skipped")
+end)
+
+-- q146 (0.4.31 game log, ge_t 2499): a FORWARD recovery set a random node (the route's last point of an Earth
+-- route has no node name, fwdGoal was nil) and the car left Earth's route, which Earth then replanned 13 km
+-- longer. A forward jump lands on the route: it is kept like a backward reset's.
+T.test("datamode q146: a forward recovery keeps the route (no node name, no random destination)", function()
+  local f = fake({cfg = {RETRIES = 0}, goal = GOAL})
+  f.off = 1
+  drive(f, 0, 200)
+  parkAt(f, 205)
+  resume(f)
+  local first = count(f, "start")
+  parkAt(f, 210) -- the same place again: forward
+  T.eq(teleportEvents(f)[2].dir, "forward", "forward")
+  T.eq(f.pose.pos[2], 410, "on the route 200 m beyond the problem")
+  T.eq(f.dm.fwdDest, nil, "no node name kept: the goal memory instead")
+  T.eq(f.dm.keep.goal, GOAL, "the route's goal was read before the release")
+  local destsBefore = #f.destArgs
+  run(f, 3.2)
+  T.eq(#f.destArgs, destsBefore, "no setDestination (neither GOAL nor a random node)")
+  T.eq(count(f, "setGoal"), 0, "the route is still there: nothing set")
+  local k = keepEvents(f)
+  T.eq(k[#k].result, "kept", "route_keep kept")
+  T.eq(k[#k].off, 1, "offset logged")
+  T.eq(count(f, "start"), first + 1, "and the run starts on it")
+end)
+
+T.test("datamode q146: a forward recovery whose route was dropped gets the original goal position", function()
+  local f = fake({cfg = {RETRIES = 0}, goal = GOAL})
+  f.dropOnRelease = true
+  drive(f, 0, 200)
+  parkAt(f, 205)
+  resume(f)
+  local destsBefore, goalsBefore = #f.destArgs, #f.goalSets -- (the first, backward recovery set the goal too)
+  parkAt(f, 210)
+  T.eq(teleportEvents(f)[2].dir, "forward", "forward")
+  run(f, 3.2)
+  T.eq(#f.destArgs, destsBefore, "no setDestination (not the node name, not the older random node)")
+  T.eq(#f.goalSets, goalsBefore + 1, "the goal is set once")
+  T.deepEq(f.goalSets[#f.goalSets], {0, 5000, 3}, "exactly the goal position")
+  local k = keepEvents(f)
+  T.eq(k[#k].result, "goal", "route_keep goal")
 end)
 
 -- (q87 review) a forward jump that never starts a run leaves no destination for a later recovery
@@ -629,7 +867,15 @@ local function boxGame(opts)
       if d < best then from, best = i, d end
     end
     local to = 1
-    for i, n in ipairs(game.names) do if n == name then to = i end end
+    if type(name) == "cdata" then -- (q144) a position: the nearest node is the goal
+      local gb = math.huge
+      for i, n in ipairs(game.names) do
+        local d = (game.mapNodes[n].pos - name):length()
+        if d < gb then to, gb = i, d end
+      end
+    else
+      for i, n in ipairs(game.names) do if n == name then to = i end end
+    end
     local route = {}
     for i = from, to do route[#route + 1] = game.names[i] end
     if #route >= 2 then W.setGpsRoute(game, route) else W.clearGpsRoute(game) end
@@ -793,7 +1039,7 @@ T.test("datamode (GE): data mode no longer switches experiments on (q103); the l
   main(game).setLevel(110, true)
   startOwn(game)
   local explore = H.vown(game).debugState().explore
-  T.eq(explore and explore.p, 0.25, "level 110 % = today's data-mode share")
+  T.eq(explore and explore.p, 0.5, "level 110 % = the data-mode scales with share 0.5 (q162 raised the share from 0.4)")
 end)
 
 T.test("datamode (GE): off - the AI parks at the box and stays parked (today's behaviour)", function()
@@ -824,7 +1070,8 @@ T.test("datamode (GE): on - the park is retried twice, then the car is teleporte
   T.ok(game.teleports[1].y < 150 - 30, "to a road point 30+ m behind the box: " .. game.teleports[1].y)
   T.eq(#events(game, "ai_start_sent") - starts0, 2, "two restarts so far")
   -- the new destination and a new run
-  T.ok(stepUntil(game, function(g) return #g.setPaths >= 1 end, 20 * FPS), "a destination is set")
+  -- (q144) the route the car had is kept (or its goal set again); no random node
+  T.ok(stepUntil(game, function() return #recovers(game, "route_keep") >= 1 end, 20 * FPS), "the route is decided")
   T.ok(stepUntil(game, function(g) return geState(g) == "driving" end, 20 * FPS),
     "a run to it: " .. H.trail(game))
   local dest = recovers(game, "destination")[1]
@@ -957,4 +1204,57 @@ T.test("datamode (GE): setDestination reuses a given node and returns the name",
   local ok2, name2 = m.dm.setDestination()
   T.eq(ok2, true, "a random one without a name")
   T.ok(type(name2) == "string" and game.setPaths[2] == name2, "named")
+end)
+
+
+-- q144 (GE glue): the route's goal is read before the teleport and set again as a position
+T.test("datamode q144 (GE): routeGoal / destKey / routeOff read the route, setGoal sets a position", function()
+  local game = newGame({segments = {{len = 600}}, links = true})
+  game.setPaths = {}
+  function game.genv.core_groundMarkers.setPath(p, o) game.setPaths[#game.setPaths + 1] = {p = p, o = o} end
+  local m = main(game)
+  W.clearGpsRoute(game)
+  T.eq(m.dm.routeGoal(), nil, "no route: no goal")
+  T.eq(m.dm.destKey(), nil, "no destination")
+  T.eq(m.dm.routeOff({0, 0, 0}, 70), nil, "no route: no offset")
+  W.setGpsRoute(game, {game.names[3], game.names[4], game.names[5]})
+  local last = game.mapNodes[game.names[5]].pos
+  local g = m.dm.routeGoal()
+  T.eq(g.wp, game.names[5], "the goal node")
+  T.eq(g.pos[2], last.y, "the goal position as plain numbers")
+  T.eq(g.stamp, m.dm.routeStamp(), "the route's identity")
+  T.eq(g.key, game.names[5], "the destination key")
+  -- segments: a point beside the middle of a segment is near, not near a node
+  local a, b = game.mapNodes[game.names[3]].pos, game.mapNodes[game.names[4]].pos
+  local midY = (a.y + b.y) / 2
+  T.near(m.dm.routeOff({a.x + 4, midY, 0}, 70), 4, 0.01, "lateral offset to the segment")
+  -- behind the first point it counts only along the line, up to behindM
+  T.near(m.dm.routeOff({a.x + 2, a.y - 30, 0}, 70), 2, 0.01, "30 m behind the first point")
+  T.ok(m.dm.routeOff({a.x + 2, a.y - 100, 0}, 70) > 25, "100 m behind: far")
+  -- setGoal: the position goes to the game as a position (vec3), not as a node name
+  T.eq((m.dm.setGoal({1, 2, 3})), true, "set")
+  T.eq(#game.setPaths, 1, "one call")
+  T.eq(type(game.setPaths[1].p), "cdata", "a position")
+  T.eq(game.setPaths[1].p.y, 2, "the position")
+  T.eq(game.setPaths[1].o.clearPathOnReachingTarget, false, "kept at the goal")
+  T.eq((m.dm.setGoal(nil)), false, "no position: refused")
+  T.eq(#game.setPaths, 1, "nothing set for it")
+end)
+
+T.test("datamode q144 (GE): after the teleport the original goal stays - no random node is set", function()
+  local game = boxGame({on = true})
+  startOwn(game)
+  local before = game.genv.core_groundMarkers.routePlanner.path
+  local goalBefore = before[#before] and before[#before].wp
+  T.ok(goalBefore ~= nil, "the run had a route with a goal")
+  T.ok(stepUntil(game, function() return #recovers(game, "teleport") >= 1 end, 240 * FPS), "a recovery")
+  local n0 = #game.setPaths
+  T.ok(stepUntil(game, function() return #recovers(game, "route_keep") >= 1 end, 20 * FPS), "the route decision")
+  local ks = recovers(game, "route_keep")
+  T.eq(#ks, 1, "one route_keep event")
+  T.ok(ks[1].rec.result == "kept" or ks[1].rec.result == "goal", "kept or set again: " .. tostring(ks[1].rec.result))
+  T.ok(stepUntil(game, function(g) return geState(g) == "driving" end, 20 * FPS), "a run: " .. H.trail(game))
+  for i = n0 + 1, #game.setPaths do T.eq(type(game.setPaths[i]), "cdata", "only the goal position is ever set, not a node name") end
+  local after = game.genv.core_groundMarkers.routePlanner.path
+  T.eq(after[#after].wp, goalBefore, "the route still ends at the original goal")
 end)

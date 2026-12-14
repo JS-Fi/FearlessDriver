@@ -50,6 +50,7 @@ M.DONE = 0.6       -- m from the lane's centre: the change is done
 M.STALE = 0.5      -- s without a step: the place is taken anew
 M.SH_COST = 1      -- a shoulder's cost in changes (a lane is preferred) ...
 M.SH_STEP = 0.04   -- ... and each step on it
+M.STILL_V = 0.3    -- m/s: a car slower stands (fearless/traffic STILL_V)
 
 function M.new() return {} end
 
@@ -159,6 +160,19 @@ function M.safe(ego, road, cars, i)
   return true
 end
 
+-- Whether car q is just ahead: its body gap within one car length plus the margins (GAP, GAP_T). A change that
+-- starts into its lane then is judged by a plan that has the bodies part by well under a metre; the real line is
+-- not: the guard (fearless/vown) brakes for the car on the way in, the plan's timing is void and the own car
+-- creeps in beside it (q166).
+-- Only while closing up to it: a car pulling away clears the way by itself (an urgent change round an obstacle
+-- in the own lane must not wait for it).
+function M.just_ahead(ego, q)
+  local u = ego.v - q.v
+  if q.ds <= 0 or u <= 0 then return false end
+  local L = ego.hl + q.hl
+  return q.ds - L <= L + M.GAP + M.GAP_T * u
+end
+
 -- The way through: cost, the first move's lane; nil: none. cur: the lane driven to now, keep: there was one
 -- in the last round.
 function M.plan(ego, road, cars, cur, keep)
@@ -257,6 +271,11 @@ function M.plan(ego, road, cars, cur, keep)
       if j ~= cur then x = x + (under and 3 or 1) + (sh and j == sh.i and M.SH_COST or 0) end
       if x < bestC then
         local ok = true
+        if j ~= cur then
+          for _, q in ipairs(cars) do
+            if M.just_ahead(ego, q) and beside(ego, c, q) and not beside(ego, ego.d, q) then ok = false break end
+          end
+        end
         for _, e in ipairs(near) do
           for k = 0, n do
             -- (a change starts with the whole margins; under way only the bodies count)
@@ -334,6 +353,12 @@ function M.step(P, ego, road, cars, now)
         if not M.safe(ego, road, cars, want) then want = nil end
       end
     end
+  end
+  -- (q103 phase B review) ego.calm (a level under the pass levels): a moving lead of the own lane is followed, no lane
+  -- is taken to get past it ("through", "gain"); the way through then holds no braking off (P.clear false) so the
+  -- guard follows it. A standing lead is gone round as before.
+  if ego.calm and lead and lead.v >= M.STILL_V and not P.from and (why == "through" or why == "gain") then
+    want, P.clear = nil, false
   end
   -- (every change needs the lanes to go on over its length; only the bend check yields to an urgent one, and
   -- the way back off the shoulder into a lane is always allowed)
